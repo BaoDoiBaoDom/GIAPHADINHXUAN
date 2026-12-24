@@ -111,7 +111,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
         if (!belongs) return false;
       }
       if (q) {
-        const haystack = `${item.title} ${item.caption ?? ''} ${item.albumName ?? ''}`.toLowerCase();
+        const haystack = `${item.title} ${item.caption ?? ''} ${item.photoType ?? ''}`.toLowerCase();
         if (!haystack.includes(q)) return false;
       }
       return Boolean(getMediaThumbnailUrl(item));
@@ -429,7 +429,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[280px] overflow-y-auto pr-1">
                   {libraryImages.map((item) => {
-                    const thumb = getMediaThumbnailUrl(item);
+                    const thumb = getMediaThumbnailUrl(item) ?? '';
                     const fullUrl = sanitizeImageOrMediaUrl(item.url, {
                       allowDataImage: true,
                       allowR2: true,
@@ -442,6 +442,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
                         key={item.id}
                         type="button"
                         onClick={() => {
+                          if (!targetUrl) return;
                           setSelectedUrl(targetUrl);
                           setPreviewBroken(false);
                           setStatusNote(`Đã chọn ảnh "${item.title}" từ Kho ảnh dòng họ.`);
@@ -454,7 +455,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
                       >
                         <div className="aspect-[4/3] bg-stone-100 overflow-hidden">
                           <img
-                            src={thumb}
+                            src={thumb || undefined}
                             alt={item.title}
                             loading="lazy"
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform"

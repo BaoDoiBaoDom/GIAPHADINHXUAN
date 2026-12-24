@@ -223,7 +223,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <p className="font-serif text-[16px] font-semibold text-emerald-950 leading-none truncate">
                   {clanName}
                 </p>
-                <p className="text-[11px] text-stone-400 mt-0.5 truncate">Phiên bản v5.1</p>
+                <p className="text-[11px] text-stone-400 mt-0.5 truncate">Phiên bản v5.2</p>
               </div>
             )}
           </button>
@@ -459,9 +459,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                 )}
               </button>
 
-              {/* Desktop PWA Install (only renders when prompt available) */}
-              <div className="hidden 2xl:block shrink-0">
-                <PWAInstallButton />
+              {/* PWA Install Button (visible on desktop & tablet when not yet installed) */}
+              <div className="hidden sm:block shrink-0">
+                <PWAInstallButton compact />
               </div>
 
               {/* Login / Signed-In Account Info Button & Popover */}
@@ -775,6 +775,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 })}
             </div>
             <div className="pt-1 flex flex-wrap items-center gap-2 border-t border-[#EFECE4]">
+              <PWAInstallButton fullWidth />
               {legacyGasUrl && (
                 <a
                   href={legacyGasUrl}

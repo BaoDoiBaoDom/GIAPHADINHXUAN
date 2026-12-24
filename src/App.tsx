@@ -69,6 +69,7 @@ import {
   adminUpdateUserVerifiedMember,
   batchImportFullBundleToFirestore,
   batchImportMembersToFirestore,
+  batchSaveMediaItemsToFirestore,
   bumpSyncManifestInFirestore,
   checkIsAdmin,
   checkIsManager,
@@ -123,6 +124,7 @@ import {
   submitVerificationRequestToFirestore,
   syncUserProfile,
   updateEditRequestStatus,
+  updateOwnUserPhone,
 } from './lib/genealogyService';
 import {
   DEFAULT_HOME_CUSTOMIZATION,
@@ -131,8 +133,11 @@ import {
   LEGACY_GAS_URL_SETTING_KEY,
   buildAuthorizedMemberEmailMap,
   canViewMediaItem,
+  isBootstrapAdminEmail,
   normalizeEmail,
+  normalizeRoleTo4Tier,
   parseHomeCustomization,
+  planGasAccountSync,
   sanitizeLegacyGasUrl,
 } from './utils/rbacTools';
 import { AppShell } from './components/AppShell';
@@ -145,13 +150,29 @@ import { PedigreeTreeView } from './components/PedigreeTreeView';
 import { KinshipView } from './components/KinshipView';
 import { StatsView } from './components/StatsView';
 import { EventsModal, type EventsModalTab } from './components/EventsModal';
-import { ChronicleModal } from './components/ChronicleModal';
+import { ChronicleModal, type TimelineHubView } from './components/ChronicleModal';
 import { MediaGalleryModal } from './components/MediaGalleryModal';
 import { AdminPortalModal, type AdminModalTab } from './components/AdminPortalModal';
 import { AccessibilityModal, type A11yConfig } from './components/AccessibilityModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { OfflineBanner } from './components/PWAControls';
+import { OfflineBanner, PWAUpdateBanner } from './components/PWAControls';
 import { buildAlertsBundle, type AlertScope } from './utils/alerts';
+import {
+  getMediaStorageConfig,
+  planAlbumDeduplication,
+  planPrivatizeAvatarMedia,
+} from './utils/mediaTools';
+import {
+  buildNewRelativeDraft,
+  planLinkParentChild,
+  planLinkSpouseMarriage,
+  planUnlinkParentChild,
+  planUnlinkSpouseMarriage,
+  planUpdateSpouseMarriage,
+  type RelationPlanResult,
+  type RelativeCreationDraft,
+  type RelativeCreationRole,
+} from './utils/relationshipEngine';
 import { sanitizeId } from './utils/validation';
 
 const STORAGE_MEMBERS_KEY = 'dx_tocpha_members_v42';
@@ -277,11 +298,15 @@ export default function App() {
     loadLocal<boolean>(STORAGE_SIDEBAR_KEY, false)
   );
   const [eventsPageTab, setEventsPageTab] = useState<EventsModalTab>('yearly');
+  const [chronicleInitialView, setChronicleInitialView] = useState<TimelineHubView>('timeline');
   const [galleryMemberFilterId, setGalleryMemberFilterId] = useState<string | undefined>(
     undefined
   );
   const [showA11yModal, setShowA11yModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [pendingRelativeDraft, setPendingRelativeDraft] = useState<RelativeCreationDraft | null>(
+    null
+  );
   const [adminModalState, setAdminModalState] = useState<{
     open: boolean;
     tab: AdminModalTab;
@@ -483,6 +508,7 @@ export default function App() {
   }, [refreshCloudData]);
 
   // Auth state observer (4-Tier RBAC: guest / verified_member / manager / admin)
+  const [ownPhone, setOwnPhone] = useState<string>('');
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
@@ -490,6 +516,7 @@ export default function App() {
         setIsAdmin(false);
         setIsManager(false);
         setVerifiedMemberId(undefined);
+        setOwnPhone('');
         setMyRoleBinding(null);
         setUserAccounts([]);
         setAdminRecords([]);
@@ -499,28 +526,32 @@ export default function App() {
         return;
       }
       try {
-        const [adminFlag, managerFlag] = await Promise.all([
+        const [adminFlag, managerFlag, binding] = await Promise.all([
           checkIsAdmin(nextUser),
           checkIsManager(nextUser),
+          fetchMyRoleBindingByEmail(nextUser.email ?? ''),
         ]);
         const canManageFlag = adminFlag || managerFlag;
         setIsAdmin(adminFlag);
         setIsManager(managerFlag);
-        await syncUserProfile(nextUser);
-        const [reqs, accountProfile, verifReqs, binding] = await Promise.all([
+        setMyRoleBinding(binding);
+        await syncUserProfile(nextUser, {
+          phone: binding?.status === 'active' ? binding.phone : undefined,
+          linkedMemberId: binding?.status === 'active' ? binding.memberId : undefined,
+        });
+        const [reqs, accountProfile, verifReqs] = await Promise.all([
           fetchEditRequests(nextUser, canManageFlag),
           fetchUserAccountProfile(nextUser.uid),
           fetchVerificationRequests(nextUser, canManageFlag),
-          fetchMyRoleBindingByEmail(nextUser.email ?? ''),
         ]);
         setEditRequests(reqs);
         setVerificationRequests(verifReqs);
-        setMyRoleBinding(binding);
         const resolvedVerifiedId =
           accountProfile.verifiedMemberId ||
           (binding?.status === 'active' ? binding.memberId : undefined) ||
           undefined;
         setVerifiedMemberId(resolvedVerifiedId);
+        setOwnPhone(accountProfile.phone || binding?.phone || '');
 
         // Fetch media & albums according to 4-tier RBAC scope (includes internal/own media for signed-in users)
         const [scopedAlbums, scopedMedia] = await Promise.all([
@@ -789,10 +820,17 @@ export default function App() {
         return [normalized, ...prev];
       });
 
-      if (linkedUid && normalized.memberId) {
+      if (linkedUid) {
         setUserAccounts((prev) =>
           prev.map((u) =>
-            u.uid === linkedUid ? { ...u, verifiedMemberId: normalized.memberId } : u
+            u.uid === linkedUid
+              ? {
+                  ...u,
+                  verifiedMemberId:
+                    normalized.status === 'active' ? normalized.memberId ?? u.verifiedMemberId : '',
+                  phone: normalized.phone ?? u.phone,
+                }
+              : u
           )
         );
       }
@@ -800,27 +838,53 @@ export default function App() {
       if (user && isAdmin) {
         try {
           await saveRoleBindingToFirestore(normalized, user.uid);
-          if (linkedUid && normalized.memberId) {
-            await adminUpdateUserVerifiedMember(linkedUid, normalized.memberId);
-          }
-          if (linkedUid && normalized.role === 'admin' && normalized.status === 'active') {
-            await grantAdminRoleToFirestore(linkedUid, normalized.email);
-            setAdminRecords((prev) =>
-              prev.some((a) => a.uid === linkedUid)
-                ? prev
-                : [...prev, { uid: linkedUid, email: normalized.email, grantedAt: new Date().toISOString() }]
+          if (linkedUid) {
+            await adminUpdateUserVerifiedMember(
+              linkedUid,
+              normalized.status === 'active' ? normalized.memberId ?? '' : '',
+              normalized.phone
             );
-          } else if (
-            linkedUid &&
-            (normalized.role === 'manager' || normalized.role === 'editor') &&
-            normalized.status === 'active'
-          ) {
-            await grantManagerRoleToFirestore(linkedUid, normalized.email, user.uid);
-            setManagerRecords((prev) =>
-              prev.some((m) => m.uid === linkedUid)
-                ? prev
-                : [...prev, { uid: linkedUid, email: normalized.email, grantedAt: new Date().toISOString() }]
-            );
+            const targetTier =
+              normalized.status === 'active' ? normalizeRoleTo4Tier(normalized.role) : 'guest';
+            const isBoot = isBootstrapAdminEmail(normalized.email);
+            const hadAdminDoc = adminRecords.some((a) => a.uid === linkedUid);
+            const hadManagerDoc = managerRecords.some((m) => m.uid === linkedUid);
+
+            if (targetTier === 'admin') {
+              if (!hadAdminDoc && !isBoot) {
+                await grantAdminRoleToFirestore(linkedUid, normalized.email);
+                setAdminRecords((prev) => [
+                  ...prev,
+                  { uid: linkedUid, email: normalized.email, grantedAt: new Date().toISOString() },
+                ]);
+              }
+              if (hadManagerDoc) {
+                await revokeManagerRoleFromFirestore(linkedUid).catch(() => {});
+                setManagerRecords((prev) => prev.filter((m) => m.uid !== linkedUid));
+              }
+            } else if (targetTier === 'manager') {
+              if (!hadManagerDoc) {
+                await grantManagerRoleToFirestore(linkedUid, normalized.email, user.uid);
+                setManagerRecords((prev) => [
+                  ...prev,
+                  { uid: linkedUid, email: normalized.email, grantedAt: new Date().toISOString() },
+                ]);
+              }
+              if (hadAdminDoc && !isBoot) {
+                await revokeAdminRoleFromFirestore(linkedUid).catch(() => {});
+                setAdminRecords((prev) => prev.filter((a) => a.uid !== linkedUid));
+              }
+            } else {
+              // Downgraded to verified_member / guest or revoked -> cleanly remove elevated role docs
+              if (hadAdminDoc && !isBoot) {
+                await revokeAdminRoleFromFirestore(linkedUid).catch(() => {});
+                setAdminRecords((prev) => prev.filter((a) => a.uid !== linkedUid));
+              }
+              if (hadManagerDoc) {
+                await revokeManagerRoleFromFirestore(linkedUid).catch(() => {});
+                setManagerRecords((prev) => prev.filter((m) => m.uid !== linkedUid));
+              }
+            }
           }
         } catch (err) {
           reportCloudError('Lưu phân quyền tài khoản thất bại', err);
@@ -837,8 +901,88 @@ export default function App() {
         note: `Cập nhật phân quyền Gmail ${normalized.email} → ${normalized.role} (${normalized.status})`,
       });
     },
-    [user, isAdmin, recordAudit, reportCloudError]
+    [user, isAdmin, adminRecords, managerRecords, recordAudit, reportCloudError]
   );
+
+  const handleUpdateOwnPhone = useCallback(
+    async (phone: string) => {
+      setOwnPhone(phone);
+      if (!user) return;
+      try {
+        await updateOwnUserPhone(user, phone);
+        setUserAccounts((prev) =>
+          prev.map((u) => (u.uid === user.uid ? { ...u, phone: phone || undefined } : u))
+        );
+      } catch (err) {
+        reportCloudError('Cập nhật số điện thoại thất bại', err);
+        throw err;
+      }
+    },
+    [user, reportCloudError]
+  );
+
+  const handleSyncGasAccounts = useCallback(async () => {
+    const plan = planGasAccountSync({
+      members: activeMembers,
+      privatePiiMap,
+      roleBindings,
+      userAccounts,
+      adminRecords,
+      managerRecords,
+    });
+
+    if (plan.bindingsToSave.length > 0) {
+      setRoleBindings((prev) => {
+        const map = new Map(prev.map((b) => [b.id, b]));
+        for (const b of plan.bindingsToSave) map.set(b.id, b);
+        return [...map.values()];
+      });
+    }
+
+    if (plan.usersToUpdate.length > 0) {
+      const updateMap = new Map(plan.usersToUpdate.map((u) => [u.uid, u]));
+      setUserAccounts((prev) =>
+        prev.map((u) => {
+          const patch = updateMap.get(u.uid);
+          if (!patch) return u;
+          return {
+            ...u,
+            verifiedMemberId: patch.verifiedMemberId ?? u.verifiedMemberId,
+            phone: patch.phone ?? u.phone,
+          };
+        })
+      );
+    }
+
+    let grantedRoles = 0;
+    if (user && isAdmin) {
+      for (const b of plan.bindingsToSave) {
+        await saveRoleBindingToFirestore(b, user.uid);
+      }
+      for (const u of plan.usersToUpdate) {
+        await adminUpdateUserVerifiedMember(u.uid, u.verifiedMemberId ?? '', u.phone);
+      }
+      for (const m of plan.managersToGrant) {
+        await grantManagerRoleToFirestore(m.uid, m.email, user.uid);
+        setManagerRecords((prev) =>
+          prev.some((x) => x.uid === m.uid)
+            ? prev
+            : [...prev, { uid: m.uid, email: m.email, grantedAt: new Date().toISOString() }]
+        );
+        grantedRoles++;
+      }
+      for (const a of plan.adminsToGrant) {
+        await grantAdminRoleToFirestore(a.uid, a.email).catch(() => {});
+        grantedRoles++;
+      }
+    }
+
+    return {
+      syncedBindings: plan.bindingsToSave.length,
+      updatedUsers: plan.usersToUpdate.length,
+      grantedRoles,
+    };
+  }, [activeMembers, privatePiiMap, roleBindings, userAccounts, adminRecords, managerRecords, user, isAdmin]);
 
   const handleDeleteRoleBinding = useCallback(
     async (bindingId: string) => {
@@ -985,13 +1129,25 @@ export default function App() {
     setSeenAlertIds((prev) => [...new Set([...prev, ...ids])]);
   };
 
-  // Auth handlers
+  // Auth handlers with graceful Vietnamese error handling
   const handleSignIn = async () => {
-    await signInWithPopup(auth, googleProvider);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code = String((err as { code?: string } | null)?.code ?? '').toLowerCase();
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      reportCloudError('Đăng nhập Google không thành công', err);
+    }
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    try {
+      await signOut(auth);
+    } catch (err) {
+      reportCloudError('Đăng xuất thất bại', err);
+    }
   };
 
   // Mutation handlers
@@ -1044,7 +1200,15 @@ export default function App() {
       spouseIds: mergedSpouseIds,
     };
 
-    // Sync symmetric spouseIds on affected partners
+    // Sync symmetric spouseIds on affected partners + optional auto-attach when creating Father/Mother relative
+    const activeAttachDraft =
+      !previous &&
+      pendingRelativeDraft &&
+      pendingRelativeDraft.attachAsParentOfId &&
+      pendingRelativeDraft.attachAsParentRole
+        ? pendingRelativeDraft
+        : null;
+
     const changedPartners: Member[] = [];
     const nextMembers = (() => {
       const existsIdx = prevMembers.findIndex((m) => m.id === normalizedMember.id);
@@ -1055,23 +1219,39 @@ export default function App() {
 
       return base.map((m) => {
         if (m.id === normalizedMember.id) return m;
-        if (addedPartnerId && m.id === addedPartnerId && !m.spouseIds.includes(normalizedMember.id)) {
-          const updatedPartner: Member = {
-            ...m,
-            spouseIds: [...new Set([...m.spouseIds, normalizedMember.id])],
-            version: (m.version ?? 1) + 1,
+        let updated = m;
+        let modified = false;
+
+        if (addedPartnerId && m.id === addedPartnerId && !updated.spouseIds.includes(normalizedMember.id)) {
+          updated = {
+            ...updated,
+            spouseIds: [...new Set([...updated.spouseIds, normalizedMember.id])],
           };
-          changedPartners.push(updatedPartner);
-          return updatedPartner;
+          modified = true;
         }
-        if (removedSpouseIds.has(m.id) && m.spouseIds.includes(normalizedMember.id)) {
-          const updatedPartner: Member = {
-            ...m,
-            spouseIds: m.spouseIds.filter((sid) => sid !== normalizedMember.id),
+        if (removedSpouseIds.has(m.id) && updated.spouseIds.includes(normalizedMember.id)) {
+          updated = {
+            ...updated,
+            spouseIds: updated.spouseIds.filter((sid) => sid !== normalizedMember.id),
+          };
+          modified = true;
+        }
+        if (activeAttachDraft && m.id === activeAttachDraft.attachAsParentOfId) {
+          updated = {
+            ...updated,
+            ...(activeAttachDraft.attachAsParentRole === 'father'
+              ? { fatherId: normalizedMember.id, fatherRelation: 'ruot' as const }
+              : { motherId: normalizedMember.id, motherRelation: 'ruot' as const }),
+          };
+          modified = true;
+        }
+        if (modified) {
+          const versioned: Member = {
+            ...updated,
             version: (m.version ?? 1) + 1,
           };
-          changedPartners.push(updatedPartner);
-          return updatedPartner;
+          changedPartners.push(versioned);
+          return versioned;
         }
         return m;
       });
@@ -1459,17 +1639,25 @@ export default function App() {
     if (bundle.tagAssignments.length > 0 || mode === 'replace') {
       setTagAssignments((prev) => mergeById(prev, bundle.tagAssignments));
     }
-    if (bundle.albums.length > 0 || mode === 'replace') {
-      setAlbums((prev) => mergeById(prev, bundle.albums));
-    }
-    if (bundle.media.length > 0 || mode === 'replace') {
-      setMedia((prev) => mergeById(prev, bundle.media));
+    if (bundle.albums.length > 0 || bundle.media.length > 0 || mode === 'replace') {
+      const mergedAlbums = mergeById(albums, bundle.albums);
+      const mergedMedia = mergeById(media, bundle.media);
+      const dedupPlan = planAlbumDeduplication(mergedAlbums, mergedMedia);
+      setAlbums(dedupPlan.keptAlbums);
+      setMedia(dedupPlan.remappedMedia);
     }
     if (bundle.events.length > 0 || mode === 'replace') {
       setEvents((prev) => mergeById(prev, bundle.events));
     }
     if (bundle.chronicles.length > 0 || mode === 'replace') {
       setChronicles((prev) => mergeById(prev, bundle.chronicles));
+    }
+    if (bundle.settings.length > 0) {
+      setSettings((prev) => {
+        const map = new Map(prev.map((s) => [s.key, s]));
+        for (const s of bundle.settings) map.set(s.key, s);
+        return [...map.values()];
+      });
     }
     if (bundle.privatePii.length > 0) {
       setPrivatePiiMap((prev) => {
@@ -1482,6 +1670,13 @@ export default function App() {
     }
     if (bundle.roleBindings && (bundle.roleBindings.length > 0 || mode === 'replace')) {
       setRoleBindings((prev) => mergeById(prev, bundle.roleBindings ?? []));
+    }
+    if (bundle.auditLogs && bundle.auditLogs.length > 0) {
+      setAuditLogs((prev) => {
+        const map = new Map(prev.map((a) => [a.id, a]));
+        for (const entry of bundle.auditLogs ?? []) map.set(entry.id, entry);
+        return [...map.values()].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 200);
+      });
     }
 
     if (bundle.members.length > 0 && mode === 'replace') {
@@ -1504,7 +1699,7 @@ export default function App() {
       table: 'HeThong',
       targetId: `IMPORT_V${bundle.schemaVersion}`,
       targetLabel: mode === 'replace' ? 'Thay thế CSDL v4.2' : 'Gộp CSDL v4.2',
-      note: `Nạp ${bundle.members.length} thành viên, ${bundle.marriages.length} hôn nhân, ${bundle.media.length} ảnh/video, ${bundle.roleBindings?.length ?? 0} phân quyền`,
+      note: `Nạp ${bundle.members.length} thành viên, ${bundle.marriages.length} hôn nhân, ${bundle.media.length} ảnh/video, ${bundle.settings.length} cấu hình, ${bundle.roleBindings?.length ?? 0} phân quyền`,
     });
   };
 
@@ -1651,7 +1846,299 @@ export default function App() {
       familyCoverUrl: target === 'familyCover' ? photoUrl : existing.familyCoverUrl,
       version: (existing.version ?? 1) + 1,
     };
-    await handleSaveMember(updated);
+    await handleSelfUpdateProfile(updated);
+  };
+
+  const mediaStorageConfig = useMemo(() => getMediaStorageConfig(settings), [settings]);
+
+  const handleQuickChangePhoto = async (
+    memberId: string,
+    target: 'avatar' | 'cover',
+    url: string,
+    alsoAddToGallery = false
+  ) => {
+    await handleSetMemberPhoto(memberId, target === 'avatar' ? 'avatar' : 'familyCover', url);
+    if (alsoAddToGallery) {
+      const targetMember = members.find((m) => m.id === memberId);
+      const mediaItem: MediaItem = {
+        id: sanitizeId(`MED_${Date.now().toString(36).toUpperCase()}`),
+        memberId,
+        url,
+        thumbUrl: url,
+        title:
+          target === 'avatar'
+            ? `Ảnh đại diện — ${targetMember?.fullName ?? memberId}`
+            : `Ảnh bìa gia đình — ${targetMember?.fullName ?? memberId}`,
+        photoType: target === 'avatar' ? 'DaiDien' : 'GiaDinh',
+        mediaType: 'image',
+        source: url.startsWith('data:image/') ? 'url' : 'url',
+        order: media.length + 1,
+        taggedMemberIds: [memberId],
+        visibility: target === 'avatar' ? 'private' : 'members',
+      };
+      await handleSaveMedia(mediaItem);
+    }
+  };
+
+  const handleDeduplicateAlbums = async () => {
+    const plan = planAlbumDeduplication(albums, media);
+    if (plan.removedAlbumIds.length === 0) {
+      return { removedAlbums: 0, remappedMedia: 0 };
+    }
+    setAlbums(plan.keptAlbums);
+    setMedia(plan.remappedMedia);
+
+    const changedSet = new Set(plan.changedMediaIds);
+    const changedMediaItems = plan.remappedMedia.filter((m) => changedSet.has(m.id));
+    if (user && canManage) {
+      try {
+        if (changedMediaItems.length > 0) {
+          await batchSaveMediaItemsToFirestore(changedMediaItems, user.uid);
+        }
+        await deleteDocsByIdsFromFirestore('albums', plan.removedAlbumIds);
+        await bumpLocalAndCloudManifest(['albums', 'media']);
+      } catch (err) {
+        reportCloudError('Gộp album trùng lặp lên Firestore thất bại', err);
+        throw err;
+      }
+    }
+    await recordAudit({
+      action: 'CHINH_SUA',
+      table: 'Album',
+      targetId: 'DEDUP_ALBUMS',
+      targetLabel: `Gộp ${plan.removedAlbumIds.length} album trùng lặp`,
+      note: `Đã gộp ${plan.duplicateGroupCount} nhóm album trùng tên và cập nhật lại ${changedMediaItems.length} tư liệu`,
+    });
+    return {
+      removedAlbums: plan.removedAlbumIds.length,
+      remappedMedia: changedMediaItems.length,
+    };
+  };
+
+  const handlePrivatizeAvatars = async () => {
+    const plan = planPrivatizeAvatarMedia(media, activeMembers, albums);
+    if (plan.changedItems.length === 0 && plan.avatarAlbumsToPrivatize.length === 0) {
+      return { privatizedMedia: 0, privatizedAlbums: 0 };
+    }
+    setMedia(plan.updatedMedia);
+    if (plan.avatarAlbumsToPrivatize.length > 0) {
+      const privAlbumMap = new Map(plan.avatarAlbumsToPrivatize.map((a) => [a.id, a]));
+      setAlbums((prev) => prev.map((a) => privAlbumMap.get(a.id) ?? a));
+    }
+
+    if (user && canManage) {
+      try {
+        if (plan.changedItems.length > 0) {
+          await batchSaveMediaItemsToFirestore(plan.changedItems, user.uid);
+        }
+        for (const alb of plan.avatarAlbumsToPrivatize) {
+          await saveAlbumToFirestore(alb, user.uid);
+        }
+        await bumpLocalAndCloudManifest(['albums', 'media']);
+      } catch (err) {
+        reportCloudError('Chuyển ảnh đại diện sang Riêng tư thất bại', err);
+        throw err;
+      }
+    }
+    await recordAudit({
+      action: 'CHINH_SUA',
+      table: 'KhoAnh',
+      targetId: 'PRIVATIZE_AVATARS',
+      targetLabel: `Ẩn ${plan.changedItems.length} ảnh đại diện`,
+      note: `Chuyển ${plan.changedItems.length} ảnh đại diện và ${plan.avatarAlbumsToPrivatize.length} album đại diện sang chế độ Riêng tư`,
+    });
+    return {
+      privatizedMedia: plan.changedItems.length,
+      privatizedAlbums: plan.avatarAlbumsToPrivatize.length,
+    };
+  };
+
+  const handleBatchUpdateMedia = async (updatedItems: MediaItem[]) => {
+    if (updatedItems.length === 0) return;
+    const byId = new Map(updatedItems.map((it) => [it.id, it]));
+    setMedia((prev) => prev.map((it) => byId.get(it.id) ?? it));
+    if (user && canManage) {
+      try {
+        for (const item of updatedItems) {
+          await saveMediaItemToFirestore(item, user.uid);
+        }
+        await bumpLocalAndCloudManifest(['media']);
+      } catch (err) {
+        reportCloudError('Cập nhật hàng loạt tư liệu thất bại', err);
+        throw err;
+      }
+    }
+    await recordAudit({
+      action: 'CHINH_SUA',
+      table: 'KhoAnh',
+      targetId: 'BATCH_MEDIA',
+      targetLabel: `Cập nhật ${updatedItems.length} tư liệu`,
+      note: `Cập nhật hàng loạt album/quyền xem cho ${updatedItems.length} tư liệu`,
+    });
+  };
+
+  const handleBatchDeleteMedia = async (mediaIds: string[]) => {
+    if (mediaIds.length === 0) return;
+    const idSet = new Set(mediaIds);
+    const nowIso = new Date().toISOString();
+    const actorLabel = user?.email ?? 'Quản trị cục bộ';
+    const trashedItems: MediaItem[] = [];
+    setMedia((prev) =>
+      prev.map((it) => {
+        if (!idSet.has(it.id)) return it;
+        const trashed: MediaItem = {
+          ...it,
+          isDeleted: true,
+          deletedAt: nowIso,
+          deletedBy: actorLabel,
+        };
+        trashedItems.push(trashed);
+        return trashed;
+      })
+    );
+    if (user && canManage) {
+      try {
+        for (const item of trashedItems) {
+          await saveMediaItemToFirestore(item, user.uid);
+        }
+        await bumpLocalAndCloudManifest(['media']);
+      } catch (err) {
+        reportCloudError('Xóa mềm hàng loạt tư liệu thất bại', err);
+        throw err;
+      }
+    }
+    await recordAudit({
+      action: 'XOA_MEM',
+      table: 'KhoAnh',
+      targetId: 'BATCH_MEDIA_TRASH',
+      targetLabel: `Chuyển ${trashedItems.length} tư liệu vào Thùng rác`,
+      note: `Chuyển hàng loạt ${trashedItems.length} tư liệu ảnh/video vào Thùng rác 30 ngày`,
+    });
+  };
+
+  // Unified bidirectional relationship engine executor (Parent↔Child & Spouse↔Spouse)
+  const applyRelationPlan = async (
+    plan: RelationPlanResult
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!plan.ok) {
+      return { ok: false, message: plan.error || 'Không thể cập nhật mối quan hệ.' };
+    }
+    const prevMembers = members;
+    const prevMarriages = marriages;
+
+    const updatedMemberMap = new Map(plan.updatedMembers.map((m) => [m.id, m]));
+    const upsertedMarriageMap = new Map(plan.upsertedMarriages.map((mr) => [mr.id, mr]));
+    const removedMarriageSet = new Set(plan.removedMarriageIds);
+
+    if (updatedMemberMap.size > 0) {
+      setMembers((prev) => prev.map((m) => updatedMemberMap.get(m.id) ?? m));
+    }
+    if (upsertedMarriageMap.size > 0 || removedMarriageSet.size > 0) {
+      setMarriages((prev) => {
+        const kept = prev
+          .filter((mr) => !removedMarriageSet.has(mr.id))
+          .map((mr) => upsertedMarriageMap.get(mr.id) ?? mr);
+        const existingIds = new Set(kept.map((mr) => mr.id));
+        const newlyAdded = plan.upsertedMarriages.filter((mr) => !existingIds.has(mr.id));
+        return [...kept, ...newlyAdded];
+      });
+    }
+
+    if (user && canManage) {
+      try {
+        for (const m of plan.updatedMembers) {
+          await saveMemberToFirestore(m, user.uid, undefined, { forceOverwrite: true });
+        }
+        for (const mr of plan.upsertedMarriages) {
+          await saveMarriageToFirestore(mr, user.uid);
+        }
+        for (const remId of plan.removedMarriageIds) {
+          await deleteMarriageFromFirestore(remId);
+        }
+        const touched: SyncCollectionKey[] = [];
+        if (plan.updatedMembers.length > 0) touched.push('members');
+        if (plan.upsertedMarriages.length > 0 || plan.removedMarriageIds.length > 0) {
+          touched.push('marriages');
+        }
+        if (touched.length > 0) await bumpLocalAndCloudManifest(touched);
+        setCloudSynced(true);
+      } catch (err) {
+        setMembers(prevMembers);
+        setMarriages(prevMarriages);
+        reportCloudError('Cập nhật liên kết quan hệ lên Cloud thất bại', err);
+        return {
+          ok: false,
+          message: 'Không thể đồng bộ quan hệ lên Cloud Firestore. Đã hoàn tác an toàn.',
+        };
+      }
+    }
+
+    await recordAudit({
+      action: 'CHINH_SUA',
+      table: 'ThanhVien',
+      targetId: plan.updatedMembers[0]?.id ?? plan.upsertedMarriages[0]?.id ?? 'RELATION',
+      targetLabel: plan.summaryNote,
+      note: plan.summaryNote,
+    });
+
+    return { ok: true, message: plan.summaryNote };
+  };
+
+  const handleCreateRelative = (anchor: Member, role: RelativeCreationRole) => {
+    const draft = buildNewRelativeDraft(anchor, role, members, marriages);
+    setPendingRelativeDraft(draft);
+    setAdminModalState({ open: true, tab: 'member', editingMember: null });
+  };
+
+  const handleLinkParentChild = async (
+    parentId: string,
+    childId: string,
+    parentRole: 'father' | 'mother',
+    relationType: Member['fatherRelation'] = 'ruot'
+  ) => {
+    const plan = planLinkParentChild(parentId, childId, parentRole, members, marriages, relationType);
+    return applyRelationPlan(plan);
+  };
+
+  const handleUnlinkParentChild = async (childId: string, parentRole: 'father' | 'mother') => {
+    const plan = planUnlinkParentChild(childId, parentRole, members);
+    return applyRelationPlan(plan);
+  };
+
+  const handleLinkSpouse = async (
+    memberAId: string,
+    memberBId: string,
+    details?: {
+      status?: Marriage['status'];
+      marriageYear?: number;
+      divorceYear?: number;
+      note?: string;
+    }
+  ) => {
+    const plan = planLinkSpouseMarriage(memberAId, memberBId, members, marriages, details);
+    return applyRelationPlan(plan);
+  };
+
+  const handleUpdateMarriage = async (
+    marriageId: string,
+    patch: {
+      status: Marriage['status'];
+      marriageYear?: number;
+      divorceYear?: number;
+      order?: number;
+      note?: string;
+    }
+  ) => {
+    const plan = planUpdateSpouseMarriage(marriageId, marriages, patch);
+    return applyRelationPlan(plan);
+  };
+
+  const handleUnlinkSpouse = async (
+    marriageId: string,
+    fallbackPair?: { memberAId: string; memberBId: string }
+  ) => {
+    const plan = planUnlinkSpouseMarriage(marriageId, members, marriages, fallbackPair);
+    return applyRelationPlan(plan);
   };
 
   const handleSaveChapter = async (chapter: ChronicleChapter) => {
@@ -1951,6 +2438,8 @@ export default function App() {
           lineageMap={lineageMap}
           memberTags={effectiveTagMap.get(activeProfile.id) ?? []}
           memberMedia={activeProfileMedia}
+          allMedia={activeMedia}
+          storageConfig={mediaStorageConfig}
           events={events}
           canEditDirectly={canManage}
           canViewPrivatePii={
@@ -1964,11 +2453,19 @@ export default function App() {
           viewCount={profileViews[activeProfile.id] ?? 1}
           onLoadPrivatePii={handleLoadPrivatePii}
           onQuickAttachMedia={handleSaveMedia}
+          onQuickChangePhoto={handleQuickChangePhoto}
           onSelfUpdateProfile={handleSelfUpdateProfile}
           onDeleteMember={handleDeleteMember}
-          onAddNewMember={() =>
-            setAdminModalState({ open: true, tab: 'member', editingMember: null })
-          }
+          onAddNewMember={() => {
+            setPendingRelativeDraft(null);
+            setAdminModalState({ open: true, tab: 'member', editingMember: null });
+          }}
+          onCreateRelative={handleCreateRelative}
+          onLinkParentChild={handleLinkParentChild}
+          onUnlinkParentChild={handleUnlinkParentChild}
+          onLinkSpouse={handleLinkSpouse}
+          onUpdateMarriage={handleUpdateMarriage}
+          onUnlinkSpouse={handleUnlinkSpouse}
           onSignIn={handleSignIn}
           onOpenVerification={() =>
             setAdminModalState({ open: true, tab: 'account', editingMember: null })
@@ -1981,9 +2478,10 @@ export default function App() {
             setActiveTab('gallery');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
-          onEditMember={(m) =>
-            setAdminModalState({ open: true, tab: 'member', editingMember: m })
-          }
+          onEditMember={(m) => {
+            setPendingRelativeDraft(null);
+            setAdminModalState({ open: true, tab: 'member', editingMember: m });
+          }}
           onSubmitSuggestion={handleSubmitSuggestion}
           onBackHome={() => setActiveTab('directory')}
         />
@@ -2063,19 +2561,33 @@ export default function App() {
           roleTier={roleTier}
           isSignedIn={Boolean(user)}
           verifiedMemberId={effectiveVerifiedMemberId}
+          storageConfig={mediaStorageConfig}
           onSelectProfile={openQuickProfile}
           onSaveAlbum={handleSaveAlbum}
           onDeleteAlbum={handleDeleteAlbum}
           onSaveMedia={handleSaveMedia}
+          onBatchUpdateMedia={handleBatchUpdateMedia}
+          onBatchDeleteMedia={handleBatchDeleteMedia}
           onDeleteMedia={handleDeleteMedia}
+          onSaveSetting={(key, value) =>
+            handleSaveSetting({ key, value, visibility: 'public' })
+          }
           onSetMemberPhoto={handleSetMemberPhoto}
+          onDeduplicateAlbums={handleDeduplicateAlbums}
+          onPrivatizeAvatars={handlePrivatizeAvatars}
         />
       )}
 
       {activeTab === 'chronicle' && (
         <ChronicleModal
+          key={`chronicle-hub-${chronicleInitialView}`}
           asPage
           chapters={chronicles}
+          members={activeMembers}
+          marriages={marriages}
+          events={events}
+          lineageMap={lineageMap}
+          initialView={chronicleInitialView}
           canManage={canManage}
           onSelectProfile={openQuickProfile}
           onSaveChapter={handleSaveChapter}
@@ -2117,12 +2629,13 @@ export default function App() {
           }
         }}
         onOpenTimeline={() => {
+          setChronicleInitialView('timeline');
           setActiveTab('chronicle');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onOpenYearlyCalendar={() => {
-          setEventsPageTab('yearly');
-          setActiveTab('events');
+          setChronicleInitialView('yearly');
+          setActiveTab('chronicle');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onOpenBurials={() => {
@@ -2186,6 +2699,9 @@ export default function App() {
               ? privatePiiMap[adminModalState.editingMember.id] ?? null
               : null
           }
+          initialRelativeDraft={pendingRelativeDraft}
+          storageConfig={mediaStorageConfig}
+          onClearRelativeDraft={() => setPendingRelativeDraft(null)}
           members={members}
           marriages={marriages}
           tags={tags}
@@ -2203,6 +2719,7 @@ export default function App() {
           isManager={isManager}
           roleTier={roleTier}
           verifiedMemberId={effectiveVerifiedMemberId}
+          ownPhone={ownPhone}
           verificationRequests={verificationRequests}
           userAccounts={userAccounts}
           adminRecords={adminRecords}
@@ -2210,16 +2727,19 @@ export default function App() {
           roleBindings={roleBindings}
           editRequests={editRequests}
           cloudSynced={cloudSynced}
-          onClose={() =>
-            setAdminModalState({ open: false, tab: 'account', editingMember: null })
-          }
+          onClose={() => {
+            setPendingRelativeDraft(null);
+            setAdminModalState({ open: false, tab: 'account', editingMember: null });
+          }}
           onSignIn={handleSignIn}
           onSignOut={handleSignOut}
           onSeedCloud={handleSeedCloud}
+          onUpdateOwnPhone={handleUpdateOwnPhone}
           onSaveRoleBinding={handleSaveRoleBinding}
           onDeleteRoleBinding={handleDeleteRoleBinding}
           onToggleAdminGrant={handleToggleAdminGrant}
           onToggleManagerGrant={handleToggleManagerGrant}
+          onSyncGasAccounts={handleSyncGasAccounts}
           onSubmitVerificationRequest={handleSubmitVerificationRequest}
           onReviewVerificationRequest={handleReviewVerificationRequest}
           onSaveMember={handleSaveMember}
@@ -2275,6 +2795,7 @@ export default function App() {
         </div>
       )}
 
+      <PWAUpdateBanner />
       <OfflineBanner />
     </>
   );

@@ -202,7 +202,10 @@ export function planLinkParentChild(
     version: (child.version ?? 1) + 1,
   };
 
-  const check = validateMemberGraphIntegrity(nextChild, members, marriages, true);
+  const check = validateMemberGraphIntegrity(nextChild, members, {
+    isEdit: true,
+    spouseIds: nextChild.spouseIds,
+  });
   if (!check.valid) {
     const firstErr = Object.values(check.errors)[0] || 'Quan hệ vi phạm toàn vẹn đồ thị gia phả.';
     return {
@@ -378,7 +381,10 @@ export function planLinkSpouseMarriage(
   };
 
   // Validate graph integrity on updated spouseIds
-  const checkA = validateMemberGraphIntegrity(nextA, members, marriages, true);
+  const checkA = validateMemberGraphIntegrity(nextA, members, {
+    isEdit: true,
+    spouseIds: nextA.spouseIds,
+  });
   if (!checkA.valid) {
     return {
       ok: false,

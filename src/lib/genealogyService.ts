@@ -66,6 +66,50 @@ import {
   type SyncCollectionKey,
 } from '../utils/syncEngine';
 import { clampString, LIMITS, sanitizeId } from '../utils/validation';
+import { normalizeMediaLinkInput, sanitizeImageOrMediaUrl } from '../utils/mediaTools';
+
+const FIRESTORE_HTTP_MEDIA_RE = /^(https?:\/\/|r2:\/\/|\/images\/).+/;
+const FIRESTORE_DATA_MEDIA_RE =
+  /^data:image\/(webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/;
+
+function sanitizeFirestoreMediaUrl(
+  raw: string | undefined,
+  mediaType: 'image' | 'video' | 'document' = 'image'
+): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  const normalized = normalizeMediaLinkInput(trimmed, mediaType).url.trim();
+  const safe = sanitizeImageOrMediaUrl(normalized).trim();
+  if (!safe) return '';
+  if (FIRESTORE_DATA_MEDIA_RE.test(safe) && safe.length >= 22 && safe.length <= 220000) {
+    return safe;
+  }
+  if (FIRESTORE_HTTP_MEDIA_RE.test(safe) && safe.length <= 500) {
+    return safe;
+  }
+  return '';
+}
+
+function clampInt(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(val)));
+}
+
+const VALID_MEDIA_SOURCES = new Set(['drive', 'drive_video', 'r2', 'youtube', 'url']);
+function sanitizeMediaSource(raw: unknown): string {
+  const s = String(raw ?? 'url');
+  return VALID_MEDIA_SOURCES.has(s) ? s : 'url';
+}
+
+async function runImportTableStage<T>(tableLabel: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err ?? '');
+    if (raw.includes('[Bảng ')) throw err;
+    throw new Error(`[Bảng ${tableLabel}] ${raw}`);
+  }
+}
 
 function parseMediaVis(raw: unknown): MediaVisibility {
   if (raw === 'private') return 'private';
@@ -134,26 +178,54 @@ export async function checkIsManager(user: User | null): Promise<boolean> {
   return false;
 }
 
-export async function syncUserProfile(user: User): Promise<void> {
+const VALID_MARRIAGE_STATUSES = new Set([
+  'married',
+  'divorced',
+  'widowed',
+  'remarried',
+  'first_wife',
+  'concubine',
+  'separated',
+]);
+
+function sanitizeMarriageStatus(raw: unknown): string {
+  const s = String(raw ?? 'married');
+  return VALID_MARRIAGE_STATUSES.has(s) ? s : 'married';
+}
+
+export async function syncUserProfile(
+  user: User,
+  defaults?: { phone?: string; linkedMemberId?: string }
+): Promise<void> {
   const path = `users/${user.uid}`;
   try {
     const ref = doc(db, 'users', user.uid);
     const existing = await getDoc(ref);
+    const cleanDisplayName = clampString(user.displayName || user.email || 'Thành viên', 120);
     if (!existing.exists()) {
       await setDoc(ref, {
         uid: user.uid,
-        displayName: clampString(user.displayName || user.email || 'Thành viên', 120),
+        displayName: cleanDisplayName,
         email: clampString(normalizeEmail(user.email), 160),
-        linkedMemberId: '',
+        phone: clampString(defaults?.phone, 32),
+        linkedMemberId: defaults?.linkedMemberId ? sanitizeId(defaults.linkedMemberId) : '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(ref, {
-        displayName: clampString(user.displayName || user.email || 'Thành viên', 120),
-        email: clampString(normalizeEmail(user.email), 160),
+      // Strictly match firestore.rules affectedKeys for owner update: ['displayName', 'phone', 'linkedMemberId', 'updatedAt']
+      const existingData = existing.data();
+      const patch: Record<string, unknown> = {
+        displayName: cleanDisplayName,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (!existingData?.phone && defaults?.phone) {
+        patch.phone = clampString(defaults.phone, 32);
+      }
+      if (!existingData?.linkedMemberId && defaults?.linkedMemberId) {
+        patch.linkedMemberId = sanitizeId(defaults.linkedMemberId);
+      }
+      await updateDoc(ref, patch);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -301,32 +373,68 @@ export async function fetchMemberPrivatePii(memberId: string): Promise<MemberPri
 
 export async function saveMemberPrivatePii(
   pii: MemberPrivatePii,
-  uid: string
+  uid: string,
+  options?: { isOwnerSelfEdit?: boolean }
 ): Promise<void> {
   const cleanId = sanitizeId(pii.memberId);
+  if (!cleanId) return;
   const path = `members/${cleanId}/private/pii`;
   try {
     const ref = doc(db, 'members', cleanId, 'private', 'pii');
     const existing = await getDoc(ref);
-    const payload: Record<string, unknown> = {
-      memberId: cleanId,
-      phone: clampString(pii.phone, LIMITS.phoneMax),
-      email: clampString(pii.email, LIMITS.emailMax),
-      cccd: clampString(pii.cccd, LIMITS.cccdMax),
-      detailedAddress: clampString(pii.detailedAddress, LIMITS.addressMax),
-      internalNotes: clampString(pii.internalNotes, LIMITS.internalNotesMax),
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    };
     if (!existing.exists()) {
-      payload.createdAt = serverTimestamp();
-      await setDoc(ref, payload);
+      const createPayload: Record<string, unknown> = {
+        memberId: cleanId,
+        phone: clampString(pii.phone, LIMITS.phoneMax),
+        email: clampString(pii.email, LIMITS.emailMax),
+        cccd: clampString(pii.cccd, LIMITS.cccdMax),
+        detailedAddress: clampString(pii.detailedAddress, LIMITS.addressMax),
+        internalNotes: options?.isOwnerSelfEdit
+          ? ''
+          : clampString(pii.internalNotes, LIMITS.internalNotesMax),
+        updatedBy: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(ref, createPayload);
     } else {
-      await updateDoc(ref, payload);
+      // Strictly omit immutable `memberId` on update, and omit `internalNotes` for owner self-edit per firestore.rules
+      const updatePayload: Record<string, unknown> = {
+        phone: clampString(pii.phone, LIMITS.phoneMax),
+        email: clampString(pii.email, LIMITS.emailMax),
+        cccd: clampString(pii.cccd, LIMITS.cccdMax),
+        detailedAddress: clampString(pii.detailedAddress, LIMITS.addressMax),
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      };
+      if (!options?.isOwnerSelfEdit) {
+        updatePayload.internalNotes = clampString(pii.internalNotes, LIMITS.internalNotesMax);
+      }
+      await updateDoc(ref, updatePayload);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+export async function batchSavePrivatePiiToFirestore(
+  piiList: MemberPrivatePii[],
+  uid: string
+): Promise<number> {
+  if (piiList.length === 0) return 0;
+  const deduped = new Map<string, MemberPrivatePii>();
+  for (const p of piiList) {
+    const cleanId = sanitizeId(p.memberId);
+    if (cleanId) deduped.set(cleanId, { ...p, memberId: cleanId });
+  }
+  const entries = [...deduped.values()];
+  let written = 0;
+  for (let i = 0; i < entries.length; i += 15) {
+    const chunk = entries.slice(i, i + 15);
+    await Promise.all(chunk.map((item) => saveMemberPrivatePii(item, uid)));
+    written += chunk.length;
+  }
+  return written;
 }
 
 export async function fetchPublicMarriages(): Promise<Marriage[]> {
@@ -580,20 +688,23 @@ export async function fetchPublicChronicles(): Promise<ChronicleChapter[]> {
 
 function buildMemberPayload(member: Member, uid: string, isNew: boolean) {
   const id = sanitizeId(member.id);
+  const cleanName = clampString(member.fullName, LIMITS.fullNameMax);
+  const safeName = cleanName.length >= 2 ? cleanName : `${cleanName || 'TV'} ${id}`.slice(0, LIMITS.fullNameMax);
+  const safeBranch = clampString(member.branch, LIMITS.branchMax) || 'Đinh Xuân';
   const payload: Record<string, unknown> = {
-    id,
-    fullName: clampString(member.fullName, LIMITS.fullNameMax),
+    ...(isNew ? { id } : {}),
+    fullName: safeName,
     otherName: clampString(member.otherName, LIMITS.otherNameMax),
-    gender: member.gender,
-    generation: Math.min(30, Math.max(1, Math.round(member.generation))),
-    generationOverride: typeof member.generationOverride === 'number' ? member.generationOverride : 0,
+    gender: member.gender === 'female' ? 'female' : 'male',
+    generation: clampInt(member.generation, 1, 30, 1),
+    generationOverride: clampInt(member.generationOverride, 0, 30, 0),
     surnameOverride: clampString(member.surnameOverride, LIMITS.surnameMax),
-    branch: clampString(member.branch, LIMITS.branchMax),
-    birthOrder: typeof member.birthOrder === 'number' ? member.birthOrder : 0,
+    branch: safeBranch,
+    birthOrder: clampInt(member.birthOrder, 0, 50, 0),
     birthDate: clampString(member.birthDate, LIMITS.dateStrMax),
-    birthYear: typeof member.birthYear === 'number' ? member.birthYear : 0,
+    birthYear: clampInt(member.birthYear, 0, 2100, 0),
     deathDateSolar: !member.isLiving ? clampString(member.deathDateSolar, LIMITS.dateStrMax) : '',
-    deathYear: !member.isLiving && typeof member.deathYear === 'number' ? member.deathYear : 0,
+    deathYear: !member.isLiving ? clampInt(member.deathYear, 0, 2100, 0) : 0,
     lunarMemorialDate: clampString(member.lunarMemorialDate, LIMITS.lunarDateMax),
     isLunarLeapDeath: Boolean(member.isLunarLeapDeath),
     isClanMemorial: Boolean(member.isClanMemorial),
@@ -604,6 +715,7 @@ function buildMemberPayload(member: Member, uid: string, isNew: boolean) {
     motherRelation: member.motherRelation ?? 'ruot',
     spouseIds: (member.spouseIds ?? [])
       .map((s) => sanitizeId(s))
+      .filter(Boolean)
       .slice(0, LIMITS.maxSpouses),
     hometown: clampString(member.hometown, LIMITS.placeMax),
     birthPlace: clampString(member.birthPlace, LIMITS.placeMax),
@@ -612,13 +724,13 @@ function buildMemberPayload(member: Member, uid: string, isNew: boolean) {
     occupation: clampString(member.occupation, LIMITS.occupationMax),
     careerHistory: clampString(member.careerHistory, LIMITS.careerHistoryMax),
     biography: clampString(member.biography, LIMITS.biographyMax),
-    photoUrl: clampString(member.photoUrl, LIMITS.photoUrlMax),
-    familyCoverUrl: clampString(member.familyCoverUrl, LIMITS.photoUrlMax),
+    photoUrl: sanitizeFirestoreMediaUrl(member.photoUrl, 'image'),
+    familyCoverUrl: sanitizeFirestoreMediaUrl(member.familyCoverUrl, 'image'),
     isDeleted: Boolean(member.isDeleted),
     deletedAt: clampString(member.deletedAt, 40),
     deletedBy: clampString(member.deletedBy, 128),
-    version: Math.max(1, Math.round(member.version ?? 1)),
-    visibility: member.visibility ?? 'public',
+    version: clampInt(member.version, 1, 10000, 1),
+    visibility: member.visibility === 'private' ? 'private' : 'public',
     updatedBy: uid,
     updatedAt: serverTimestamp(),
   };
@@ -689,14 +801,14 @@ export async function saveOwnProfileToFirestore(
       occupation: clampString(member.occupation, LIMITS.occupationMax),
       careerHistory: clampString(member.careerHistory, LIMITS.careerHistoryMax),
       biography: clampString(member.biography, LIMITS.biographyMax),
-      photoUrl: clampString(member.photoUrl, LIMITS.photoUrlMax),
-      familyCoverUrl: clampString(member.familyCoverUrl, LIMITS.photoUrlMax),
+      photoUrl: sanitizeFirestoreMediaUrl(member.photoUrl, 'image'),
+      familyCoverUrl: sanitizeFirestoreMediaUrl(member.familyCoverUrl, 'image'),
       version: nextVersion,
       updatedBy: uid,
       updatedAt: serverTimestamp(),
     });
     if (pii) {
-      await saveMemberPrivatePii({ ...pii, memberId: id }, uid);
+      await saveMemberPrivatePii({ ...pii, memberId: id }, uid, { isOwnerSelfEdit: true });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -767,14 +879,24 @@ async function upsertCollectionBatch<T extends { id: string }>(
   buildPayload: (item: T, isNew: boolean) => Record<string, unknown>
 ): Promise<number> {
   if (items.length === 0) return 0;
+
+  // Deduplicate by sanitized document ID so the same writeBatch never issues both set() and update() on one doc
+  const dedupedById = new Map<string, T>();
+  for (const item of items) {
+    const cleanId = sanitizeId(item.id);
+    if (!cleanId) continue;
+    dedupedById.set(cleanId, item);
+  }
+  const uniqueEntries = [...dedupedById.entries()];
+  if (uniqueEntries.length === 0) return 0;
+
   const existingIds = await fetchAllDocIdsPaged(collectionName);
   let written = 0;
 
-  for (let i = 0; i < items.length; i += 180) {
-    const chunk = items.slice(i, i + 180);
+  for (let i = 0; i < uniqueEntries.length; i += 180) {
+    const chunk = uniqueEntries.slice(i, i + 180);
     const batch = writeBatch(db);
-    for (const item of chunk) {
-      const cleanId = sanitizeId(item.id);
+    for (const [cleanId, item] of chunk) {
       const exists = existingIds.has(cleanId);
       const ref = doc(db, collectionName, cleanId);
       const payload = buildPayload(item, !exists);
@@ -838,19 +960,22 @@ export async function saveMediaItemToFirestore(item: MediaItem, uid: string): Pr
   try {
     const ref = doc(db, 'media', id);
     const existing = await getDoc(ref);
+    const mType =
+      item.mediaType === 'video' ? 'video' : item.mediaType === 'document' ? 'document' : 'image';
+    const cleanUrl = sanitizeFirestoreMediaUrl(item.url, mType) || clampString(item.url, LIMITS.photoUrlMax);
     const payload: Record<string, unknown> = {
-      id,
+      ...(existing.exists() ? {} : { id }),
       memberId: clampString(item.memberId, LIMITS.idMax),
       albumId: clampString(item.albumId, LIMITS.idMax),
-      url: clampString(item.url, LIMITS.photoUrlMax),
-      thumbUrl: clampString(item.thumbUrl, LIMITS.photoUrlMax),
-      title: clampString(item.title, LIMITS.mediaTitleMax),
+      url: cleanUrl,
+      thumbUrl: sanitizeFirestoreMediaUrl(item.thumbUrl, 'image'),
+      title: clampString(item.title, LIMITS.mediaTitleMax) || `Tư liệu ${id}`,
       caption: clampString(item.caption, LIMITS.mediaCaptionMax),
       photoType: clampString(item.photoType, 40),
-      mediaType: item.mediaType ?? 'image',
+      mediaType: mType,
       docCategory: clampString(item.docCategory, 60),
       fileFormat: clampString(item.fileFormat, 24),
-      source: item.source ?? 'url',
+      source: sanitizeMediaSource(item.source),
       duration: clampString(item.duration, 32),
       yearTaken: typeof item.yearTaken === 'number' ? item.yearTaken : 0,
       order: Math.max(0, Math.round(item.order ?? 1)),
@@ -859,7 +984,7 @@ export async function saveMediaItemToFirestore(item: MediaItem, uid: string): Pr
       isDeleted: Boolean(item.isDeleted),
       deletedAt: clampString(item.deletedAt, 40),
       deletedBy: clampString(item.deletedBy, 128),
-      visibility: item.visibility ?? 'public',
+      visibility: parseMediaVis(item.visibility),
       updatedBy: uid,
       updatedAt: serverTimestamp(),
     };
@@ -940,192 +1065,275 @@ export async function batchImportFullBundleToFirestore(
 ): Promise<{ totalWritten: number }> {
   let totalWritten = 0;
 
-  totalWritten += await batchImportMembersToFirestore(bundle.members, uid);
+  totalWritten += await runImportTableStage('ThanhVien', () =>
+    batchImportMembersToFirestore(bundle.members, uid)
+  );
 
-  for (const pii of bundle.privatePii) {
-    await saveMemberPrivatePii(pii, uid);
-    totalWritten++;
-  }
+  totalWritten += await runImportTableStage('PII', () =>
+    batchSavePrivatePiiToFirestore(bundle.privatePii, uid)
+  );
 
-  totalWritten += await upsertCollectionBatch('marriages', bundle.marriages, (mr, isNew) => {
-    const p: Record<string, unknown> = {
-      id: sanitizeId(mr.id),
-      husbandId: sanitizeId(mr.husbandId),
-      wifeId: sanitizeId(mr.wifeId),
-      status: mr.status,
-      marriageYear: typeof mr.marriageYear === 'number' ? mr.marriageYear : 0,
-      divorceYear: typeof mr.divorceYear === 'number' ? mr.divorceYear : 0,
-      order: Math.max(1, Math.round(mr.order ?? 1)),
-      note: clampString(mr.note, 400),
-      visibility: mr.visibility ?? 'public',
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    };
-    if (isNew) p.createdAt = serverTimestamp();
-    return p;
+  const validMarriages = bundle.marriages.filter((mr) => {
+    const h = sanitizeId(mr.husbandId);
+    const w = sanitizeId(mr.wifeId);
+    return Boolean(h && w && h !== w);
   });
 
-  totalWritten += await upsertCollectionBatch('tags', bundle.tags, (t, isNew) => {
-    const p: Record<string, unknown> = {
-      id: sanitizeId(t.id),
-      name: clampString(t.name, LIMITS.tagNameMax),
-      category: t.category,
-      color: clampString(t.color, LIMITS.tagColorMax),
-      inheritance: t.inheritance,
-      autoAssign: Boolean(t.autoAssign),
-      description: clampString(t.description, LIMITS.tagDescMax),
-      order: Math.max(0, Math.round(t.order ?? 1)),
-      visibility: t.visibility ?? 'public',
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    };
-    if (isNew) p.createdAt = serverTimestamp();
-    return p;
-  });
+  totalWritten += await runImportTableStage('HonNhan', () =>
+    upsertCollectionBatch('marriages', validMarriages, (mr, isNew) => {
+      const p: Record<string, unknown> = {
+        ...(isNew ? { id: sanitizeId(mr.id) } : {}),
+        husbandId: sanitizeId(mr.husbandId),
+        wifeId: sanitizeId(mr.wifeId),
+        status: sanitizeMarriageStatus(mr.status),
+        marriageYear: clampInt(mr.marriageYear, 0, 2100, 0),
+        divorceYear: clampInt(mr.divorceYear, 0, 2100, 0),
+        order: clampInt(mr.order, 1, 20, 1),
+        note: clampString(mr.note, 400),
+        visibility: mr.visibility === 'private' ? 'private' : 'public',
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      };
+      if (isNew) p.createdAt = serverTimestamp();
+      return p;
+    })
+  );
 
-  totalWritten += await upsertCollectionBatch('tagAssignments', bundle.tagAssignments, (a, isNew) => {
-    const p: Record<string, unknown> = {
-      id: sanitizeId(a.id),
-      memberId: sanitizeId(a.memberId),
-      tagId: sanitizeId(a.tagId),
-      exclude: Boolean(a.exclude),
-      visibility: a.visibility ?? 'public',
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    };
-    if (isNew) p.createdAt = serverTimestamp();
-    return p;
-  });
+  totalWritten += await runImportTableStage('The', () =>
+    upsertCollectionBatch(
+      'tags',
+      bundle.tags.filter((t) => clampString(t.name, LIMITS.tagNameMax).length >= 1),
+      (t, isNew) => {
+        const p: Record<string, unknown> = {
+          ...(isNew ? { id: sanitizeId(t.id) } : {}),
+          name: clampString(t.name, LIMITS.tagNameMax),
+          category: t.category,
+          color: clampString(t.color, LIMITS.tagColorMax) || '#065f46',
+          inheritance: t.inheritance,
+          autoAssign: Boolean(t.autoAssign),
+          description: clampString(t.description, LIMITS.tagDescMax),
+          order: clampInt(t.order, 0, 200, 1),
+          visibility: t.visibility === 'private' ? 'private' : 'public',
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        };
+        if (isNew) p.createdAt = serverTimestamp();
+        return p;
+      }
+    )
+  );
 
-  totalWritten += await upsertCollectionBatch('albums', bundle.albums, (a, isNew) => {
-    const p: Record<string, unknown> = {
-      id: sanitizeId(a.id),
-      memberId: clampString(a.memberId, LIMITS.idMax),
-      title: clampString(a.title, LIMITS.albumTitleMax),
-      description: clampString(a.description, LIMITS.albumDescMax),
-      coverMediaId: clampString(a.coverMediaId, LIMITS.idMax),
-      visibility: a.visibility ?? 'public',
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    };
-    if (isNew) p.createdAt = serverTimestamp();
-    return p;
-  });
+  totalWritten += await runImportTableStage('GanThe', () =>
+    upsertCollectionBatch(
+      'tagAssignments',
+      bundle.tagAssignments.filter((a) => sanitizeId(a.memberId) && sanitizeId(a.tagId)),
+      (a, isNew) => {
+        const p: Record<string, unknown> = {
+          ...(isNew ? { id: sanitizeId(a.id) } : {}),
+          memberId: sanitizeId(a.memberId),
+          tagId: sanitizeId(a.tagId),
+          exclude: Boolean(a.exclude),
+          visibility: a.visibility === 'private' ? 'private' : 'public',
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        };
+        if (isNew) p.createdAt = serverTimestamp();
+        return p;
+      }
+    )
+  );
 
-  totalWritten += await upsertCollectionBatch('media', bundle.media, (m, isNew) => {
-    const p: Record<string, unknown> = {
-      id: sanitizeId(m.id),
-      memberId: clampString(m.memberId, LIMITS.idMax),
-      albumId: clampString(m.albumId, LIMITS.idMax),
-      url: clampString(m.url, LIMITS.photoUrlMax),
-      thumbUrl: clampString(m.thumbUrl, LIMITS.photoUrlMax),
-      title: clampString(m.title, LIMITS.mediaTitleMax),
-      caption: clampString(m.caption, LIMITS.mediaCaptionMax),
-      photoType: clampString(m.photoType, 40),
-      mediaType: m.mediaType ?? 'image',
-      docCategory: clampString(m.docCategory, 60),
-      fileFormat: clampString(m.fileFormat, 24),
-      source: m.source ?? 'url',
-      duration: clampString(m.duration, 32),
-      yearTaken: typeof m.yearTaken === 'number' ? m.yearTaken : 0,
-      order: Math.max(0, Math.round(m.order ?? 1)),
-      taggedMemberIds: (m.taggedMemberIds ?? []).map(sanitizeId).slice(0, 40),
-      faceTagsJson: clampString(m.faceTagsJson, LIMITS.mediaFaceTagsMax),
-      isDeleted: Boolean(m.isDeleted),
-      deletedAt: clampString(m.deletedAt, 40),
-      deletedBy: clampString(m.deletedBy, 128),
-      visibility: m.visibility ?? 'public',
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    };
-    if (isNew) p.createdAt = serverTimestamp();
-    return p;
-  });
+  totalWritten += await runImportTableStage('Album', () =>
+    upsertCollectionBatch(
+      'albums',
+      bundle.albums.filter((a) => clampString(a.title, LIMITS.albumTitleMax).length >= 1),
+      (a, isNew) => {
+        const p: Record<string, unknown> = {
+          ...(isNew ? { id: sanitizeId(a.id) } : {}),
+          memberId: clampString(a.memberId, LIMITS.idMax),
+          title: clampString(a.title, LIMITS.albumTitleMax),
+          description: clampString(a.description, LIMITS.albumDescMax),
+          coverMediaId: clampString(a.coverMediaId, LIMITS.idMax),
+          visibility: parseMediaVis(a.visibility),
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        };
+        if (isNew) p.createdAt = serverTimestamp();
+        return p;
+      }
+    )
+  );
 
-  totalWritten += await upsertCollectionBatch('events', bundle.events, (ev, isNew) => {
-    const p: Record<string, unknown> = {
-      id: sanitizeId(ev.id),
-      title: clampString(ev.title, LIMITS.eventTitleMax),
-      category: ev.category,
-      calendarType: ev.calendarType ?? 'lunar',
-      lunarDate: clampString(ev.lunarDate, LIMITS.lunarDateMax),
-      solarDate: clampString(ev.solarDate, LIMITS.lunarDateMax),
-      isLunarLeap: Boolean(ev.isLunarLeap),
-      repeat: ev.repeat ?? 'HangNam',
-      remindDaysBefore: typeof ev.remindDaysBefore === 'number' ? ev.remindDaysBefore : 7,
-      month: Math.min(12, Math.max(1, Math.round(ev.month))),
-      day: Math.min(31, Math.max(1, Math.round(ev.day))),
-      location: clampString(ev.location, 160),
-      description: clampString(ev.description, LIMITS.eventDescMax),
-      relatedMemberId: clampString(ev.relatedMemberId, LIMITS.idMax),
-      visibility: ev.visibility ?? 'public',
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    };
-    if (isNew) p.createdAt = serverTimestamp();
-    return p;
-  });
+  const safeMediaItems = bundle.media
+    .map((m) => {
+      const mType = m.mediaType === 'video' ? 'video' : m.mediaType === 'document' ? 'document' : 'image';
+      const cleanUrl = sanitizeFirestoreMediaUrl(m.url, mType);
+      return cleanUrl ? { ...m, mediaType: mType as MediaType, url: cleanUrl } : null;
+    })
+    .filter((m): m is MediaItem => m !== null);
 
-  totalWritten += await upsertCollectionBatch('chronicles', bundle.chronicles, (ch, isNew) => {
-    const p: Record<string, unknown> = {
-      id: sanitizeId(ch.id),
-      section: clampString(ch.section ?? 'LICH_SU', 60),
-      order: Math.min(200, Math.max(1, Math.round(ch.order))),
-      title: clampString(ch.title, 160),
-      period: clampString(ch.period, 80),
-      summary: clampString(ch.summary, 400),
-      content: clampString(ch.content, 6000),
-      updatedLabel: clampString(ch.updatedLabel, 120),
-      visibility: ch.visibility ?? 'public',
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    };
-    if (isNew) p.createdAt = serverTimestamp();
-    return p;
-  });
+  totalWritten += await runImportTableStage('KhoAnh', () =>
+    upsertCollectionBatch('media', safeMediaItems, (m, isNew) => {
+      const safeTitle = clampString(m.title, LIMITS.mediaTitleMax) || `Tư liệu ${sanitizeId(m.id)}`;
+      const p: Record<string, unknown> = {
+        ...(isNew ? { id: sanitizeId(m.id) } : {}),
+        memberId: clampString(m.memberId, LIMITS.idMax),
+        albumId: clampString(m.albumId, LIMITS.idMax),
+        url: m.url,
+        thumbUrl: sanitizeFirestoreMediaUrl(m.thumbUrl, 'image'),
+        title: safeTitle,
+        caption: clampString(m.caption, LIMITS.mediaCaptionMax),
+        photoType: clampString(m.photoType, 40),
+        mediaType: m.mediaType ?? 'image',
+        docCategory: clampString(m.docCategory, 60),
+        fileFormat: clampString(m.fileFormat, 24),
+        source: sanitizeMediaSource(m.source),
+        duration: clampString(m.duration, 32),
+        yearTaken: clampInt(m.yearTaken, 0, 2100, 0),
+        order: clampInt(m.order, 0, 5000, 1),
+        taggedMemberIds: (m.taggedMemberIds ?? []).map(sanitizeId).filter(Boolean).slice(0, 40),
+        faceTagsJson: clampString(m.faceTagsJson, LIMITS.mediaFaceTagsMax),
+        isDeleted: Boolean(m.isDeleted),
+        deletedAt: clampString(m.deletedAt, 40),
+        deletedBy: clampString(m.deletedBy, 128),
+        visibility: parseMediaVis(m.visibility),
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      };
+      if (isNew) p.createdAt = serverTimestamp();
+      return p;
+    })
+  );
 
-  for (const s of bundle.settings as ClanSetting[]) {
-    const key = sanitizeId(s.key);
-    const ref = doc(db, 'settings', key);
-    const existing = await getDoc(ref);
-    const payload: Record<string, unknown> = {
-      key,
-      value: clampString(s.value, 4000),
-      visibility: s.visibility ?? 'public',
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    };
-    if (!existing.exists()) {
-      payload.createdAt = serverTimestamp();
-      await setDoc(ref, payload);
-    } else {
-      await updateDoc(ref, payload);
+  totalWritten += await runImportTableStage('SuKien', () =>
+    upsertCollectionBatch(
+      'events',
+      bundle.events.filter((ev) => clampString(ev.title, LIMITS.eventTitleMax).length >= 2),
+      (ev, isNew) => {
+        const p: Record<string, unknown> = {
+          ...(isNew ? { id: sanitizeId(ev.id) } : {}),
+          title: clampString(ev.title, LIMITS.eventTitleMax),
+          category: ev.category,
+          calendarType: ev.calendarType === 'solar' ? 'solar' : 'lunar',
+          lunarDate: clampString(ev.lunarDate, LIMITS.lunarDateMax),
+          solarDate: clampString(ev.solarDate, LIMITS.lunarDateMax),
+          isLunarLeap: Boolean(ev.isLunarLeap),
+          repeat: ev.repeat === 'MotLan' ? 'MotLan' : 'HangNam',
+          remindDaysBefore: clampInt(ev.remindDaysBefore, 0, 90, 7),
+          month: clampInt(ev.month, 1, 12, 1),
+          day: clampInt(ev.day, 1, 31, 1),
+          location: clampString(ev.location, 160),
+          description: clampString(ev.description, LIMITS.eventDescMax),
+          relatedMemberId: clampString(ev.relatedMemberId, LIMITS.idMax),
+          visibility: ev.visibility === 'private' ? 'private' : 'public',
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        };
+        if (isNew) p.createdAt = serverTimestamp();
+        return p;
+      }
+    )
+  );
+
+  totalWritten += await runImportTableStage('LichSu', () =>
+    upsertCollectionBatch(
+      'chronicles',
+      bundle.chronicles.filter(
+        (ch) =>
+          clampString(ch.title, 160).length >= 2 &&
+          clampString(ch.content, 6000).length >= 10
+      ),
+      (ch, isNew) => {
+        const p: Record<string, unknown> = {
+          ...(isNew ? { id: sanitizeId(ch.id) } : {}),
+          section: clampString(ch.section ?? 'LICH_SU', 60),
+          order: clampInt(ch.order, 1, 200, 1),
+          title: clampString(ch.title, 160),
+          period: clampString(ch.period, 80),
+          summary: clampString(ch.summary, 400),
+          content: clampString(ch.content, 6000),
+          updatedLabel: clampString(ch.updatedLabel, 120),
+          visibility: ch.visibility === 'private' ? 'private' : 'public',
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        };
+        if (isNew) p.createdAt = serverTimestamp();
+        return p;
+      }
+    )
+  );
+
+  await runImportTableStage('CauHinh', async () => {
+    const dedupedSettings = new Map<string, ClanSetting>();
+    for (const s of bundle.settings as ClanSetting[]) {
+      const key = sanitizeId(s.key);
+      if (key) dedupedSettings.set(key, s);
     }
-    totalWritten++;
-  }
+    for (const [key, s] of dedupedSettings.entries()) {
+      const ref = doc(db, 'settings', key);
+      const existing = await getDoc(ref);
+      const payload: Record<string, unknown> = {
+        ...(existing.exists() ? {} : { key }),
+        value: clampString(s.value, 4000),
+        visibility: s.visibility === 'private' ? 'private' : 'public',
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      };
+      if (!existing.exists()) {
+        payload.createdAt = serverTimestamp();
+        await setDoc(ref, payload);
+      } else {
+        await updateDoc(ref, payload);
+      }
+      totalWritten++;
+    }
+  });
 
   if (bundle.roleBindings && bundle.roleBindings.length > 0) {
-    for (const rb of bundle.roleBindings) {
-      await saveRoleBindingToFirestore(rb, uid);
-      totalWritten++;
+    const validBindings = bundle.roleBindings.filter(
+      (rb) => normalizeEmail(rb.email).length >= 3
+    );
+    if (validBindings.length > 0) {
+      await runImportTableStage('PhanQuyen', async () => {
+        for (const rb of validBindings) {
+          await saveRoleBindingToFirestore(rb, uid);
+          totalWritten++;
+        }
+      });
     }
   }
 
   // HIGH-06: In replace mode, prune stale Firestore documents not present in the imported bundle
   if (options?.mode === 'replace') {
-    await pruneStaleDocsFromFirestore('members', new Set(bundle.members.map((m) => sanitizeId(m.id))));
-    await pruneStaleDocsFromFirestore('marriages', new Set(bundle.marriages.map((m) => sanitizeId(m.id))));
-    await pruneStaleDocsFromFirestore('tags', new Set(bundle.tags.map((t) => sanitizeId(t.id))));
-    await pruneStaleDocsFromFirestore(
-      'tagAssignments',
-      new Set(bundle.tagAssignments.map((a) => sanitizeId(a.id)))
+    await runImportTableStage('DonDep/ThanhVien', () =>
+      pruneStaleDocsFromFirestore('members', new Set(bundle.members.map((m) => sanitizeId(m.id))))
     );
-    await pruneStaleDocsFromFirestore('albums', new Set(bundle.albums.map((a) => sanitizeId(a.id))));
-    await pruneStaleDocsFromFirestore('media', new Set(bundle.media.map((m) => sanitizeId(m.id))));
-    await pruneStaleDocsFromFirestore('events', new Set(bundle.events.map((e) => sanitizeId(e.id))));
-    await pruneStaleDocsFromFirestore(
-      'chronicles',
-      new Set(bundle.chronicles.map((c) => sanitizeId(c.id)))
+    await runImportTableStage('DonDep/HonNhan', () =>
+      pruneStaleDocsFromFirestore('marriages', new Set(bundle.marriages.map((m) => sanitizeId(m.id))))
+    );
+    await runImportTableStage('DonDep/The', () =>
+      pruneStaleDocsFromFirestore('tags', new Set(bundle.tags.map((t) => sanitizeId(t.id))))
+    );
+    await runImportTableStage('DonDep/GanThe', () =>
+      pruneStaleDocsFromFirestore(
+        'tagAssignments',
+        new Set(bundle.tagAssignments.map((a) => sanitizeId(a.id)))
+      )
+    );
+    await runImportTableStage('DonDep/Album', () =>
+      pruneStaleDocsFromFirestore('albums', new Set(bundle.albums.map((a) => sanitizeId(a.id))))
+    );
+    await runImportTableStage('DonDep/KhoAnh', () =>
+      pruneStaleDocsFromFirestore('media', new Set(safeMediaItems.map((m) => sanitizeId(m.id))))
+    );
+    await runImportTableStage('DonDep/SuKien', () =>
+      pruneStaleDocsFromFirestore('events', new Set(bundle.events.map((e) => sanitizeId(e.id))))
+    );
+    await runImportTableStage('DonDep/LichSu', () =>
+      pruneStaleDocsFromFirestore(
+        'chronicles',
+        new Set(bundle.chronicles.map((c) => sanitizeId(c.id)))
+      )
     );
   }
 
@@ -1871,13 +2079,13 @@ export async function saveRoleBindingToFirestore(
     const ref = doc(db, 'roleBindings', id);
     const existing = await getDoc(ref);
     const payload: Record<string, unknown> = {
-      id,
+      ...(existing.exists() ? {} : { id }),
       email: clampString(cleanEmail, 160),
       phone: clampString(binding.phone, 32),
       displayName: clampString(binding.displayName, 120),
       role: binding.role,
       memberId: binding.memberId ? sanitizeId(binding.memberId) : '',
-      branchScope: clampString(binding.branchScope, 120),
+      branchScope: clampString(binding.branchScope, 80),
       status: binding.status === 'revoked' ? 'revoked' : 'active',
       note: clampString(binding.note, 400),
       updatedBy: adminUid,
@@ -1940,18 +2148,68 @@ export async function revokeAdminRoleFromFirestore(uid: string): Promise<void> {
 
 export async function adminUpdateUserVerifiedMember(
   uid: string,
-  memberId: string
+  memberId: string,
+  phone?: string
 ): Promise<void> {
   const cleanUid = uid.trim();
   const path = `users/${cleanUid}`;
   try {
-    await updateDoc(doc(db, 'users', cleanUid), {
+    const patch: Record<string, unknown> = {
       verifiedMemberId: memberId ? sanitizeId(memberId) : '',
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (phone !== undefined) {
+      patch.phone = clampString(phone, 32);
+    }
+    await updateDoc(doc(db, 'users', cleanUid), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+export async function batchSaveMediaItemsToFirestore(
+  items: MediaItem[],
+  uid: string
+): Promise<number> {
+  if (items.length === 0) return 0;
+  const safeItems = items
+    .map((m) => {
+      const mType = m.mediaType === 'video' ? 'video' : m.mediaType === 'document' ? 'document' : 'image';
+      const cleanUrl = sanitizeFirestoreMediaUrl(m.url, mType);
+      return cleanUrl ? { ...m, mediaType: mType as MediaType, url: cleanUrl } : null;
+    })
+    .filter((m): m is MediaItem => m !== null);
+
+  return upsertCollectionBatch('media', safeItems, (m, isNew) => {
+    const safeTitle = clampString(m.title, LIMITS.mediaTitleMax) || `Tư liệu ${sanitizeId(m.id)}`;
+    const p: Record<string, unknown> = {
+      ...(isNew ? { id: sanitizeId(m.id) } : {}),
+      memberId: clampString(m.memberId, LIMITS.idMax),
+      albumId: clampString(m.albumId, LIMITS.idMax),
+      url: m.url,
+      thumbUrl: sanitizeFirestoreMediaUrl(m.thumbUrl, 'image'),
+      title: safeTitle,
+      caption: clampString(m.caption, LIMITS.mediaCaptionMax),
+      photoType: clampString(m.photoType, 40),
+      mediaType: m.mediaType ?? 'image',
+      docCategory: clampString(m.docCategory, 60),
+      fileFormat: clampString(m.fileFormat, 24),
+      source: sanitizeMediaSource(m.source),
+      duration: clampString(m.duration, 32),
+      yearTaken: clampInt(m.yearTaken, 0, 2100, 0),
+      order: clampInt(m.order, 0, 5000, 1),
+      taggedMemberIds: (m.taggedMemberIds ?? []).map(sanitizeId).filter(Boolean).slice(0, 40),
+      faceTagsJson: clampString(m.faceTagsJson, LIMITS.mediaFaceTagsMax),
+      isDeleted: Boolean(m.isDeleted),
+      deletedAt: clampString(m.deletedAt, 40),
+      deletedBy: clampString(m.deletedBy, 128),
+      visibility: parseMediaVis(m.visibility),
+      updatedBy: uid,
+      updatedAt: serverTimestamp(),
+    };
+    if (isNew) p.createdAt = serverTimestamp();
+    return p;
+  });
 }
 
 

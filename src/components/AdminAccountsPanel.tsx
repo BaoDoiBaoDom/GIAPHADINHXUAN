@@ -4,6 +4,7 @@ import {
   Mail,
   Phone,
   Plus,
+  RefreshCw,
   Search,
   Shield,
   ShieldAlert,
@@ -16,6 +17,7 @@ import type {
   LegacyRoleCode,
   ManagerRegistryRecord,
   Member,
+  MemberPrivatePii,
   RoleBindingRecord,
   UserAccountRecord,
 } from '../types/genealogy';
@@ -40,6 +42,7 @@ interface AdminAccountsPanelProps {
   isAdmin: boolean;
   canManage?: boolean;
   members: Member[];
+  privatePiiMap?: Record<string, MemberPrivatePii>;
   userAccounts: UserAccountRecord[];
   adminRecords: AdminRegistryRecord[];
   managerRecords?: ManagerRegistryRecord[];
@@ -48,6 +51,11 @@ interface AdminAccountsPanelProps {
   onDeleteRoleBinding: (bindingId: string) => Promise<void>;
   onToggleAdminGrant?: (uid: string, email: string, grant: boolean) => Promise<void>;
   onToggleManagerGrant?: (uid: string, email: string, grant: boolean) => Promise<void>;
+  onSyncGasAccounts?: () => Promise<{
+    syncedBindings: number;
+    updatedUsers: number;
+    grantedRoles: number;
+  }>;
   onStatusMessage: (msg: string) => void;
 }
 
@@ -65,6 +73,7 @@ export const AdminAccountsPanel: React.FC<AdminAccountsPanelProps> = ({
   isAdmin,
   canManage = isAdmin,
   members,
+  privatePiiMap = {},
   userAccounts,
   adminRecords,
   managerRecords = [],
@@ -73,6 +82,7 @@ export const AdminAccountsPanel: React.FC<AdminAccountsPanelProps> = ({
   onDeleteRoleBinding,
   onToggleAdminGrant,
   onToggleManagerGrant,
+  onSyncGasAccounts,
   onStatusMessage,
 }) => {
   const [search, setSearch] = useState('');
@@ -108,10 +118,11 @@ export const AdminAccountsPanel: React.FC<AdminAccountsPanelProps> = ({
         managerRecords,
         roleBindings,
         members: activeMembers,
+        privatePiiMap,
         bootstrapAdminEmail: BOOTSTRAP_ADMIN_EMAIL,
         bootstrapAdminEmails: BOOTSTRAP_ADMIN_EMAILS,
       }),
-    [userAccounts, adminRecords, managerRecords, roleBindings, activeMembers]
+    [userAccounts, adminRecords, managerRecords, roleBindings, activeMembers, privatePiiMap]
   );
 
   const filteredRows = useMemo(
@@ -243,6 +254,35 @@ export const AdminAccountsPanel: React.FC<AdminAccountsPanelProps> = ({
           <span className="px-2.5 py-1 rounded-md bg-stone-100 border border-stone-300 text-stone-700 tabular-nums">
             Đã gắn hồ sơ: {stats.identified}
           </span>
+          {isAdmin && onSyncGasAccounts && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const res = await onSyncGasAccounts();
+                  const totalChanges =
+                    res.syncedBindings + res.updatedUsers + res.grantedRoles;
+                  onStatusMessage(
+                    totalChanges > 0
+                      ? `Đã đồng bộ tài khoản GAS: +${res.syncedBindings} bản ghi phân quyền/SĐT, cập nhật ${res.updatedUsers} tài khoản đã đăng nhập, cấp ${res.grantedRoles} quyền.`
+                      : 'Danh bạ tài khoản, số điện thoại và phân quyền đã đồng bộ đầy đủ với hồ sơ GAS.'
+                  );
+                } catch {
+                  onStatusMessage(
+                    'Không thể đồng bộ toàn bộ tài khoản GAS lên Firestore. Vui lòng kiểm tra kết nối.'
+                  );
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-emerald-900/25 bg-emerald-50 text-emerald-950 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>Đồng bộ tài khoản &amp; SĐT từ GAS</span>
+            </button>
+          )}
         </div>
       </div>
 

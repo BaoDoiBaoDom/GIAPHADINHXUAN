@@ -588,6 +588,9 @@ export interface FullMigrationReport {
   chronicles: ChronicleChapter[];
   settings: ClanSetting[];
   roleBindings?: RoleBindingRecord[];
+  auditLogs?: AuditLogEntry[];
+  deduplicatedAlbumsCount?: number;
+  privatizedAvatarsCount?: number;
   skipped: number;
   warnings: string[];
   orphanParentRefs: number;

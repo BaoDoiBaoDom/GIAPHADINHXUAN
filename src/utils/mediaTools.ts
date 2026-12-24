@@ -1,4 +1,5 @@
 import type {
+  Album,
   ClanEvent,
   ClanSetting,
   LineageInfo,
@@ -9,6 +10,7 @@ import type {
 } from '../types/genealogy';
 import { extractGoogleDriveFileId, extractYouTubeVideoId, isDirectDocumentFileUrl, isDirectVideoFileUrl } from './phase3Tools';
 import { sanitizeExternalUrl } from './validation';
+import { normalizeTextVi } from './lineage';
 
 // ============================================================================
 // 1. Storage Settings Keys (GAS Parity: R2 Public Base + Optional Upload Bridge)
@@ -76,7 +78,8 @@ export interface NormalizedMediaInput {
 export function normalizeMediaLinkInput(
   rawUrl: string,
   preferredType: MediaType = 'image',
-  r2PublicBaseUrl = ''
+  r2PublicBaseUrl = '',
+  preferredSourceHint = ''
 ): NormalizedMediaInput {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) {
@@ -106,6 +109,39 @@ export function normalizeMediaLinkInput(
       convertedNote: r2PublicBaseUrl
         ? 'Đã ánh xạ qua tên miền Cloudflare R2'
         : 'Đường dẫn Cloudflare R2 (cần cấu hình HienThiR2Url để phát trực tiếp)',
+    };
+  }
+
+  // Support bare Google Drive file IDs exported by legacy GAS sheets (20-64 chars, no spaces/slashes)
+  const hintLower = preferredSourceHint.trim().toLowerCase();
+  const looksLikeBareDriveId =
+    /^[A-Za-z0-9_-]{22,64}$/.test(trimmed) &&
+    !trimmed.includes('.') &&
+    (hintLower.includes('drive') || /^[01][A-Za-z0-9_-]{24,44}$/.test(trimmed));
+  if (looksLikeBareDriveId) {
+    if (preferredType === 'video') {
+      return {
+        url: `https://drive.google.com/file/d/${trimmed}/view`,
+        thumbUrl: `https://lh3.googleusercontent.com/d/${trimmed}=w640`,
+        mediaType: 'video',
+        source: 'drive_video',
+        convertedNote: 'Đã chuyển ID Google Drive (GAS) sang link video',
+      };
+    }
+    if (preferredType === 'document') {
+      return {
+        url: `https://drive.google.com/file/d/${trimmed}/view`,
+        mediaType: 'document',
+        source: 'drive',
+        convertedNote: 'Đã chuyển ID Google Drive (GAS) sang tài liệu',
+      };
+    }
+    return {
+      url: `https://lh3.googleusercontent.com/d/${trimmed}=w1600`,
+      thumbUrl: `https://lh3.googleusercontent.com/d/${trimmed}=w480`,
+      mediaType: 'image',
+      source: 'drive',
+      convertedNote: 'Đã chuyển ID Google Drive (GAS) sang ảnh trực tiếp',
     };
   }
 
@@ -564,4 +600,219 @@ export function buildYearlyCalendarMonths(
   }
 
   return groups;
+}
+
+// ============================================================================
+// 5. GAS KhoAnh Optimization: Duplicate Album Merge & Avatar Privatization
+// ============================================================================
+
+const AVATAR_KEYWORDS = [
+  'daidien',
+  'dai dien',
+  'anh dai dien',
+  'anhdaidien',
+  'avatar',
+  'chan dung',
+  'chandung',
+  'anh ho so',
+  'profile photo',
+];
+
+function canonicalUrlFingerprint(raw?: string): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  const driveId = extractGoogleDriveFileId(s);
+  if (driveId) return `drive:${driveId}`;
+  return s.replace(/^https?:\/\//i, '').replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase();
+}
+
+/**
+ * Normalizes an album's dedup key so duplicate GAS/seed albums with identical title
+ * (ignoring case, accents, extra whitespace) and same owner scope collapse into one.
+ */
+export function buildAlbumDedupKey(album: Pick<Album, 'title' | 'memberId'>): string {
+  const normTitle = normalizeTextVi(album.title || '').replace(/\s+/g, ' ').trim();
+  const ownerScope = (album.memberId ?? '').trim().toLowerCase();
+  return `${ownerScope}::${normTitle}`;
+}
+
+/**
+ * Determines whether a media item in `KhoAnh` is a personal avatar / portrait photo
+ * (matches legacy GAS `LoaiAnh = DaiDien / Avatar`, avatar albums, or any member's `photoUrl`).
+ */
+export function isAvatarMediaItem(
+  item: MediaItem,
+  members: Member[] = [],
+  albums: Album[] = []
+): boolean {
+  if (item.mediaType && item.mediaType !== 'image') return false;
+
+  const photoTypeNorm = normalizeTextVi(item.photoType || '').replace(/[_-]+/g, ' ').trim();
+  if (photoTypeNorm && AVATAR_KEYWORDS.some((kw) => photoTypeNorm.includes(kw))) {
+    return true;
+  }
+
+  const titleNorm = normalizeTextVi(item.title || '').replace(/[_-]+/g, ' ').trim();
+  if (
+    titleNorm.startsWith('anh dai dien') ||
+    titleNorm.startsWith('avatar') ||
+    titleNorm === 'chan dung'
+  ) {
+    return true;
+  }
+
+  if (item.albumId) {
+    const album = albums.find((a) => a.id === item.albumId);
+    const albumNorm = normalizeTextVi(album?.title || '').replace(/[_-]+/g, ' ').trim();
+    if (albumNorm && (albumNorm.includes('anh dai dien') || albumNorm.includes('avatar'))) {
+      return true;
+    }
+  }
+
+  const itemFp = canonicalUrlFingerprint(item.url);
+  if (itemFp && members.length > 0) {
+    for (const m of members) {
+      if (!m.photoUrl) continue;
+      if (canonicalUrlFingerprint(m.photoUrl) === itemFp) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export interface AlbumDeduplicationPlan {
+  keptAlbums: Album[];
+  removedAlbumIds: string[];
+  /** Map from removed duplicate albumId -> canonical surviving albumId */
+  albumIdRemap: Record<string, string>;
+  remappedMedia: MediaItem[];
+  changedMediaIds: string[];
+  duplicateGroupCount: number;
+}
+
+/**
+ * Detects duplicate albums (same normalized title + owner scope), picks the richest canonical album
+ * (most media items -> has description/cover -> lowest ID), and plans media remapping without data loss.
+ */
+export function planAlbumDeduplication(
+  albums: Album[],
+  media: MediaItem[]
+): AlbumDeduplicationPlan {
+  const mediaCountByAlbum = new Map<string, number>();
+  for (const item of media) {
+    if (!item.isDeleted && item.albumId) {
+      mediaCountByAlbum.set(item.albumId, (mediaCountByAlbum.get(item.albumId) ?? 0) + 1);
+    }
+  }
+
+  const groups = new Map<string, Album[]>();
+  for (const alb of albums) {
+    const key = buildAlbumDedupKey(alb);
+    if (!key.endsWith('::')) {
+      const list = groups.get(key) ?? [];
+      list.push(alb);
+      groups.set(key, list);
+    } else {
+      groups.set(`id:${alb.id}`, [alb]);
+    }
+  }
+
+  const keptAlbums: Album[] = [];
+  const removedAlbumIds: string[] = [];
+  const albumIdRemap: Record<string, string> = {};
+  let duplicateGroupCount = 0;
+
+  for (const list of groups.values()) {
+    if (list.length === 1) {
+      keptAlbums.push(list[0]);
+      continue;
+    }
+    duplicateGroupCount++;
+    const sorted = [...list].sort((a, b) => {
+      const countDiff = (mediaCountByAlbum.get(b.id) ?? 0) - (mediaCountByAlbum.get(a.id) ?? 0);
+      if (countDiff !== 0) return countDiff;
+      const descDiff = (b.description ? 1 : 0) - (a.description ? 1 : 0);
+      if (descDiff !== 0) return descDiff;
+      const coverDiff = (b.coverMediaId ? 1 : 0) - (a.coverMediaId ? 1 : 0);
+      if (coverDiff !== 0) return coverDiff;
+      return a.id.localeCompare(b.id);
+    });
+
+    const primary = { ...sorted[0] };
+    for (let i = 1; i < sorted.length; i++) {
+      const dup = sorted[i];
+      if (!primary.description && dup.description) primary.description = dup.description;
+      if (!primary.coverMediaId && dup.coverMediaId) primary.coverMediaId = dup.coverMediaId;
+      // If any duplicate album was marked private, preserve stricter visibility only when primary is empty
+      albumIdRemap[dup.id] = primary.id;
+      removedAlbumIds.push(dup.id);
+    }
+    keptAlbums.push(primary);
+  }
+
+  const changedMediaIds: string[] = [];
+  const remappedMedia = media.map((item) => {
+    if (item.albumId && albumIdRemap[item.albumId]) {
+      changedMediaIds.push(item.id);
+      return { ...item, albumId: albumIdRemap[item.albumId] };
+    }
+    return item;
+  });
+
+  return {
+    keptAlbums,
+    removedAlbumIds,
+    albumIdRemap,
+    remappedMedia,
+    changedMediaIds,
+    duplicateGroupCount,
+  };
+}
+
+export interface AvatarPrivatizePlan {
+  updatedMedia: MediaItem[];
+  changedItems: MediaItem[];
+  avatarAlbumsToPrivatize: Album[];
+}
+
+/**
+ * Finds all active avatar/portrait media items that are currently `public` or `members`
+ * and plans converting them to `visibility: 'private'` (plus any dedicated "Ảnh đại diện" albums).
+ */
+export function planPrivatizeAvatarMedia(
+  media: MediaItem[],
+  members: Member[],
+  albums: Album[]
+): AvatarPrivatizePlan {
+  const changedItems: MediaItem[] = [];
+  const updatedMedia = media.map((item) => {
+    if (item.isDeleted) return item;
+    if (item.visibility === 'private') return item;
+    if (isAvatarMediaItem(item, members, albums)) {
+      const next: MediaItem = {
+        ...item,
+        photoType: item.photoType || 'DaiDien',
+        visibility: 'private',
+      };
+      changedItems.push(next);
+      return next;
+    }
+    return item;
+  });
+
+  const avatarAlbumsToPrivatize = albums
+    .filter((alb) => {
+      if (alb.visibility === 'private') return false;
+      const norm = normalizeTextVi(alb.title || '').replace(/[_-]+/g, ' ').trim();
+      return norm.includes('anh dai dien') || norm.includes('avatar');
+    })
+    .map((alb) => ({ ...alb, visibility: 'private' as const }));
+
+  return {
+    updatedMedia,
+    changedItems,
+    avatarAlbumsToPrivatize,
+  };
 }

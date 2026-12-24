@@ -13,6 +13,7 @@ import {
   FolderOpen,
   Globe,
   Image as ImageIcon,
+  Layers,
   Link as LinkIcon,
   Lock,
   MapPin,
@@ -20,6 +21,7 @@ import {
   Play,
   Plus,
   Search,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -57,7 +59,11 @@ import {
 import {
   MEDIA_UPLOAD_ENDPOINT_SETTING_KEY,
   R2_PUBLIC_BASE_SETTING_KEY,
+  buildAlbumDedupKey,
+  isAvatarMediaItem,
   normalizeMediaLinkInput,
+  planAlbumDeduplication,
+  planPrivatizeAvatarMedia,
   processAndUploadMediaFile,
   sanitizeImageOrMediaUrl,
   type MediaStorageConfig,
@@ -91,6 +97,8 @@ interface MediaGalleryModalProps {
     target: 'avatar' | 'familyCover',
     photoUrl: string
   ) => Promise<void>;
+  onDeduplicateAlbums?: () => Promise<{ removedAlbums: number; remappedMedia: number }>;
+  onPrivatizeAvatars?: () => Promise<{ privatizedMedia: number; privatizedAlbums: number }>;
 }
 
 type MediaCategoryFilter =
@@ -100,7 +108,8 @@ type MediaCategoryFilter =
   | 'document'
   | 'GiaDinh'
   | 'CaNhan'
-  | 'SuKien';
+  | 'SuKien'
+  | 'DaiDien';
 
 const VISIBILITY_LABELS: Record<MediaVisibility, string> = {
   public: 'Công khai',
@@ -129,11 +138,16 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
   onDeleteMedia,
   onSaveSetting,
   onSetMemberPhoto,
+  onDeduplicateAlbums,
+  onPrivatizeAvatars,
 }) => {
   const [selectedAlbumId, setSelectedAlbumId] = useState<string>('all');
   const [categoryFilter, setCategoryFilter] = useState<MediaCategoryFilter>('all');
   const [memberFilterId, setMemberFilterId] = useState<string>(initialMemberId ?? 'all');
   const [search, setSearch] = useState('');
+  const [hideEmptyAlbums, setHideEmptyAlbums] = useState(true);
+  const [visibleLimit, setVisibleLimit] = useState(24);
+  const [optimizingBusy, setOptimizingBusy] = useState<'dedup' | 'privatize' | null>(null);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
   const [showFaceTags, setShowFaceTags] = useState(true);
   const [pinEditMode, setPinEditMode] = useState(false);
@@ -209,6 +223,16 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
     [albums, effectiveRoleTier, effectiveSignedIn, verifiedMemberId]
   );
 
+  const albumDedupPlan = useMemo(
+    () => planAlbumDeduplication(albums, media),
+    [albums, media]
+  );
+
+  const avatarPrivatizePlan = useMemo(
+    () => planPrivatizeAvatarMedia(media, members, albums),
+    [media, members, albums]
+  );
+
   const activeMediaList = useMemo(
     () =>
       media.filter(
@@ -225,6 +249,37 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
     [media, effectiveRoleTier, effectiveSignedIn, verifiedMemberId]
   );
 
+  const albumMediaCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of activeMediaList) {
+      if (!item.albumId) continue;
+      map.set(item.albumId, (map.get(item.albumId) ?? 0) + 1);
+    }
+    return map;
+  }, [activeMediaList]);
+
+  const emptyAlbumsCount = useMemo(
+    () => accessibleAlbums.filter((alb) => (albumMediaCountMap.get(alb.id) ?? 0) === 0).length,
+    [accessibleAlbums, albumMediaCountMap]
+  );
+
+  const displayedAlbums = useMemo(() => {
+    if (!hideEmptyAlbums) return accessibleAlbums;
+    return accessibleAlbums.filter(
+      (alb) => alb.id === selectedAlbumId || (albumMediaCountMap.get(alb.id) ?? 0) > 0
+    );
+  }, [accessibleAlbums, hideEmptyAlbums, selectedAlbumId, albumMediaCountMap]);
+
+  const avatarVisibleCount = useMemo(
+    () =>
+      activeMediaList.filter((item) => isAvatarMediaItem(item, members, albums)).length,
+    [activeMediaList, members, albums]
+  );
+
+  useEffect(() => {
+    setVisibleLimit(24);
+  }, [selectedAlbumId, categoryFilter, memberFilterId, search]);
+
   const visibleMedia = useMemo(() => {
     const q = normalizeVietnamese(search);
     return activeMediaList
@@ -232,6 +287,21 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
         if (selectedAlbumId !== 'all' && item.albumId !== selectedAlbumId) return false;
         const video = isVideoMedia(item);
         const doc = isDocumentMedia(item);
+        const isAvatar = isAvatarMediaItem(item, members, albums);
+
+        if (categoryFilter === 'DaiDien') {
+          if (!isAvatar) return false;
+        } else if (
+          isAvatar &&
+          item.visibility === 'private' &&
+          selectedAlbumId === 'all' &&
+          memberFilterId === 'all' &&
+          !q
+        ) {
+          // Giữ Kho ảnh chung gọn gàng: ẩn ảnh đại diện riêng tư khỏi chế độ xem chung (vẫn xem được khi chọn chip "Ảnh đại diện (Riêng tư)" hoặc lọc theo thành viên)
+          return false;
+        }
+
         if (categoryFilter === 'image' && (video || doc)) return false;
         if (categoryFilter === 'video' && !video) return false;
         if (categoryFilter === 'document' && !doc) return false;
@@ -262,7 +332,20 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
         return hay.includes(q);
       })
       .sort((a, b) => (a.order ?? 1) - (b.order ?? 1));
-  }, [activeMediaList, selectedAlbumId, categoryFilter, memberFilterId, search, members]);
+  }, [
+    activeMediaList,
+    selectedAlbumId,
+    categoryFilter,
+    memberFilterId,
+    search,
+    members,
+    albums,
+  ]);
+
+  const paginatedMedia = useMemo(
+    () => visibleMedia.slice(0, visibleLimit),
+    [visibleMedia, visibleLimit]
+  );
 
   const lightboxIndex = useMemo(
     () => (lightboxId ? visibleMedia.findIndex((x) => x.id === lightboxId) : -1),
@@ -581,12 +664,27 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
 
   const handleCreateAlbum = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!albumTitle.trim()) return;
+    const cleanTitle = albumTitle.trim();
+    if (!cleanTitle) return;
+    const candidateKey = buildAlbumDedupKey({
+      title: cleanTitle,
+    });
+    const duplicate = albums.find(
+      (existing) => buildAlbumDedupKey(existing) === candidateKey
+    );
+    if (duplicate) {
+      setSelectedAlbumId(duplicate.id);
+      setShowAddForm('none');
+      setFeedback(
+        `Album "${duplicate.title}" đã tồn tại — đã chuyển tới Album hiện có để tránh tạo trùng lặp.`
+      );
+      return;
+    }
     setSaving(true);
     try {
       const next: Album = {
         id: sanitizeId(`ALB_${Date.now().toString(36)}`),
-        title: albumTitle.trim(),
+        title: cleanTitle,
         description: albumDesc.trim() || undefined,
         visibility: albumVisibility,
       };
@@ -598,6 +696,37 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
       setFeedback(`Đã tạo Album "${next.title}" (${VISIBILITY_LABELS[next.visibility]}).`);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRunDeduplicateAlbums = async () => {
+    if (!onDeduplicateAlbums) return;
+    setOptimizingBusy('dedup');
+    try {
+      const res = await onDeduplicateAlbums();
+      setSelectedAlbumId('all');
+      setFeedback(
+        res.removedAlbums > 0
+          ? `Đã gộp ${res.removedAlbums} Album trùng lặp và chuyển ${res.remappedMedia} tư liệu về Album chuẩn.`
+          : 'Không phát hiện Album nào bị trùng lặp.'
+      );
+    } finally {
+      setOptimizingBusy(null);
+    }
+  };
+
+  const handleRunPrivatizeAvatars = async () => {
+    if (!onPrivatizeAvatars) return;
+    setOptimizingBusy('privatize');
+    try {
+      const res = await onPrivatizeAvatars();
+      setFeedback(
+        res.privatizedMedia > 0 || res.privatizedAlbums > 0
+          ? `Đã chuyển ${res.privatizedMedia} ảnh đại diện và ${res.privatizedAlbums} Album đại diện sang chế độ Riêng tư.`
+          : 'Tất cả ảnh đại diện đã ở chế độ Riêng tư.'
+      );
+    } finally {
+      setOptimizingBusy(null);
     }
   };
 
@@ -850,6 +979,70 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
               </button>
             </div>
           )}
+
+          {/* Manager/Admin Optimization Banner: Deduplicate Albums & Privatize Avatars */}
+          {canManage &&
+            (albumDedupPlan.removedAlbumIds.length > 0 ||
+              avatarPrivatizePlan.changedItems.length > 0 ||
+              avatarPrivatizePlan.avatarAlbumsToPrivatize.length > 0) && (
+              <div className="rounded-xl border border-amber-900/25 bg-amber-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5 text-xs text-amber-950">
+                  <p className="font-semibold flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-amber-800 shrink-0" aria-hidden="true" />
+                    <span>Gợi ý tối ưu Kho ảnh (đồng bộ chuẩn GAS)</span>
+                  </p>
+                  <p className="text-amber-900/90">
+                    {albumDedupPlan.removedAlbumIds.length > 0 && (
+                      <span>
+                        Phát hiện <strong>{albumDedupPlan.removedAlbumIds.length}</strong> Album trùng tên.{' '}
+                      </span>
+                    )}
+                    {(avatarPrivatizePlan.changedItems.length > 0 ||
+                      avatarPrivatizePlan.avatarAlbumsToPrivatize.length > 0) && (
+                      <span>
+                        Có <strong>{avatarPrivatizePlan.changedItems.length}</strong> ảnh đại diện đang hiển thị công khai/nội bộ.
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {albumDedupPlan.removedAlbumIds.length > 0 && onDeduplicateAlbums && (
+                    <button
+                      type="button"
+                      disabled={optimizingBusy !== null}
+                      onClick={() => void handleRunDeduplicateAlbums()}
+                      data-testid="media-dedup-albums-btn"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-900 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {optimizingBusy === 'dedup'
+                          ? 'Đang gộp Album...'
+                          : `Gộp ${albumDedupPlan.removedAlbumIds.length} Album trùng`}
+                      </span>
+                    </button>
+                  )}
+                  {(avatarPrivatizePlan.changedItems.length > 0 ||
+                    avatarPrivatizePlan.avatarAlbumsToPrivatize.length > 0) &&
+                    onPrivatizeAvatars && (
+                      <button
+                        type="button"
+                        disabled={optimizingBusy !== null}
+                        onClick={() => void handleRunPrivatizeAvatars()}
+                        data-testid="media-privatize-avatars-btn"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {optimizingBusy === 'privatize'
+                            ? 'Đang cập nhật...'
+                            : `Chuyển ${avatarPrivatizePlan.changedItems.length} ảnh đại diện sang Riêng tư`}
+                        </span>
+                      </button>
+                    )}
+                </div>
+              </div>
+            )}
 
           {/* Admin/Manager Create Album Form */}
           {canManage && showAddForm === 'album' && (
@@ -1344,8 +1537,8 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                 >
                   Tất cả Album ({counts.total})
                 </button>
-                {accessibleAlbums.map((alb) => {
-                  const count = activeMediaList.filter((m) => m.albumId === alb.id).length;
+                {displayedAlbums.map((alb) => {
+                  const count = albumMediaCountMap.get(alb.id) ?? 0;
                   const active = selectedAlbumId === alb.id;
                   return (
                     <div key={alb.id} className="inline-flex items-center gap-1 shrink-0">
@@ -1392,6 +1585,17 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                     </div>
                   );
                 })}
+                {emptyAlbumsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setHideEmptyAlbums((prev) => !prev)}
+                    className="px-2.5 py-1.5 rounded-lg border border-dashed border-[#D8D1C4] text-[11px] font-medium text-stone-500 hover:text-stone-800 whitespace-nowrap cursor-pointer"
+                  >
+                    {hideEmptyAlbums
+                      ? `+ Hiện ${emptyAlbumsCount} album trống`
+                      : 'Ẩn album trống'}
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -1417,6 +1621,23 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                     {cat.label}
                   </button>
                 ))}
+
+                {avatarVisibleCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCategoryFilter((prev) => (prev === 'DaiDien' ? 'all' : 'DaiDien'))
+                    }
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+                      categoryFilter === 'DaiDien'
+                        ? 'border-rose-800 bg-rose-800 text-white'
+                        : 'border-rose-200 bg-rose-50/70 text-rose-900 hover:bg-rose-100'
+                    }`}
+                  >
+                    <Lock className="w-3 h-3" aria-hidden="true" />
+                    <span>Ảnh đại diện ({avatarVisibleCount})</span>
+                  </button>
+                )}
 
                 {canManage && visibleMedia.length > 0 && (
                   <button
@@ -1574,8 +1795,9 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              {visibleMedia.map((item) => {
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {paginatedMedia.map((item) => {
                 const album = albums.find((a) => a.id === item.albumId);
                 const doc = isDocumentMedia(item);
                 const video = isVideoMedia(item);
@@ -1817,6 +2039,18 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                   </article>
                 );
               })}
+              </div>
+              {visibleMedia.length > visibleLimit && (
+                <div className="pt-2 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((prev) => prev + 24)}
+                    className="min-h-[40px] px-5 rounded-xl border border-[#D8D1C4] bg-white text-xs sm:text-sm font-semibold text-emerald-950 hover:bg-[#FAF8F4] cursor-pointer"
+                  >
+                    Xem thêm tư liệu ({visibleMedia.length - visibleLimit} mục còn lại)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

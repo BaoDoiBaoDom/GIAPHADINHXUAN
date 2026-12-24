@@ -87,14 +87,41 @@ export function formatFriendlyCloudError(error: unknown, fallbackMessage?: strin
   if (error instanceof VersionConflictError) {
     return error.message;
   }
+  const errObj = error as { code?: string; message?: string } | null;
+  const code = typeof errObj?.code === 'string' ? errObj.code.toLowerCase() : '';
   const raw = error instanceof Error ? error.message : String(error ?? '');
-  const lower = raw.toLowerCase();
+  const lower = `${code} ${raw}`.toLowerCase();
+  const tableMatch = raw.match(/\[Bảng [^\]]+\]/);
+  const tablePrefix = tableMatch ? `${tableMatch[0]} ` : '';
+
+  if (lower.includes('auth/unauthorized-domain')) {
+    const host =
+      typeof window !== 'undefined' && window.location?.hostname
+        ? window.location.hostname
+        : 'tên miền hiện tại';
+    return `Tên miền "${host}" chưa được cấp phép đăng nhập Google. Vui lòng thêm "${host}" vào Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (lower.includes('auth/popup-blocked')) {
+    return 'Trình duyệt đang chặn cửa sổ đăng nhập Google. Vui lòng cho phép pop-up cho trang này rồi bấm Đăng nhập lại.';
+  }
+  if (lower.includes('auth/popup-closed-by-user') || lower.includes('auth/cancelled-popup-request')) {
+    return 'Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.';
+  }
+  if (lower.includes('auth/network-request-failed')) {
+    return 'Mất kết nối mạng khi đăng nhập Google. Vui lòng kiểm tra Wi-Fi/4G và thử lại.';
+  }
+
+  let pathSuffix = '';
+  const pathMatch = raw.match(/"path"\s*:\s*"([^"]+)"/);
+  if (pathMatch?.[1]) {
+    pathSuffix = ` (đường dẫn: ${pathMatch[1]})`;
+  }
 
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-    return 'Tài khoản chưa đủ quyền thực hiện thao tác này. Vui lòng kiểm tra trạng thái đăng nhập Ban Liên lạc hoặc xác thực thành viên.';
+    return `${tablePrefix}Tài khoản chưa đủ quyền hoặc bản ghi vi phạm ràng buộc Firestore Rules${pathSuffix}. Vui lòng kiểm tra đăng nhập Quản trị viên hoặc gửi dòng [Bảng ...] để kỹ thuật xử lý.`;
   }
   if (lower.includes('quota exceeded') || lower.includes('resource-exhausted')) {
-    return 'Hạn mức đọc/ghi miễn phí trong ngày của cơ sở dữ liệu đám mây đã đạt trần. Hạn mức sẽ tự động đặt lại vào ngày hôm sau.';
+    return `${tablePrefix}Hạn mức đọc/ghi miễn phí trong ngày của cơ sở dữ liệu đám mây đã đạt trần. Hạn mức sẽ tự động đặt lại vào ngày hôm sau.`;
   }
   if (
     lower.includes('client is offline') ||
@@ -102,13 +129,13 @@ export function formatFriendlyCloudError(error: unknown, fallbackMessage?: strin
     lower.includes('unavailable') ||
     lower.includes('failed to get document')
   ) {
-    return 'Không thể kết nối máy chủ đám mây. Ứng dụng vẫn giữ dữ liệu trong bộ nhớ đệm cục bộ; vui lòng thử đồng bộ lại khi có mạng.';
+    return `${tablePrefix}Không thể kết nối máy chủ đám mây. Ứng dụng vẫn giữ dữ liệu trong bộ nhớ đệm cục bộ; vui lòng thử đồng bộ lại khi có mạng.`;
   }
   if (lower.includes('aborted') || lower.includes('failed-precondition')) {
-    return 'Có thao tác đồng thời đang diễn ra trên dữ liệu này. Vui lòng thử lại sau vài giây.';
+    return `${tablePrefix}Có thao tác đồng thời đang diễn ra trên dữ liệu này. Vui lòng thử lại sau vài giây.`;
   }
 
-  return fallbackMessage || 'Không thể đồng bộ dữ liệu lên đám mây lúc này. Vui lòng thử lại.';
+  return `${tablePrefix}${fallbackMessage || 'Không thể đồng bộ dữ liệu lên đám mây lúc này. Vui lòng thử lại.'}`;
 }
 
 export function handleFirestoreError(

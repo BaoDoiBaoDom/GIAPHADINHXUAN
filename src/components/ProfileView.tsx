@@ -1144,9 +1144,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </p>
                   </div>
                 </div>
-                {activeInlineKinship.explanation && (
+                {(activeInlineKinship.summary || activeInlineKinship.stepSummary) && (
                   <p className="text-xs text-emerald-100/90 leading-relaxed">
-                    {activeInlineKinship.explanation}
+                    {activeInlineKinship.summary}
+                    {activeInlineKinship.stepSummary
+                      ? ` (${activeInlineKinship.stepSummary})`
+                      : ''}
                   </p>
                 )}
               </div>

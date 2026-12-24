@@ -427,6 +427,7 @@ export function buildUnifiedAccountDirectory(params: {
   managerRecords?: ManagerRegistryRecord[];
   roleBindings: RoleBindingRecord[];
   members: Member[];
+  privatePiiMap?: Record<string, MemberPrivatePii>;
   bootstrapAdminEmail: string;
   bootstrapAdminEmails?: readonly string[];
 }): UnifiedAccountRow[] {
@@ -436,10 +437,30 @@ export function buildUnifiedAccountDirectory(params: {
     managerRecords = [],
     roleBindings,
     members,
+    privatePiiMap = {},
     bootstrapAdminEmail,
     bootstrapAdminEmails,
   } = params;
   const memberMap = new Map(members.filter((m) => !m.isDeleted).map((m) => [m.id, m]));
+  const piiPhoneByEmail = new Map<string, string>();
+  for (const pii of Object.values(privatePiiMap)) {
+    const em = normalizeEmail(pii?.email);
+    if (em && pii?.phone) piiPhoneByEmail.set(em, pii.phone);
+  }
+  const resolvePhone = (
+    primary?: string,
+    secondary?: string,
+    memberId?: string,
+    email?: string
+  ): string | undefined => {
+    const clean =
+      primary?.trim() ||
+      secondary?.trim() ||
+      (memberId ? privatePiiMap[memberId]?.phone?.trim() : '') ||
+      (email ? piiPhoneByEmail.get(normalizeEmail(email))?.trim() : '') ||
+      '';
+    return clean || undefined;
+  };
   const bootSet = new Set<string>(
     [bootstrapAdminEmail, ...(bootstrapAdminEmails ?? [])]
       .map((e) => normalizeEmail(e))
@@ -522,7 +543,7 @@ export function buildUnifiedAccountDirectory(params: {
       key,
       uid: acc.uid,
       email: em || acc.uid,
-      phone: acc.phone || rb?.phone || undefined,
+      phone: resolvePhone(acc.phone, rb?.phone, memberId, em),
       displayName: acc.displayName || rb?.displayName || memberObj?.fullName || em || acc.uid,
       effectiveRole,
       role4Tier: normalizeRoleTo4Tier(effectiveRole),
@@ -555,7 +576,7 @@ export function buildUnifiedAccountDirectory(params: {
       key,
       uid: adm.uid,
       email: em || adm.uid,
-      phone: rb?.phone || undefined,
+      phone: resolvePhone(rb?.phone, undefined, memberId, em),
       displayName: rb?.displayName || memberObj?.fullName || em || adm.uid,
       effectiveRole: 'admin',
       role4Tier: 'admin',
@@ -587,7 +608,7 @@ export function buildUnifiedAccountDirectory(params: {
       key,
       uid: mgr.uid,
       email: em || mgr.uid,
-      phone: rb?.phone || undefined,
+      phone: resolvePhone(rb?.phone, undefined, memberId, em),
       displayName: rb?.displayName || memberObj?.fullName || em || mgr.uid,
       effectiveRole: 'manager',
       role4Tier: 'manager',
@@ -622,7 +643,7 @@ export function buildUnifiedAccountDirectory(params: {
     rowsByKey.set(em, {
       key: em,
       email: em,
-      phone: rb.phone || undefined,
+      phone: resolvePhone(rb.phone, undefined, memberId, em),
       displayName: rb.displayName || memberObj?.fullName || em,
       effectiveRole,
       role4Tier: normalizeRoleTo4Tier(effectiveRole),
@@ -767,4 +788,115 @@ export function buildAuthorizedMemberEmailMap(params: {
   }
 
   return result;
+}
+
+export interface GasAccountSyncPlan {
+  bindingsToSave: RoleBindingRecord[];
+  usersToUpdate: Array<{ uid: string; email: string; verifiedMemberId?: string; phone?: string }>;
+  managersToGrant: Array<{ uid: string; email: string }>;
+  adminsToGrant: Array<{ uid: string; email: string }>;
+}
+
+/**
+ * Computes a safe, idempotent sync plan uniting:
+ * 1. Member PII emails + phone numbers from legacy GAS `ThanhVien` -> `roleBindings` (creating or enriching phone/memberId)
+ * 2. Signed-in `/users` accounts matching active `roleBindings` -> syncing `verifiedMemberId`, `phone`, `/managers`, `/admins`
+ */
+export function planGasAccountSync(params: {
+  members: Member[];
+  privatePiiMap: Record<string, MemberPrivatePii>;
+  roleBindings: RoleBindingRecord[];
+  userAccounts: UserAccountRecord[];
+  adminRecords: AdminRegistryRecord[];
+  managerRecords: ManagerRegistryRecord[];
+}): GasAccountSyncPlan {
+  const { members, privatePiiMap, roleBindings, userAccounts, adminRecords, managerRecords } = params;
+  const memberById = new Map(members.filter((m) => !m.isDeleted).map((m) => [m.id, m]));
+  const bindingByEmail = new Map<string, RoleBindingRecord>();
+  for (const rb of roleBindings) {
+    const em = normalizeEmail(rb.email);
+    if (em) bindingByEmail.set(em, rb);
+  }
+
+  const bindingsToSaveMap = new Map<string, RoleBindingRecord>();
+
+  // 1. Pull Gmail & Phone from member PII into roleBindings
+  for (const pii of Object.values(privatePiiMap)) {
+    const em = normalizeEmail(pii?.email);
+    if (!em || !isValidGmailOrEmail(em)) continue;
+    const member = memberById.get(pii.memberId);
+    const existing = bindingByEmail.get(em);
+    const cleanPhone = normalizePhoneDigits(pii.phone) || undefined;
+
+    if (!existing) {
+      const nextBinding: RoleBindingRecord = {
+        id: makeRoleBindingDocId(em),
+        email: em,
+        phone: cleanPhone,
+        displayName: member?.fullName,
+        role: 'verified_member',
+        memberId: pii.memberId,
+        branchScope: member?.branch,
+        status: 'active',
+        note: 'Tự động đồng bộ từ hồ sơ Thành viên (GAS)',
+      };
+      bindingsToSaveMap.set(em, nextBinding);
+      bindingByEmail.set(em, nextBinding);
+    } else if (
+      (!existing.phone && cleanPhone) ||
+      (!existing.memberId && pii.memberId) ||
+      (!existing.displayName && member?.fullName)
+    ) {
+      const enriched: RoleBindingRecord = {
+        ...existing,
+        phone: existing.phone || cleanPhone,
+        memberId: existing.memberId || pii.memberId,
+        displayName: existing.displayName || member?.fullName,
+      };
+      bindingsToSaveMap.set(em, enriched);
+      bindingByEmail.set(em, enriched);
+    }
+  }
+
+  // 2. Match signed-in /users against active roleBindings
+  const adminUids = new Set(adminRecords.map((a) => a.uid));
+  const managerUids = new Set(managerRecords.map((m) => m.uid));
+  const usersToUpdate: GasAccountSyncPlan['usersToUpdate'] = [];
+  const managersToGrant: GasAccountSyncPlan['managersToGrant'] = [];
+  const adminsToGrant: GasAccountSyncPlan['adminsToGrant'] = [];
+
+  for (const acc of userAccounts) {
+    const em = normalizeEmail(acc.email);
+    if (!em) continue;
+    const rb = bindingByEmail.get(em);
+    if (!rb || rb.status === 'revoked') continue;
+
+    const targetMemberId = rb.memberId || acc.verifiedMemberId || '';
+    const targetPhone = rb.phone || acc.phone || '';
+    if (
+      (targetMemberId && targetMemberId !== (acc.verifiedMemberId || '')) ||
+      (targetPhone && targetPhone !== (acc.phone || ''))
+    ) {
+      usersToUpdate.push({
+        uid: acc.uid,
+        email: em,
+        verifiedMemberId: targetMemberId || undefined,
+        phone: targetPhone || undefined,
+      });
+    }
+
+    const tier = normalizeRoleTo4Tier(rb.role);
+    if (tier === 'admin' && !adminUids.has(acc.uid) && !isBootstrapAdminEmail(em)) {
+      adminsToGrant.push({ uid: acc.uid, email: em });
+    } else if (tier === 'manager' && !managerUids.has(acc.uid) && !adminUids.has(acc.uid)) {
+      managersToGrant.push({ uid: acc.uid, email: em });
+    }
+  }
+
+  return {
+    bindingsToSave: [...bindingsToSaveMap.values()],
+    usersToUpdate,
+    managersToGrant,
+    adminsToGrant,
+  };
 }

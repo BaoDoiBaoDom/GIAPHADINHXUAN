@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  Camera,
   Check,
   CloudUpload,
   Copy,
   FileJson,
   Globe,
   History,
+  Image as ImageIcon,
+  Link2,
   Lock,
   LogIn,
   LogOut,
@@ -42,7 +45,11 @@ import type {
   UserRoleTier,
   VerificationRequest,
 } from '../types/genealogy';
-import { BOOTSTRAP_ADMIN_EMAIL, PRIMARY_OWNER_EMAIL } from '../lib/firebase';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  PRIMARY_OWNER_EMAIL,
+  formatFriendlyCloudError,
+} from '../lib/firebase';
 import { APPS_SCRIPT_V42_EXPORT_SNIPPET, parseSchemaV42Bundle } from '../utils/importer';
 import { formatMarriageStatusLabel } from '../utils/genealogy';
 import { getBurialPlaceVariants } from '../utils/x4Tools';
@@ -60,7 +67,14 @@ import { AdminTagsPanel } from './AdminTagsPanel';
 import { AdminHealthBackupPanel } from './AdminHealthBackupPanel';
 import { AdminTrashAuditPanel } from './AdminTrashAuditPanel';
 import { AdminAccountsPanel } from './AdminAccountsPanel';
+import { PhotoPickerModal } from './PhotoPickerModal';
 import { LEGACY_GAS_URL_SETTING_KEY, sanitizeLegacyGasUrl } from '../utils/rbacTools';
+import {
+  normalizeMediaLinkInput,
+  sanitizeImageOrMediaUrl,
+  type MediaStorageConfig,
+} from '../utils/mediaTools';
+import type { RelativeCreationDraft } from '../utils/relationshipEngine';
 
 export type AdminModalTab =
   | 'account'
@@ -75,6 +89,9 @@ interface AdminPortalModalProps {
   initialTab: AdminModalTab;
   editingMember: Member | null;
   editingPrivatePii: MemberPrivatePii | null;
+  initialRelativeDraft?: RelativeCreationDraft | null;
+  storageConfig?: MediaStorageConfig;
+  onClearRelativeDraft?: () => void;
   members: Member[];
   marriages: Marriage[];
   tags: ClanTag[];
@@ -92,6 +109,7 @@ interface AdminPortalModalProps {
   isManager?: boolean;
   roleTier?: UserRoleTier;
   verifiedMemberId?: string;
+  ownPhone?: string;
   verificationRequests?: VerificationRequest[];
   userAccounts?: UserAccountRecord[];
   adminRecords?: AdminRegistryRecord[];
@@ -103,10 +121,16 @@ interface AdminPortalModalProps {
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onSeedCloud: () => Promise<void>;
+  onUpdateOwnPhone?: (phone: string) => Promise<void>;
   onSaveRoleBinding?: (binding: RoleBindingRecord, linkedUid?: string) => Promise<void>;
   onDeleteRoleBinding?: (bindingId: string) => Promise<void>;
   onToggleAdminGrant?: (uid: string, email: string, grant: boolean) => Promise<void>;
   onToggleManagerGrant?: (uid: string, email: string, grant: boolean) => Promise<void>;
+  onSyncGasAccounts?: () => Promise<{
+    syncedBindings: number;
+    updatedUsers: number;
+    grantedRoles: number;
+  }>;
   onSubmitVerificationRequest?: (member: Member, note: string) => Promise<void>;
   onReviewVerificationRequest?: (
     req: VerificationRequest,
@@ -142,6 +166,9 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   initialTab,
   editingMember,
   editingPrivatePii,
+  initialRelativeDraft,
+  storageConfig,
+  onClearRelativeDraft,
   members,
   marriages,
   tags,
@@ -159,6 +186,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   isManager = false,
   roleTier,
   verifiedMemberId,
+  ownPhone = '',
   verificationRequests = [],
   userAccounts = [],
   adminRecords = [],
@@ -170,10 +198,12 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   onSignIn,
   onSignOut,
   onSeedCloud,
+  onUpdateOwnPhone,
   onSaveRoleBinding,
   onDeleteRoleBinding,
   onToggleAdminGrant,
   onToggleManagerGrant,
+  onSyncGasAccounts,
   onSubmitVerificationRequest,
   onReviewVerificationRequest,
   onSaveMember,
@@ -198,6 +228,10 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
   const [confirmDeleteMember, setConfirmDeleteMember] = useState(false);
+  const [ownPhoneDraft, setOwnPhoneDraft] = useState(ownPhone);
+  useEffect(() => {
+    setOwnPhoneDraft(ownPhone);
+  }, [ownPhone]);
   const savedLegacyGasUrl = useMemo(
     () =>
       sanitizeLegacyGasUrl(
@@ -264,6 +298,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   const [careerHistory, setCareerHistory] = useState(editingMember?.careerHistory ?? '');
   const [biography, setBiography] = useState(editingMember?.biography ?? '');
   const [photoUrl, setPhotoUrl] = useState(editingMember?.photoUrl ?? '');
+  const [familyCoverUrl, setFamilyCoverUrl] = useState(editingMember?.familyCoverUrl ?? '');
+  const [photoPickerTarget, setPhotoPickerTarget] = useState<'avatar' | 'cover' | null>(null);
 
   // Strictly isolated PII state (/members/{id}/private/pii)
   const [phone, setPhone] = useState(editingPrivatePii?.phone ?? '');
@@ -313,9 +349,37 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     setCareerHistory(editingMember?.careerHistory ?? '');
     setBiography(editingMember?.biography ?? '');
     setPhotoUrl(editingMember?.photoUrl ?? '');
+    setFamilyCoverUrl(editingMember?.familyCoverUrl ?? '');
     setFormErrors({});
     setConfirmDeleteMember(false);
   }, [editingMember]);
+
+  // Apply prefilled relative creation draft when creating a relative directly from a member profile
+  useEffect(() => {
+    if (!editingMember && initialRelativeDraft) {
+      setTab('member');
+      setId('');
+      setFullName('');
+      setOtherName('');
+      setGender(initialRelativeDraft.suggestedGender);
+      setGeneration(String(initialRelativeDraft.suggestedGeneration));
+      setGenerationOverride('');
+      setSurnameOverride('');
+      setBranch(initialRelativeDraft.suggestedBranch || 'Chi Trưởng');
+      setBirthOrder(String(initialRelativeDraft.suggestedBirthOrder || 1));
+      setFatherId(initialRelativeDraft.suggestedFatherId ?? '');
+      setMotherId(initialRelativeDraft.suggestedMotherId ?? '');
+      setFatherRelation('ruot');
+      setMotherRelation('ruot');
+      setSpouseId(initialRelativeDraft.suggestedSpouseId ?? '');
+      setPendingRemovedMarriageIds([]);
+      setMarriageStatus('married');
+      setMarriageYear('');
+      setPhotoUrl('');
+      setFamilyCoverUrl('');
+      setFormErrors({});
+    }
+  }, [editingMember, initialRelativeDraft]);
 
   useEffect(() => {
     setPhone(editingPrivatePii?.phone ?? '');
@@ -419,6 +483,13 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       ? [...new Set([...preservedSpouseIds, spouseId])]
       : preservedSpouseIds;
 
+    const normalizedAvatar = photoUrl.trim()
+      ? sanitizeImageOrMediaUrl(normalizeMediaLinkInput(photoUrl.trim(), 'image').url)
+      : '';
+    const normalizedCover = familyCoverUrl.trim()
+      ? sanitizeImageOrMediaUrl(normalizeMediaLinkInput(familyCoverUrl.trim(), 'image').url)
+      : '';
+
     const candidate: Member = {
       id: cleanId,
       fullName: fullName.trim(),
@@ -449,7 +520,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       occupation: occupation.trim() || undefined,
       careerHistory: careerHistory.trim() || undefined,
       biography: biography.trim() || undefined,
-      photoUrl: photoUrl.trim() || undefined,
+      photoUrl: normalizedAvatar || undefined,
+      familyCoverUrl: normalizedCover || undefined,
       version: (editingMember?.version ?? 0) + 1,
       visibility: 'public',
     };
@@ -501,6 +573,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
           : `Đã lưu hồ sơ ${candidate.fullName} trên trình duyệt hiện tại (đăng nhập tài khoản Quản lý/Quản trị để đồng bộ Cloud).`
       );
       if (!editingMember) {
+        onClearRelativeDraft?.();
         setId('');
         setFullName('');
         setOtherName('');
@@ -509,6 +582,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
         setOccupation('');
         setCareerHistory('');
         setBiography('');
+        setPhotoUrl('');
+        setFamilyCoverUrl('');
         setPhone('');
         setEmail('');
         setCccd('');
@@ -577,7 +652,15 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       setStatusMessage(
         `Đã nạp thành công gói CSDL v${importPreview.schemaVersion}: ${summaryParts.join(', ')}.`
       );
+      setFetchError(null);
       setRawImportText('');
+    } catch (err) {
+      const msg = formatFriendlyCloudError(
+        err,
+        'Đồng bộ gói CSDL v4.2 lên Cloud Firestore thất bại.'
+      );
+      setFetchError(msg);
+      setStatusMessage(msg);
     } finally {
       setBusy(false);
     }
@@ -738,6 +821,51 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   )}
                 </div>
 
+                {user && onUpdateOwnPhone && (
+                  <div className="pt-4 border-t border-[#EFECE4] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <p className="text-xs font-semibold text-stone-800">
+                        Số điện thoại liên hệ tài khoản
+                      </p>
+                      <p className="text-[11px] text-stone-500">
+                        Hiển thị trong danh bạ Ban Liên lạc để hỗ trợ xác thực chính chủ &amp; liên hệ nội bộ.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="tel"
+                        value={ownPhoneDraft}
+                        onChange={(e) => setOwnPhoneDraft(e.target.value)}
+                        placeholder="VD: 0912345678"
+                        className="w-40 min-h-[36px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-mono text-stone-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          const digits = ownPhoneDraft.replace(/[^0-9+]/g, '').trim();
+                          if (ownPhoneDraft.trim() && (digits.length < 8 || digits.length > 15)) {
+                            setStatusMessage(
+                              'Số điện thoại không hợp lệ (cần 8–15 chữ số, ví dụ 0912345678).'
+                            );
+                            return;
+                          }
+                          setBusy(true);
+                          try {
+                            await onUpdateOwnPhone(digits);
+                            setStatusMessage('Đã cập nhật số điện thoại tài khoản thành công.');
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className="min-h-[36px] px-3 rounded-lg border border-emerald-900/25 bg-emerald-50 text-xs font-semibold text-emerald-950 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        Lưu SĐT
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {user && canManage && (
                   <div className="pt-4 border-t border-[#EFECE4] flex flex-wrap items-center justify-between gap-3">
                     <p className="text-xs text-stone-600">
@@ -855,6 +983,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   isAdmin={isAdmin}
                   canManage={canManage}
                   members={members}
+                  privatePiiMap={privatePiiMap}
                   userAccounts={userAccounts}
                   adminRecords={adminRecords}
                   managerRecords={managerRecords}
@@ -863,6 +992,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   onDeleteRoleBinding={onDeleteRoleBinding}
                   onToggleAdminGrant={onToggleAdminGrant}
                   onToggleManagerGrant={onToggleManagerGrant}
+                  onSyncGasAccounts={onSyncGasAccounts}
                   onStatusMessage={(msg) => setStatusMessage(msg)}
                 />
               )}
@@ -1077,6 +1207,44 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   )
                 )}
               </div>
+
+              {!editingMember && initialRelativeDraft && (
+                <div
+                  data-testid="relative-draft-banner"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-900/25 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950"
+                >
+                  <div className="flex items-center gap-2">
+                    <Link2 className="w-4 h-4 text-emerald-800 shrink-0" aria-hidden="true" />
+                    <span>
+                      Đang tạo{' '}
+                      <strong>
+                        {initialRelativeDraft.role === 'child'
+                          ? 'Con mới'
+                          : initialRelativeDraft.role === 'father'
+                            ? 'Cha mới'
+                            : initialRelativeDraft.role === 'mother'
+                              ? 'Mẹ mới'
+                              : initialRelativeDraft.role === 'spouse'
+                                ? 'Vợ / Chồng mới'
+                                : 'Anh / Chị / Em mới'}
+                      </strong>{' '}
+                      liên kết tự động với hồ sơ <strong>{initialRelativeDraft.anchorMemberName}</strong>.
+                      {initialRelativeDraft.attachAsParentOfId
+                        ? ' Sau khi lưu, hệ thống tự động gán làm Cha/Mẹ cho hồ sơ gốc.'
+                        : ''}
+                    </span>
+                  </div>
+                  {onClearRelativeDraft && (
+                    <button
+                      type="button"
+                      onClick={onClearRelativeDraft}
+                      className="text-emerald-900 font-semibold hover:underline cursor-pointer"
+                    >
+                      Hủy liên kết sẵn
+                    </button>
+                  )}
+                </div>
+              )}
 
               {Object.keys(formErrors).length > 0 && (
                 <div
@@ -1607,18 +1775,88 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       </datalist>
                     </div>
                   )}
-                  <div className="sm:col-span-2 space-y-1">
-                    <label htmlFor="m-avatar" className="block text-xs font-medium text-stone-700">
-                      Link ảnh đại diện (Avatar_URL)
-                    </label>
-                    <input
-                      id="m-avatar"
-                      type="url"
-                      value={photoUrl}
-                      onChange={(e) => setPhotoUrl(e.target.value)}
-                      placeholder="https://..."
-                      className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
-                    />
+                  <div className="sm:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    <div className="space-y-1">
+                      <label htmlFor="m-avatar" className="block text-xs font-medium text-stone-700">
+                        Ảnh đại diện (Avatar_URL — hỗ trợ tải từ máy, kho ảnh hoặc link Drive)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="m-avatar"
+                          type="text"
+                          value={photoUrl}
+                          onChange={(e) => setPhotoUrl(e.target.value)}
+                          placeholder="https://... hoặc chọn từ máy / kho ảnh"
+                          className="flex-1 min-w-0 min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setPhotoPickerTarget('avatar')}
+                          className="shrink-0 inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-[#EFECE4] cursor-pointer"
+                        >
+                          <Camera className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                          <span>Chọn / Tải</span>
+                        </button>
+                      </div>
+                      {photoUrl && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <img
+                            src={sanitizeImageOrMediaUrl(normalizeMediaLinkInput(photoUrl, 'image').url)}
+                            alt="Xem trước ảnh đại diện"
+                            className="w-9 h-9 rounded-full object-cover border border-[#D8D1C4]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setPhotoUrl('')}
+                            className="text-[11px] text-rose-700 hover:underline cursor-pointer"
+                          >
+                            Gỡ ảnh đại diện
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="m-cover" className="block text-xs font-medium text-stone-700">
+                        Ảnh bìa tường hồ sơ (FamilyCover_URL)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="m-cover"
+                          type="text"
+                          value={familyCoverUrl}
+                          onChange={(e) => setFamilyCoverUrl(e.target.value)}
+                          placeholder="https://... hoặc chọn từ máy / kho ảnh"
+                          className="flex-1 min-w-0 min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setPhotoPickerTarget('cover')}
+                          className="shrink-0 inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-[#EFECE4] cursor-pointer"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                          <span>Chọn / Tải</span>
+                        </button>
+                      </div>
+                      {familyCoverUrl && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <img
+                            src={sanitizeImageOrMediaUrl(
+                              normalizeMediaLinkInput(familyCoverUrl, 'image').url
+                            )}
+                            alt="Xem trước ảnh bìa"
+                            className="w-16 h-9 rounded object-cover border border-[#D8D1C4]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setFamilyCoverUrl('')}
+                            className="text-[11px] text-rose-700 hover:underline cursor-pointer"
+                          >
+                            Gỡ ảnh bìa
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                   <div className="sm:col-span-2 space-y-1">
                     <label htmlFor="m-career" className="block text-xs font-medium text-stone-700">
@@ -1906,12 +2144,31 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                     <p className="text-xs text-stone-600 tabular-nums">
                       Sự kiện: <strong>{importPreview.events.length}</strong> · Lịch sử:{' '}
                       <strong>{importPreview.chronicles.length}</strong> · Cấu hình:{' '}
-                      <strong>{importPreview.settings.length}</strong> · Nơi an táng duy nhất:{' '}
+                      <strong>{importPreview.settings.length}</strong> · Phân quyền &amp; Định danh:{' '}
+                      <strong>{importPreview.roleBindings?.length ?? 0}</strong> · Nhật ký:{' '}
+                      <strong>{importPreview.auditLogs?.length ?? 0}</strong> · Nơi an táng duy nhất:{' '}
                       <strong>{importPreview.burialLocationsCount}</strong>
                       {importPreview.orphanParentRefs > 0
                         ? ` · Cảnh báo liên kết cha/mẹ chưa có hồ sơ: ${importPreview.orphanParentRefs}`
                         : ''}
                     </p>
+                    {((importPreview.deduplicatedAlbumsCount ?? 0) > 0 ||
+                      (importPreview.privatizedAvatarsCount ?? 0) > 0) && (
+                      <p className="text-xs text-emerald-900 font-medium">
+                        Tự động tối ưu Kho ảnh:{' '}
+                        {(importPreview.deduplicatedAlbumsCount ?? 0) > 0
+                          ? `gộp ${importPreview.deduplicatedAlbumsCount} album trùng lặp`
+                          : ''}
+                        {(importPreview.deduplicatedAlbumsCount ?? 0) > 0 &&
+                        (importPreview.privatizedAvatarsCount ?? 0) > 0
+                          ? ' · '
+                          : ''}
+                        {(importPreview.privatizedAvatarsCount ?? 0) > 0
+                          ? `chuyển ${importPreview.privatizedAvatarsCount} ảnh đại diện sang Riêng tư`
+                          : ''}
+                        .
+                      </p>
+                    )}
 
                     {/* Dry-Run Restore Diff Preview (v5.0) */}
                     {dryRunDiff && (
@@ -2103,16 +2360,16 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
                 <ol className="list-decimal pl-5 space-y-2.5 text-sm">
                   <li>
-                    <strong>Đồng bộ mã nguồn lên GitHub</strong> từ AI Studio (hoặc tải mã nguồn về máy).
+                    <strong>Đẩy mã nguồn lên GitHub (thao tác 1 chạm):</strong> Google AI Studio không tự động đẩy code liên tục; sau mỗi đợt nâng cấp, anh chỉ cần bấm nút <strong>GitHub / Sync to GitHub</strong> trong AI Studio để commit lên kho <span className="font-mono text-xs">BaoDoiBaoDom/GIAPHADINHXUAN</span>.
                   </li>
                   <li>
-                    Trên bảng điều khiển <strong>Cloudflare Pages</strong>, mở lần lượt hai dự án hiện có là <span className="font-mono text-xs">dinhxuantocpha</span> và <span className="font-mono text-xs">giaphadinhxuan</span> rồi kết nối cả hai vào cùng kho GitHub mới (hoặc chạy <span className="font-mono text-xs">npm run build</span> và tải thư mục <span className="font-mono text-xs">dist/</span> lên trực tiếp).
+                    <strong>Cloudflare Pages tự động triển khai:</strong> Ngay khi có commit mới trên nhánh <span className="font-mono text-xs">main</span> của GitHub, cả hai dự án Cloudflare Pages là <span className="font-mono text-xs">dinhxuantocpha</span> và <span className="font-mono text-xs">giaphadinhxuan</span> sẽ tự động chạy <span className="font-mono text-xs">npm run build</span> và xuất bản thư mục <span className="font-mono text-xs">dist</span> trong ~1 phút.
                   </li>
                   <li>
-                    Cấu hình Build trên Cloudflare Pages: Build command = <span className="font-mono text-xs">npm run build</span>, Build output directory = <span className="font-mono text-xs">dist</span>.
+                    <strong>Ứng dụng PWA trên điện thoại tự cập nhật:</strong> Các điện thoại đã cài đặt từ <span className="font-mono text-xs">https://dinhxuantocpha.pages.dev</span> sẽ tự kiểm tra Service Worker mới mỗi lần mở ứng dụng và hiển thị nút <em>&ldquo;Cập nhật ngay&rdquo;</em> để nhận bản mới nhất mà không cần gỡ cài đặt.
                   </li>
                   <li>
-                    Trong <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>, thêm hai tên miền <span className="font-mono text-xs">dinhxuantocpha.pages.dev</span> và <span className="font-mono text-xs">giaphadinhxuan.pages.dev</span> để đăng nhập Google hoạt động mượt mà trên cả hai địa chỉ.
+                    <strong>Cấp phép đăng nhập Google:</strong> Trong <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>, đảm bảo đã thêm đủ <span className="font-mono text-xs">dinhxuantocpha.pages.dev</span> và <span className="font-mono text-xs">giaphadinhxuan.pages.dev</span>.
                   </li>
                 </ol>
               </div>
@@ -2152,6 +2409,28 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
           )}
         </div>
       </div>
+
+      {photoPickerTarget && (
+        <PhotoPickerModal
+          open={Boolean(photoPickerTarget)}
+          target={photoPickerTarget}
+          memberId={editingMember?.id}
+          memberName={fullName || editingMember?.fullName}
+          currentUrl={photoPickerTarget === 'avatar' ? photoUrl : familyCoverUrl}
+          allMedia={activeMedia}
+          storageConfig={storageConfig}
+          canSaveToGallery={false}
+          onSelectUrl={(url) => {
+            if (photoPickerTarget === 'avatar') {
+              setPhotoUrl(url);
+            } else {
+              setFamilyCoverUrl(url);
+            }
+            setPhotoPickerTarget(null);
+          }}
+          onClose={() => setPhotoPickerTarget(null)}
+        />
+      )}
     </div>
   );
 };
