@@ -563,3 +563,161 @@ export function planUnlinkSpouseMarriage(
     summaryNote: `Gỡ liên kết hôn nhân ${hName} ↔ ${wName}`,
   };
 }
+
+/**
+ * Atomically links an existing member as a sibling of `anchorId` by aligning shared
+ * parent references (`fatherId` / `motherId`), with full cycle & graph integrity validation.
+ */
+export function planLinkSibling(
+  anchorId: string,
+  targetSiblingId: string,
+  members: Member[]
+): RelationPlanResult {
+  const emptyFail = (error: string): RelationPlanResult => ({
+    ok: false,
+    error,
+    updatedMembers: [],
+    upsertedMarriages: [],
+    removedMarriageIds: [],
+    summaryNote: '',
+  });
+
+  if (!anchorId || !targetSiblingId) {
+    return emptyFail('Vui lòng chọn hồ sơ thành viên cần gắn làm anh/chị/em.');
+  }
+  if (anchorId === targetSiblingId) {
+    return emptyFail('Không thể tự gắn bản thân làm anh/chị/em của chính mình.');
+  }
+
+  const active = members.filter((m) => !m.isDeleted);
+  const anchor = active.find((m) => m.id === anchorId);
+  const sibling = active.find((m) => m.id === targetSiblingId);
+  if (!anchor || !sibling) {
+    return emptyFail('Không tìm thấy hồ sơ thành viên cần liên kết anh/chị/em.');
+  }
+
+  // Prevent linking direct parent/child or spouses as siblings
+  if (
+    anchor.fatherId === sibling.id ||
+    anchor.motherId === sibling.id ||
+    sibling.fatherId === anchor.id ||
+    sibling.motherId === anchor.id
+  ) {
+    return emptyFail(
+      `Không thể gắn anh/chị/em vì "${sibling.fullName}" và "${anchor.fullName}" đang có quan hệ Cha/Mẹ – Con.`
+    );
+  }
+  if (
+    (anchor.spouseIds ?? []).includes(sibling.id) ||
+    (sibling.spouseIds ?? []).includes(anchor.id)
+  ) {
+    return emptyFail(
+      `Không thể gắn anh/chị/em vì "${sibling.fullName}" và "${anchor.fullName}" đang là vợ/chồng.`
+    );
+  }
+
+  const alreadySharesFather = Boolean(anchor.fatherId && anchor.fatherId === sibling.fatherId);
+  const alreadySharesMother = Boolean(anchor.motherId && anchor.motherId === sibling.motherId);
+  if (
+    (alreadySharesFather || !anchor.fatherId) &&
+    (alreadySharesMother || !anchor.motherId) &&
+    (alreadySharesFather || alreadySharesMother)
+  ) {
+    return emptyFail(`"${sibling.fullName}" đã là anh/chị/em cùng cha/mẹ với "${anchor.fullName}".`);
+  }
+
+  const anchorHasParents = Boolean(anchor.fatherId || anchor.motherId);
+  const siblingHasParents = Boolean(sibling.fatherId || sibling.motherId);
+  if (!anchorHasParents && !siblingHasParents) {
+    return emptyFail(
+      `Cả "${anchor.fullName}" và "${sibling.fullName}" đều chưa có hồ sơ Cha hoặc Mẹ. Hãy gắn Cha hoặc Mẹ cho một trong hai người trước rồi gắn anh/chị/em.`
+    );
+  }
+
+  const receiver = anchorHasParents ? sibling : anchor;
+  const source = anchorHasParents ? anchor : sibling;
+
+  const nextFatherId = source.fatherId || receiver.fatherId;
+  const nextMotherId = source.motherId || receiver.motherId;
+
+  const updatedReceiver: Member = {
+    ...receiver,
+    fatherId: nextFatherId,
+    fatherRelation: nextFatherId ? receiver.fatherRelation ?? 'ruot' : receiver.fatherRelation,
+    motherId: nextMotherId,
+    motherRelation: nextMotherId ? receiver.motherRelation ?? 'ruot' : receiver.motherRelation,
+    generation:
+      !receiver.generationOverride && source.generation
+        ? source.generation
+        : receiver.generation,
+    version: (receiver.version ?? 1) + 1,
+  };
+
+  const graphCheck = validateMemberGraphIntegrity(updatedReceiver, active, { isEdit: true });
+  if (!graphCheck.valid) {
+    const firstErr = Object.values(graphCheck.errors)[0];
+    return emptyFail(
+      firstErr ?? 'Liên kết anh/chị/em sẽ tạo vòng lặp phả hệ không hợp lệ.'
+    );
+  }
+
+  return {
+    ok: true,
+    updatedMembers: [updatedReceiver],
+    upsertedMarriages: [],
+    removedMarriageIds: [],
+    summaryNote: `Gắn "${sibling.fullName}" làm anh/chị/em cùng cha/mẹ với "${anchor.fullName}"`,
+  };
+}
+
+/**
+ * Unlinks a sibling from the shared parent group of `anchorId` by clearing the shared
+ * `fatherId` and/or `motherId` on `siblingId`.
+ */
+export function planUnlinkSibling(
+  anchorId: string,
+  siblingId: string,
+  members: Member[]
+): RelationPlanResult {
+  const emptyFail = (error: string): RelationPlanResult => ({
+    ok: false,
+    error,
+    updatedMembers: [],
+    upsertedMarriages: [],
+    removedMarriageIds: [],
+    summaryNote: '',
+  });
+
+  const active = members.filter((m) => !m.isDeleted);
+  const anchor = active.find((m) => m.id === anchorId);
+  const sibling = active.find((m) => m.id === siblingId);
+  if (!anchor || !sibling) {
+    return emptyFail('Không tìm thấy hồ sơ anh/chị/em cần gỡ liên kết.');
+  }
+
+  const sharesFather = Boolean(anchor.fatherId && anchor.fatherId === sibling.fatherId);
+  const sharesMother = Boolean(anchor.motherId && anchor.motherId === sibling.motherId);
+  if (!sharesFather && !sharesMother) {
+    return emptyFail(
+      `"${sibling.fullName}" hiện không dùng chung Cha hoặc Mẹ với "${anchor.fullName}".`
+    );
+  }
+
+  const updatedSibling: Member = {
+    ...sibling,
+    fatherId: sharesFather ? undefined : sibling.fatherId,
+    fatherRelation: sharesFather ? undefined : sibling.fatherRelation,
+    motherId: sharesMother ? undefined : sibling.motherId,
+    motherRelation: sharesMother ? undefined : sibling.motherRelation,
+    version: (sibling.version ?? 1) + 1,
+  };
+
+  return {
+    ok: true,
+    updatedMembers: [updatedSibling],
+    upsertedMarriages: [],
+    removedMarriageIds: [],
+    summaryNote: `Gỡ liên kết anh/chị/em "${sibling.fullName}" khỏi cha/mẹ chung với "${anchor.fullName}"`,
+  };
+}
+

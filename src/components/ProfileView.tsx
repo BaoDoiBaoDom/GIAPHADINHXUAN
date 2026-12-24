@@ -6,6 +6,7 @@ import {
   Calendar,
   Camera,
   Check,
+  ChevronLeft,
   ChevronRight,
   Clock,
   Copy,
@@ -15,16 +16,20 @@ import {
   EyeOff,
   FileText,
   Film,
+  FolderOpen,
   GitBranch,
+  Globe,
   Heart,
   Image as ImageIcon,
   Link2,
   Lock,
-  LogIn,
   Mail,
   MapPin,
   MessageSquarePlus,
+  Pause,
+  Pencil,
   Phone,
+  Play,
   Plus,
   Printer,
   Save,
@@ -32,19 +37,19 @@ import {
   Sparkles,
   Trash2,
   Unlink,
+  UserCheck,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import type {
+  Album,
   ClanEvent,
   ClanTag,
-  DocumentCategory,
   LineageInfo,
   Marriage,
   MarriageStatus,
   MediaItem,
-  MediaType,
   MediaVisibility,
   Member,
   MemberPrivatePii,
@@ -59,32 +64,41 @@ import {
   getMemberById,
   getMemberMarriages,
   getSiblings,
+  normalizeVietnamese,
 } from '../utils/genealogy';
 import { getAncestorChain } from '../utils/treeV2';
 import { analyzeKinshipV6 } from '../utils/kinship';
 import { buildProfileZaloSummary, splitBurialLocation } from '../utils/x4Tools';
 import {
-  DOC_CATEGORY_LABELS,
+  canUseAsProfileImage,
   detectDocumentFormat,
-  detectMediaSource,
   formatDocCategoryLabel,
+  getDocumentPreviewUrl,
   getMediaThumbnailUrl,
   isDocumentMedia,
   isVideoMedia,
+  parseFaceTags,
+  parseVideoPlayback,
+  serializeFaceTags,
+  type FaceTagPin,
 } from '../utils/phase3Tools';
 import {
   isSafeDataImageUrl,
-  normalizeMediaLinkInput,
-  sanitizeImageOrMediaUrl,
   type MediaStorageConfig,
 } from '../utils/mediaTools';
 import type { RelativeCreationRole } from '../utils/relationshipEngine';
-import { formatRoleTierLabel } from '../utils/syncEngine';
-import { sanitizeId, validateEditRequestNote } from '../utils/validation';
+import { sanitizeExternalUrl, sanitizeId, validateEditRequestNote } from '../utils/validation';
+import { MediaUploadModal } from './MediaUploadModal';
 import { MemberAvatar } from './MemberAvatar';
 import { PhotoPickerModal } from './PhotoPickerModal';
 
-type ProfileWallTab = 'about' | 'family' | 'timeline' | 'media' | 'manage';
+type ProfileWallTab = 'about' | 'origin' | 'timeline' | 'media';
+
+const VISIBILITY_LABELS: Record<MediaVisibility, string> = {
+  public: 'Công khai',
+  members: 'Gia đình (5 đời)',
+  private: 'Riêng tư',
+};
 
 interface ProfileViewProps {
   member: Member;
@@ -94,6 +108,7 @@ interface ProfileViewProps {
   memberTags: ClanTag[];
   memberMedia: MediaItem[];
   allMedia?: MediaItem[];
+  albums?: Album[];
   storageConfig?: MediaStorageConfig;
   events: ClanEvent[];
   canEditDirectly: boolean;
@@ -105,6 +120,9 @@ interface ProfileViewProps {
   viewCount?: number;
   onLoadPrivatePii?: (memberId: string) => Promise<void>;
   onQuickAttachMedia?: (item: MediaItem) => Promise<void>;
+  onDeleteMedia?: (mediaId: string) => Promise<void>;
+  onSaveAlbum?: (album: Album) => Promise<void>;
+  onDeleteAlbum?: (albumId: string) => Promise<void>;
   onQuickChangePhoto?: (
     memberId: string,
     target: 'avatar' | 'cover',
@@ -149,6 +167,14 @@ interface ProfileViewProps {
     marriageId: string,
     fallbackPair?: { memberAId: string; memberBId: string }
   ) => Promise<{ ok: boolean; message: string }>;
+  onLinkSibling?: (
+    anchorMemberId: string,
+    siblingMemberId: string
+  ) => Promise<{ ok: boolean; message: string }>;
+  onUnlinkSibling?: (
+    anchorMemberId: string,
+    siblingMemberId: string
+  ) => Promise<{ ok: boolean; message: string }>;
   onSignIn?: () => Promise<void>;
   onOpenVerification?: () => void;
   onSelectProfile: (memberId: string) => void;
@@ -168,6 +194,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   memberTags,
   memberMedia,
   allMedia,
+  albums = [],
   storageConfig,
   events,
   canEditDirectly,
@@ -179,39 +206,42 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   viewCount,
   onLoadPrivatePii,
   onQuickAttachMedia,
+  onDeleteMedia,
+  onSaveAlbum,
+  onDeleteAlbum,
   onQuickChangePhoto,
   onSelfUpdateProfile,
   onDeleteMember,
-  onAddNewMember,
   onCreateRelative,
   onLinkParentChild,
   onUnlinkParentChild,
   onLinkSpouse,
   onUpdateMarriage,
   onUnlinkSpouse,
-  onSignIn,
+  onLinkSibling,
+  onUnlinkSibling,
   onOpenVerification,
   onSelectProfile,
   onOpenTree,
   onOpenKinshipWith,
-  onOpenGalleryForMember,
   onEditMember,
   onSubmitSuggestion,
   onBackHome,
 }) => {
   const [wallTab, setWallTab] = useState<ProfileWallTab>('about');
-  // Photo Picker Modal state (avatar | cover, instant save or populate manage draft)
+
+  // Photo Picker Modal state (avatar | cover)
   const [photoPickerState, setPhotoPickerState] = useState<{
     open: boolean;
     target: 'avatar' | 'cover';
-    mode: 'instant' | 'draft';
+    mode: 'instant' | 'modalDraft';
   }>({ open: false, target: 'avatar', mode: 'instant' });
 
-  // Inline Smart Kinship Analyzer state (auto-analyzes logged-in user vs viewed profile)
+  // Inline Smart Kinship Analyzer state
   const [showInlineKinship, setShowInlineKinship] = useState(false);
   const [manualKinshipViewerId, setManualKinshipViewerId] = useState('');
 
-  // Tab Gia đình inline Relationship Workbench state
+  // Inline Family Relationship Workbench state (inside Giới thiệu)
   const [relBusy, setRelBusy] = useState(false);
   const [relNotice, setRelNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [confirmUnlinkKey, setConfirmUnlinkKey] = useState<string | null>(null);
@@ -227,31 +257,32 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [editMarriageYear, setEditMarriageYear] = useState('');
   const [editDivorceYear, setEditDivorceYear] = useState('');
   const [editMarriageNote, setEditMarriageNote] = useState('');
+  const [showLinkSiblingBox, setShowLinkSiblingBox] = useState(false);
+  const [pickSiblingId, setPickSiblingId] = useState('');
   const [showLinkChildBox, setShowLinkChildBox] = useState(false);
   const [pickChildId, setPickChildId] = useState('');
-  const [showSuggestBox, setShowSuggestBox] = useState(false);
-  const [suggestNote, setSuggestNote] = useState('');
-  const [suggestError, setSuggestError] = useState<string | null>(null);
-  const [suggestDone, setSuggestDone] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [revealPii, setRevealPii] = useState(false);
-  const [loadingPii, setLoadingPii] = useState(false);
+  const [relSearchFilter, setRelSearchFilter] = useState('');
 
-  // Quick-attach archival document / media state
-  const [showQuickAttach, setShowQuickAttach] = useState(false);
-  const [attachType, setAttachType] = useState<MediaType>('image');
-  const [attachTitle, setAttachTitle] = useState('');
-  const [attachUrl, setAttachUrl] = useState('');
-  const [attachVisibility, setAttachVisibility] = useState<MediaVisibility>('public');
-  const [attachDocCategory, setAttachDocCategory] =
-    useState<DocumentCategory>('GIA_PHA_CO');
-  const [attachYear, setAttachYear] = useState('');
-  const [attachSaving, setAttachSaving] = useState(false);
-  const [attachNotice, setAttachNotice] = useState<string | null>(null);
-
-  // Self-owner / Manager inline profile management form state
+  // Comprehensive Edit Profile Modal state (triggered by Edit icon right of title)
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [draftFullName, setDraftFullName] = useState(member.fullName);
   const [draftOtherName, setDraftOtherName] = useState(member.otherName ?? '');
+  const [draftGender, setDraftGender] = useState<'male' | 'female'>(member.gender);
+  const [draftGeneration, setDraftGeneration] = useState(String(member.generation));
+  const [draftBranch, setDraftBranch] = useState(member.branch);
+  const [draftBirthOrder, setDraftBirthOrder] = useState(
+    member.birthOrder ? String(member.birthOrder) : ''
+  );
   const [draftBirthDate, setDraftBirthDate] = useState(member.birthDate ?? '');
+  const [draftBirthYear, setDraftBirthYear] = useState(
+    member.birthYear ? String(member.birthYear) : ''
+  );
+  const [draftIsLiving, setDraftIsLiving] = useState(member.isLiving);
+  const [draftDeathYear, setDraftDeathYear] = useState(
+    member.deathYear ? String(member.deathYear) : ''
+  );
+  const [draftLunarMemorial, setDraftLunarMemorial] = useState(member.lunarMemorialDate ?? '');
+  const [draftBurialPlace, setDraftBurialPlace] = useState(member.burialPlace ?? '');
   const [draftBirthPlace, setDraftBirthPlace] = useState(member.birthPlace ?? '');
   const [draftHometown, setDraftHometown] = useState(member.hometown ?? '');
   const [draftProvince, setDraftProvince] = useState(member.province ?? '');
@@ -265,10 +296,44 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [draftCccd, setDraftCccd] = useState(privatePii?.cccd ?? '');
   const [draftAddress, setDraftAddress] = useState(privatePii?.detailedAddress ?? '');
   const [draftInternalNotes, setDraftInternalNotes] = useState(privatePii?.internalNotes ?? '');
-  const [selfSaving, setSelfSaving] = useState(false);
-  const [selfNotice, setSelfNotice] = useState<string | null>(null);
+  const [modalSaving, setModalSaving] = useState(false);
+  const [modalNotice, setModalNotice] = useState<string | null>(null);
   const [confirmSoftDelete, setConfirmSoftDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  // Suggest edit state (for guests / unverified users)
+  const [showSuggestBox, setShowSuggestBox] = useState(false);
+  const [suggestNote, setSuggestNote] = useState('');
+  const [suggestError, setSuggestError] = useState<string | null>(null);
+  const [suggestDone, setSuggestDone] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Private PII visibility (auto-loaded!)
+  const [revealPii, setRevealPii] = useState(true);
+  const [loadingPii, setLoadingPii] = useState(false);
+
+  // Personal Kho ảnh & Albums + 2-Step Modal + Lightbox Slideshow + Face-Tagging
+  const [selectedAlbumId, setSelectedAlbumId] = useState<string>('all');
+  const [mediaFilterType, setMediaFilterType] = useState<'all' | 'image' | 'video' | 'document'>('all');
+  const [showCreateAlbum, setShowCreateAlbum] = useState(false);
+  const [newAlbumTitle, setNewAlbumTitle] = useState('');
+  const [newAlbumVis, setNewAlbumVis] = useState<MediaVisibility>('members');
+  const [albumSaving, setAlbumSaving] = useState(false);
+  const [confirmDeleteAlbumId, setConfirmDeleteAlbumId] = useState<string | null>(null);
+  const [mediaModalOpen, setMediaModalOpen] = useState(false);
+  const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
+  const [confirmDeleteMediaId, setConfirmDeleteMediaId] = useState<string | null>(null);
+  const [mediaFeedback, setMediaFeedback] = useState<string | null>(null);
+
+  const [lightboxId, setLightboxId] = useState<string | null>(null);
+  const [slideshowPlaying, setSlideshowPlaying] = useState(false);
+  const [showFaceTags, setShowFaceTags] = useState(true);
+  const [pinEditMode, setPinEditMode] = useState(false);
+  const [pendingPinCoord, setPendingPinCoord] = useState<{ x: number; y: number } | null>(null);
+  const [pinMode, setPinMode] = useState<'member' | 'custom'>('member');
+  const [pinMemberSearch, setPinMemberSearch] = useState('');
+  const [pinMemberPickId, setPinMemberPickId] = useState('');
+  const [pinCustomName, setPinCustomName] = useState('');
 
   // Zalo share state
   const [zaloCopied, setZaloCopied] = useState(false);
@@ -276,29 +341,61 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   const isOwnVerifiedProfile = Boolean(myMemberId && myMemberId === member.id);
   const canSelfManage = isOwnVerifiedProfile || canEditDirectly;
+  const isManagerOrAdmin = roleTier === 'admin' || roleTier === 'manager';
   const allowPiiPanel = canViewPrivatePii ?? canSelfManage;
 
+  // Reset UI states when switching profile
   useEffect(() => {
-    setRevealPii(false);
     setZaloCopied(false);
     setShowZaloPreview(false);
-    setShowQuickAttach(false);
-    setAttachNotice(null);
-    setSelfNotice(null);
+    setShowEditModal(false);
+    setModalNotice(null);
     setConfirmSoftDelete(false);
     setShowInlineKinship(false);
     setRelNotice(null);
     setConfirmUnlinkKey(null);
     setShowLinkParentRole(null);
     setShowLinkSpouseBox(false);
+    setShowLinkSiblingBox(false);
     setShowLinkChildBox(false);
     setEditingMarriageId(null);
+    setRelSearchFilter('');
+    setSelectedAlbumId('all');
+    setMediaFilterType('all');
+    setLightboxId(null);
+    setSlideshowPlaying(false);
+    setPinEditMode(false);
+    setPendingPinCoord(null);
     setWallTab('about');
   }, [member.id]);
 
+  // Auto-load GAS Private PII whenever authorized user views this profile!
   useEffect(() => {
+    if (!allowPiiPanel || !onLoadPrivatePii) return;
+    let cancelled = false;
+    setLoadingPii(true);
+    void onLoadPrivatePii(member.id).finally(() => {
+      if (!cancelled) setLoadingPii(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [member.id, allowPiiPanel, onLoadPrivatePii]);
+
+  // Sync modal drafts when opening Edit modal or when PII arrives
+  const hydrateEditModal = () => {
+    setDraftFullName(member.fullName);
     setDraftOtherName(member.otherName ?? '');
+    setDraftGender(member.gender);
+    setDraftGeneration(String(member.generation));
+    setDraftBranch(member.branch);
+    setDraftBirthOrder(member.birthOrder ? String(member.birthOrder) : '');
     setDraftBirthDate(member.birthDate ?? '');
+    setDraftBirthYear(member.birthYear ? String(member.birthYear) : '');
+    setDraftIsLiving(member.isLiving);
+    setDraftDeathYear(member.deathYear ? String(member.deathYear) : '');
+    setDraftLunarMemorial(member.lunarMemorialDate ?? '');
+    setDraftBurialPlace(member.burialPlace ?? '');
     setDraftBirthPlace(member.birthPlace ?? '');
     setDraftHometown(member.hometown ?? '');
     setDraftProvince(member.province ?? '');
@@ -307,30 +404,37 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setDraftBio(member.biography ?? '');
     setDraftPhotoUrl(member.photoUrl ?? '');
     setDraftCoverUrl(member.familyCoverUrl ?? '');
-  }, [member]);
-
-  useEffect(() => {
     setDraftPhone(privatePii?.phone ?? '');
     setDraftEmail(privatePii?.email ?? '');
     setDraftCccd(privatePii?.cccd ?? '');
     setDraftAddress(privatePii?.detailedAddress ?? '');
     setDraftInternalNotes(privatePii?.internalNotes ?? '');
-  }, [privatePii]);
+    setModalNotice(null);
+    setConfirmSoftDelete(false);
+  };
 
-  const visualMedia = useMemo(
-    () => memberMedia.filter((item) => !isDocumentMedia(item)),
-    [memberMedia]
-  );
-  const documentMedia = useMemo(
-    () => memberMedia.filter((item) => isDocumentMedia(item)),
-    [memberMedia]
-  );
+  useEffect(() => {
+    if (!showEditModal) return;
+    setDraftPhone(privatePii?.phone ?? '');
+    setDraftEmail(privatePii?.email ?? '');
+    setDraftCccd(privatePii?.cccd ?? '');
+    setDraftAddress(privatePii?.detailedAddress ?? '');
+    setDraftInternalNotes(privatePii?.internalNotes ?? '');
+  }, [privatePii, showEditModal]);
+
+  const openEditProfileModal = () => {
+    hydrateEditModal();
+    setShowEditModal(true);
+    if (allowPiiPanel && onLoadPrivatePii) {
+      void onLoadPrivatePii(member.id);
+    }
+  };
 
   const lineage = lineageMap[member.id];
   const doiLabel = lineage?.doiLabel ?? `Đời ${member.generation}`;
 
   const ancestorChain = useMemo(
-    () => getAncestorChain(member.id, members, 12),
+    () => getAncestorChain(member.id, members, 14),
     [member.id, members]
   );
 
@@ -340,6 +444,42 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const siblings = getSiblings(member, members);
   const children = getChildren(member.id, members);
   const relatedEvents = events.filter((e) => e.relatedMemberId === member.id);
+
+  // Upward Ancestor Tree for "Nguồn gốc" tab (up to Great-Grandparents: 4 tiers)
+  const originTree = useMemo(() => {
+    const f = member.fatherId ? getMemberById(members, member.fatherId) : undefined;
+    const m = member.motherId ? getMemberById(members, member.motherId) : undefined;
+    const ff = f?.fatherId ? getMemberById(members, f.fatherId) : undefined;
+    const fm = f?.motherId ? getMemberById(members, f.motherId) : undefined;
+    const mf = m?.fatherId ? getMemberById(members, m.fatherId) : undefined;
+    const mm = m?.motherId ? getMemberById(members, m.motherId) : undefined;
+    const fff = ff?.fatherId ? getMemberById(members, ff.fatherId) : undefined;
+    const ffm = ff?.motherId ? getMemberById(members, ff.motherId) : undefined;
+    const fmf = fm?.fatherId ? getMemberById(members, fm.fatherId) : undefined;
+    const fmm = fm?.motherId ? getMemberById(members, fm.motherId) : undefined;
+    const mff = mf?.fatherId ? getMemberById(members, mf.fatherId) : undefined;
+    const mfm = mf?.motherId ? getMemberById(members, mf.motherId) : undefined;
+    const mmf = mm?.fatherId ? getMemberById(members, mm.fatherId) : undefined;
+    const mmm = mm?.motherId ? getMemberById(members, mm.motherId) : undefined;
+    return {
+      father: f,
+      mother: m,
+      paternalGrandfather: ff,
+      paternalGrandmother: fm,
+      maternalGrandfather: mf,
+      maternalGrandmother: mm,
+      greatGrandparents: [
+        { label: 'Cụ ông Nội (Nội)', person: fff },
+        { label: 'Cụ bà Nội (Nội)', person: ffm },
+        { label: 'Cụ ông Ngoại của Cha', person: fmf },
+        { label: 'Cụ bà Ngoại của Cha', person: fmm },
+        { label: 'Cụ ông Nội của Mẹ', person: mff },
+        { label: 'Cụ bà Nội của Mẹ', person: mfm },
+        { label: 'Cụ ông Ngoại (Ngoại)', person: mmf },
+        { label: 'Cụ bà Ngoại (Ngoại)', person: mmm },
+      ],
+    };
+  }, [member, members]);
 
   const burialInfo = useMemo(
     () => splitBurialLocation(member.burialPlace),
@@ -363,11 +503,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     [member, members, marriages, lineageMap, currentYear]
   );
 
-  const meMember = useMemo(
-    () => (myMemberId ? getMemberById(members, myMemberId) : undefined),
-    [myMemberId, members]
-  );
-
   const effectiveKinshipViewerId = useMemo(() => {
     if (manualKinshipViewerId && manualKinshipViewerId !== member.id) {
       return manualKinshipViewerId;
@@ -383,11 +518,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     [effectiveKinshipViewerId, members]
   );
 
-  const quickKinshipWithMe = useMemo(() => {
-    if (!meMember || meMember.id === member.id) return null;
-    return analyzeKinshipV6(meMember.id, member.id, members, marriages);
-  }, [meMember, member.id, members, marriages]);
-
   const activeInlineKinship = useMemo(() => {
     if (!effectiveKinshipViewer || effectiveKinshipViewer.id === member.id) return null;
     return analyzeKinshipV6(effectiveKinshipViewer.id, member.id, members, marriages);
@@ -400,6 +530,76 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         .sort((a, b) => a.generation - b.generation || a.fullName.localeCompare(b.fullName, 'vi')),
     [members, member.id]
   );
+
+  const filteredRelCandidates = useMemo(() => {
+    const q = normalizeVietnamese(relSearchFilter.trim());
+    if (!q) return sortedActiveMembers.slice(0, 80);
+    return sortedActiveMembers
+      .filter((m) =>
+        normalizeVietnamese(`${m.fullName} ${m.id} doi ${m.generation} ${m.branch}`).includes(q)
+      )
+      .slice(0, 60);
+  }, [sortedActiveMembers, relSearchFilter]);
+
+  // Member's personal albums (Albums belong to personal Kho ảnh!)
+  const memberAlbums = useMemo(() => {
+    const referencedAlbumIds = new Set(memberMedia.map((m) => m.albumId).filter(Boolean));
+    return albums.filter((alb) => alb.memberId === member.id || referencedAlbumIds.has(alb.id));
+  }, [albums, member.id, memberMedia]);
+
+  const filteredMemberMedia = useMemo(() => {
+    return memberMedia
+      .filter((item) => {
+        if (selectedAlbumId !== 'all' && item.albumId !== selectedAlbumId) return false;
+        const vid = isVideoMedia(item);
+        const doc = isDocumentMedia(item);
+        if (mediaFilterType === 'image' && (vid || doc)) return false;
+        if (mediaFilterType === 'video' && !vid) return false;
+        if (mediaFilterType === 'document' && !doc) return false;
+        return true;
+      })
+      .sort((a, b) => (a.order ?? 1) - (b.order ?? 1));
+  }, [memberMedia, selectedAlbumId, mediaFilterType]);
+
+  const lightboxIndex = useMemo(
+    () => (lightboxId ? filteredMemberMedia.findIndex((x) => x.id === lightboxId) : -1),
+    [lightboxId, filteredMemberMedia]
+  );
+  const lightboxItem = lightboxIndex >= 0 ? filteredMemberMedia[lightboxIndex] : null;
+  const lightboxPlayback = useMemo(
+    () => (lightboxItem ? parseVideoPlayback(lightboxItem) : null),
+    [lightboxItem]
+  );
+  const lightboxPins = useMemo(
+    () => (lightboxItem ? parseFaceTags(lightboxItem.faceTagsJson) : []),
+    [lightboxItem]
+  );
+
+  // Liveshow auto-advance for personal Kho ảnh Lightbox
+  useEffect(() => {
+    if (!slideshowPlaying || !lightboxItem || filteredMemberMedia.length <= 1) return;
+    if (pinEditMode) {
+      setSlideshowPlaying(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const nextIdx = (lightboxIndex + 1) % filteredMemberMedia.length;
+      setLightboxId(filteredMemberMedia[nextIdx].id);
+      setPendingPinCoord(null);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [slideshowPlaying, lightboxItem, lightboxIndex, filteredMemberMedia, pinEditMode]);
+
+  const pinMemberSuggestions = useMemo(() => {
+    const q = normalizeVietnamese(pinMemberSearch.trim());
+    const active = members.filter((m) => !m.isDeleted);
+    const list = q
+      ? active.filter((m) =>
+          normalizeVietnamese(`${m.fullName} ${m.id} doi ${m.generation}`).includes(q)
+        )
+      : active;
+    return list.slice(0, 24);
+  }, [members, pinMemberSearch]);
 
   const originStatusLabel = useMemo(() => {
     if (!lineage) return null;
@@ -494,22 +694,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setShowZaloPreview(true);
   };
 
-  const handleToggleRevealPii = async () => {
-    if (revealPii) {
-      setRevealPii(false);
-      return;
-    }
-    if (onLoadPrivatePii) {
-      setLoadingPii(true);
-      try {
-        await onLoadPrivatePii(member.id);
-      } finally {
-        setLoadingPii(false);
-      }
-    }
-    setRevealPii(true);
-  };
-
   const handleSubmitSuggestion = async (e: React.FormEvent) => {
     e.preventDefault();
     const check = validateEditRequestNote(suggestNote);
@@ -531,72 +715,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
-  const handleQuickAttachSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onQuickAttachMedia || !attachTitle.trim() || !attachUrl.trim()) return;
-    const normalized = normalizeMediaLinkInput(
-      attachUrl.trim(),
-      attachType,
-      storageConfig?.r2PublicBaseUrl ?? ''
-    );
-    const cleanUrl = sanitizeImageOrMediaUrl(normalized.url, {
-      allowDataImage: true,
-      allowR2: true,
-      allowLocalAsset: true,
-    });
-    if (!cleanUrl) {
-      setAttachNotice('Đường dẫn tư liệu chưa hợp lệ (cần bắt đầu bằng https:// hoặc link Drive).');
-      return;
-    }
-    setAttachSaving(true);
-    setAttachNotice(null);
-    try {
-      const finalType: MediaType =
-        attachType === 'document'
-          ? 'document'
-          : isVideoMedia({ url: cleanUrl, mediaType: normalized.mediaType })
-            ? 'video'
-            : 'image';
-      const nextItem: MediaItem = {
-        id: sanitizeId(
-          `${finalType === 'document' ? 'DOC' : 'ANH'}_${Date.now().toString(36)}`
-        ),
-        memberId: member.id,
-        url: cleanUrl,
-        thumbUrl: normalized.thumbUrl || (finalType === 'image' ? cleanUrl : undefined),
-        title: attachTitle.trim(),
-        photoType: finalType === 'document' ? 'TuLieu' : 'CaNhan',
-        mediaType: finalType,
-        docCategory: finalType === 'document' ? attachDocCategory : undefined,
-        fileFormat:
-          finalType === 'document' ? detectDocumentFormat(cleanUrl) : undefined,
-        source: normalized.source || detectMediaSource(cleanUrl, finalType),
-        yearTaken: attachYear ? Number(attachYear) : undefined,
-        order: memberMedia.length + 1,
-        taggedMemberIds: [member.id],
-        visibility: attachVisibility,
-      };
-      await onQuickAttachMedia(nextItem);
-      setAttachTitle('');
-      setAttachUrl('');
-      setAttachYear('');
-      setShowQuickAttach(false);
-      setAttachNotice(`Đã đính kèm "${nextItem.title}" vào trang hồ sơ.`);
-    } finally {
-      setAttachSaving(false);
-    }
-  };
-
   const handlePhotoSelectedFromPicker = async (url: string, alsoAddToGallery?: boolean) => {
-    if (photoPickerState.mode === 'draft') {
-      if (photoPickerState.target === 'avatar') {
-        setDraftPhotoUrl(url);
-      } else {
-        setDraftCoverUrl(url);
-      }
-      setSelfNotice(
-        `Đã chọn ${photoPickerState.target === 'avatar' ? 'ảnh đại diện' : 'ảnh bìa'} mới — nhấn "Lưu thay đổi hồ sơ" để xác nhận.`
-      );
+    if (photoPickerState.mode === 'modalDraft') {
+      if (photoPickerState.target === 'avatar') setDraftPhotoUrl(url);
+      else setDraftCoverUrl(url);
       return;
     }
 
@@ -613,44 +735,38 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     else setDraftCoverUrl(url);
   };
 
-  const handleSelfSave = async (e: React.FormEvent) => {
+  const handleSaveProfileModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onSelfUpdateProfile) return;
-    const normPhoto = draftPhotoUrl.trim()
-      ? normalizeMediaLinkInput(draftPhotoUrl.trim(), 'image', storageConfig?.r2PublicBaseUrl ?? '').url
-      : '';
-    const normCover = draftCoverUrl.trim()
-      ? normalizeMediaLinkInput(draftCoverUrl.trim(), 'image', storageConfig?.r2PublicBaseUrl ?? '').url
-      : '';
-    const cleanPhoto = normPhoto
-      ? sanitizeImageOrMediaUrl(normPhoto, { allowDataImage: true, allowR2: true, allowLocalAsset: true })
-      : '';
-    const cleanCover = normCover
-      ? sanitizeImageOrMediaUrl(normCover, { allowDataImage: true, allowR2: true, allowLocalAsset: true })
-      : '';
-    if (draftPhotoUrl.trim() && !cleanPhoto) {
-      setSelfNotice('URL ảnh đại diện chưa hợp lệ (dùng https://, link Drive hoặc tải từ máy).');
+    if (!draftFullName.trim()) {
+      setModalNotice('Họ và tên không được để trống.');
       return;
     }
-    if (draftCoverUrl.trim() && !cleanCover) {
-      setSelfNotice('URL ảnh bìa chưa hợp lệ (dùng https://, link Drive hoặc tải từ máy).');
-      return;
-    }
-    setSelfSaving(true);
-    setSelfNotice(null);
+    setModalSaving(true);
+    setModalNotice(null);
     try {
       const updatedMember: Member = {
         ...member,
+        fullName: draftFullName.trim(),
         otherName: draftOtherName.trim() || undefined,
+        gender: draftGender,
+        generation: Math.max(1, Number(draftGeneration) || member.generation),
+        branch: draftBranch.trim() || member.branch,
+        birthOrder: draftBirthOrder ? Number(draftBirthOrder) : undefined,
         birthDate: draftBirthDate.trim() || undefined,
+        birthYear: draftBirthYear ? Number(draftBirthYear) : undefined,
+        isLiving: draftIsLiving,
+        deathYear: !draftIsLiving && draftDeathYear ? Number(draftDeathYear) : undefined,
+        lunarMemorialDate: !draftIsLiving ? draftLunarMemorial.trim() || undefined : undefined,
+        burialPlace: !draftIsLiving ? draftBurialPlace.trim() || undefined : undefined,
         birthPlace: draftBirthPlace.trim() || undefined,
         hometown: draftHometown.trim() || undefined,
         province: draftProvince.trim() || undefined,
         occupation: draftOccupation.trim() || undefined,
         careerHistory: draftCareer.trim() || undefined,
         biography: draftBio.trim() || undefined,
-        photoUrl: cleanPhoto || undefined,
-        familyCoverUrl: cleanCover || undefined,
+        photoUrl: draftPhotoUrl.trim() || undefined,
+        familyCoverUrl: draftCoverUrl.trim() || undefined,
       };
       const updatedPii: MemberPrivatePii = {
         memberId: member.id,
@@ -661,11 +777,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         internalNotes: draftInternalNotes.trim() || undefined,
       };
       await onSelfUpdateProfile(updatedMember, updatedPii);
-      setSelfNotice('Đã lưu cập nhật hồ sơ thành công.');
-    } catch {
-      setSelfNotice('Không thể lưu hồ sơ lúc này. Kiểm tra kết nối và quyền tài khoản.');
+      setShowEditModal(false);
+    } catch (err) {
+      setModalNotice(
+        err instanceof Error
+          ? err.message
+          : 'Không thể lưu hồ sơ lúc này. Kiểm tra kết nối và quyền tài khoản.'
+      );
     } finally {
-      setSelfSaving(false);
+      setModalSaving(false);
     }
   };
 
@@ -674,10 +794,94 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setDeleting(true);
     try {
       await onDeleteMember(member.id);
+      setShowEditModal(false);
     } finally {
       setDeleting(false);
       setConfirmSoftDelete(false);
     }
+  };
+
+  const handleCreatePersonalAlbum = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveAlbum || !newAlbumTitle.trim()) return;
+    setAlbumSaving(true);
+    try {
+      const nextAlbum: Album = {
+        id: sanitizeId(`ALB_${member.id}_${Date.now().toString(36)}`),
+        memberId: member.id,
+        title: newAlbumTitle.trim(),
+        visibility: newAlbumVis,
+      };
+      await onSaveAlbum(nextAlbum);
+      setSelectedAlbumId(nextAlbum.id);
+      setNewAlbumTitle('');
+      setShowCreateAlbum(false);
+      setMediaFeedback(`Đã tạo Album cá nhân "${nextAlbum.title}".`);
+    } finally {
+      setAlbumSaving(false);
+    }
+  };
+
+  const handleImageClickForPin = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!pinEditMode || !lightboxItem || isVideoMedia(lightboxItem)) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const x = ((e.clientX - rect.left) / rect.width) * 100;
+    const y = ((e.clientY - rect.top) / rect.height) * 100;
+    setPendingPinCoord({
+      x: Math.min(96, Math.max(4, Math.round(x * 10) / 10)),
+      y: Math.min(96, Math.max(4, Math.round(y * 10) / 10)),
+    });
+    setPinMemberSearch('');
+    setPinCustomName('');
+    if (!pinMemberPickId && members[0]) setPinMemberPickId(members[0].id);
+  };
+
+  const handleConfirmAddPin = async () => {
+    if (!lightboxItem || !pendingPinCoord || !onQuickAttachMedia) return;
+    if (pinMode === 'custom') {
+      const cleanName = pinCustomName.trim();
+      if (!cleanName) return;
+      const nextPins: FaceTagPin[] = [
+        ...parseFaceTags(lightboxItem.faceTagsJson),
+        { id: `NAME_${Date.now().toString(36)}`, name: cleanName, x: pendingPinCoord.x, y: pendingPinCoord.y },
+      ];
+      await onQuickAttachMedia({
+        ...lightboxItem,
+        faceTagsJson: serializeFaceTags(nextPins),
+      });
+      setPendingPinCoord(null);
+      setPinCustomName('');
+      setMediaFeedback(`Đã gắn tên "${cleanName}" lên ảnh.`);
+      return;
+    }
+
+    const picked = getMemberById(members, pinMemberPickId);
+    if (!picked) return;
+    const nextPins: FaceTagPin[] = [
+      ...parseFaceTags(lightboxItem.faceTagsJson).filter((p) => p.id !== picked.id),
+      { id: picked.id, name: picked.fullName, x: pendingPinCoord.x, y: pendingPinCoord.y },
+    ];
+    const nextTagged = lightboxItem.taggedMemberIds.includes(picked.id)
+      ? lightboxItem.taggedMemberIds
+      : [...lightboxItem.taggedMemberIds, picked.id];
+    await onQuickAttachMedia({
+      ...lightboxItem,
+      taggedMemberIds: nextTagged,
+      faceTagsJson: serializeFaceTags(nextPins),
+    });
+    setPendingPinCoord(null);
+    setMediaFeedback(`Đã ghim nhãn "${picked.fullName}" lên ảnh.`);
+  };
+
+  const handleRemovePin = async (pinId: string) => {
+    if (!lightboxItem || !onQuickAttachMedia) return;
+    const nextPins = parseFaceTags(lightboxItem.faceTagsJson).filter((p) => p.id !== pinId);
+    await onQuickAttachMedia({
+      ...lightboxItem,
+      faceTagsJson: serializeFaceTags(nextPins),
+    });
+    setMediaFeedback('Đã gỡ ghim nhãn khỏi ảnh.');
   };
 
   const getSiblingRelationLabel = (sb: Member): string => {
@@ -687,33 +891,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     if (sameFather && !sameMother && member.motherId && sb.motherId) return 'Cùng cha khác mẹ';
     if (sameMother && !sameFather && member.fatherId && sb.fatherId) return 'Cùng mẹ khác cha';
     return 'Anh chị em';
-  };
-
-  const renderRelativeLink = (
-    rel: Member,
-    relationLabel: string,
-    keySuffix = '',
-    extraNote?: string
-  ) => {
-    const relDoi = lineageMap[rel.id]?.doiLabel ?? `Đời ${rel.generation}`;
-    return (
-      <button
-        key={`${rel.id}${keySuffix}`}
-        type="button"
-        onClick={() => onSelectProfile(rel.id)}
-        className="w-full flex items-center gap-3 p-3 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] hover:bg-white hover:border-emerald-900/40 text-left transition-colors cursor-pointer"
-      >
-        <MemberAvatar member={rel} size="sm" />
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-stone-900 truncate">{rel.fullName}</p>
-          <p className="text-xs text-stone-500 tabular-nums truncate">
-            {relationLabel} · {relDoi}
-            {rel.birthYear ? ` · ${rel.birthYear}` : ''}
-          </p>
-          {extraNote && <p className="text-[11px] text-amber-900/90 mt-0.5 truncate">{extraNote}</p>}
-        </div>
-      </button>
-    );
   };
 
   const displayTags = useMemo<
@@ -751,6 +928,62 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       ? member.familyCoverUrl
       : '/images/hero_ancestral_hall_1797943271920.jpg';
 
+  const hasAnyPiiData = Boolean(
+    privatePii?.phone ||
+      privatePii?.email ||
+      privatePii?.cccd ||
+      privatePii?.detailedAddress ||
+      privatePii?.internalNotes
+  );
+
+  const renderOriginNode = (
+    person: Member | undefined,
+    roleLabel: string,
+    accent: 'emerald' | 'amber' | 'stone' = 'stone'
+  ) => {
+    const borderClass =
+      accent === 'emerald'
+        ? 'border-emerald-900 bg-emerald-50/50'
+        : accent === 'amber'
+          ? 'border-amber-900/35 bg-amber-50/40'
+          : 'border-[#E6E1D6] bg-white';
+    if (!person) {
+      return (
+        <div className="rounded-xl border border-dashed border-[#DFD8CA] bg-[#FAF8F4] px-3 py-2.5 text-center">
+          <p className="text-[10px] uppercase tracking-wider text-stone-400 font-semibold">
+            {roleLabel}
+          </p>
+          <p className="text-xs text-stone-400 italic mt-0.5">Chưa ghi nhận</p>
+        </div>
+      );
+    }
+    const pDoi = lineageMap[person.id]?.doiLabel ?? `Đời ${person.generation}`;
+    return (
+      <button
+        type="button"
+        onClick={() => onSelectProfile(person.id)}
+        className={`w-full text-left rounded-xl border ${borderClass} p-2.5 hover:border-emerald-900 hover:shadow-xs transition-all flex items-center gap-2.5 cursor-pointer`}
+      >
+        <MemberAvatar member={person} size="sm" />
+        <div className="min-w-0 flex-1">
+          <p className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold truncate">
+            {roleLabel} · {pDoi}
+          </p>
+          <p className="text-xs sm:text-sm font-semibold text-stone-900 truncate">
+            {person.fullName}
+          </p>
+          {person.birthYear && (
+            <p className="text-[11px] text-stone-500 tabular-nums">
+              {person.isLiving
+                ? `Sinh ${person.birthYear}`
+                : `${person.birthYear} – ${person.deathYear ?? '?'}`}
+            </p>
+          )}
+        </div>
+      </button>
+    );
+  };
+
   return (
     <div className="space-y-5" data-testid="profile-wall-view">
       {/* Archival Print-Only Header */}
@@ -778,16 +1011,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </button>
 
         {isOwnVerifiedProfile && (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/[0.07] border border-emerald-900/20 text-xs font-semibold text-emerald-950">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-950/[0.06] border border-emerald-900/20 text-xs font-semibold text-emerald-950">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-800" aria-hidden="true" />
-            <span>Trang Hồ sơ chính chủ của bạn</span>
+            <span>Hồ sơ chính chủ của bạn</span>
           </span>
         )}
       </div>
 
-      {/* FACEBOOK-WALL HERO HEADER: Cover Photo + Overlapping Circular Avatar + Identity + Bottom-Right Compact Icon Bar */}
+      {/* HERO HEADER: Cover + Overlapping Avatar + Identity + Bottom-Right Compact Icon Bar */}
       <section className="bg-white border border-[#E6E1D6] rounded-2xl overflow-hidden shadow-xs">
-        {/* Cover Banner */}
         <div className="relative h-44 sm:h-60 w-full bg-emerald-950 overflow-hidden">
           <img
             src={coverImage}
@@ -819,7 +1051,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               onClick={() =>
                 setPhotoPickerState({ open: true, target: 'cover', mode: 'instant' })
               }
-              title="Đổi ảnh bìa (tải từ máy, kho ảnh hoặc link Drive)"
+              title="Đổi ảnh bìa (tải từ máy hoặc chọn trong kho ảnh)"
               className="no-print absolute bottom-3 right-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/92 hover:bg-white text-stone-900 text-xs font-semibold shadow-xs cursor-pointer"
             >
               <Camera className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
@@ -828,11 +1060,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           )}
         </div>
 
-        {/* Overlapping Avatar + Identity & Docked Bottom-Right Compact Icon Actions */}
+        {/* Identity + Bottom-Right Compact Icon Bar */}
         <div className="px-5 sm:px-7 pb-4">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-3.5 relative z-10">
             <div className="flex flex-col sm:flex-row sm:items-end gap-4 min-w-0">
-              {/* Avatar with direct Camera trigger */}
               <div className="relative -mt-16 sm:-mt-20 w-24 h-24 sm:w-28 sm:h-28 shrink-0">
                 <div className="w-full h-full rounded-full ring-4 ring-white bg-white shadow-md overflow-hidden flex items-center justify-center">
                   <MemberAvatar member={member} size="lg" />
@@ -844,7 +1075,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     onClick={() =>
                       setPhotoPickerState({ open: true, target: 'avatar', mode: 'instant' })
                     }
-                    title="Đổi ảnh đại diện (tải từ máy, kho ảnh hoặc link Drive)"
+                    title="Đổi ảnh đại diện"
                     aria-label="Đổi ảnh đại diện"
                     className="no-print absolute bottom-0.5 right-0.5 w-8 h-8 rounded-full bg-white border border-[#D8D1C4] text-emerald-900 hover:bg-emerald-900 hover:text-white shadow-sm flex items-center justify-center transition-colors cursor-pointer"
                   >
@@ -870,7 +1101,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             </div>
 
-            {/* Sleek Bottom-Right Compact Icon Action Bar (Balanced 36x36 circular buttons) */}
+            {/* Compact Icon Bar */}
             <div
               data-testid="profile-action-icons"
               className="flex items-center justify-end gap-1.5 self-end shrink-0 no-print"
@@ -928,12 +1159,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               >
                 <Printer className="w-4 h-4" aria-hidden="true" />
               </button>
-              {canEditDirectly && (
+              {canSelfManage && (
                 <button
                   type="button"
-                  onClick={() => onEditMember(member)}
-                  title="Sửa đầy đủ hồ sơ (Quản lý / Admin)"
-                  aria-label="Sửa đầy đủ hồ sơ"
+                  onClick={openEditProfileModal}
+                  title="Chỉnh sửa thông tin tổng thể hồ sơ"
+                  aria-label="Chỉnh sửa hồ sơ"
                   data-testid="profile-icon-edit"
                   className="w-9 h-9 rounded-full border border-emerald-900/30 bg-emerald-50 text-emerald-900 hover:bg-emerald-900 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
                 >
@@ -970,7 +1201,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           )}
 
-          {/* Horizontal Facebook-Wall Tabs */}
+          {/* 4 Clean Profile Wall Tabs: Giới thiệu | Nguồn gốc | Dòng thời gian | Kho ảnh & Tư liệu */}
           <div
             role="tablist"
             aria-label="Các mục trên tường hồ sơ"
@@ -979,11 +1210,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             {(
               [
                 { id: 'about' as ProfileWallTab, label: 'Giới thiệu', icon: FileText },
-                {
-                  id: 'family' as ProfileWallTab,
-                  label: `Gia đình (${(father ? 1 : 0) + (mother ? 1 : 0) + marriageInfos.length + children.length + siblings.length})`,
-                  icon: Users,
-                },
+                { id: 'origin' as ProfileWallTab, label: 'Nguồn gốc', icon: GitBranch },
                 {
                   id: 'timeline' as ProfileWallTab,
                   label: `Dòng thời gian (${personalTimeline.length})`,
@@ -991,13 +1218,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 },
                 {
                   id: 'media' as ProfileWallTab,
-                  label: `Ảnh & Tư liệu (${memberMedia.length})`,
+                  label: `Kho ảnh & Tư liệu (${memberMedia.length})`,
                   icon: ImageIcon,
-                },
-                {
-                  id: 'manage' as ProfileWallTab,
-                  label: canSelfManage ? 'Quản lý hồ sơ' : 'Xác thực & Chỉnh sửa',
-                  icon: Edit3,
                 },
               ]
             ).map((t) => {
@@ -1036,7 +1258,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-medium text-emerald-950">
               {zaloCopied
-                ? 'Đã sao chép bản tóm tắt hồ sơ (không gồm thông tin cá nhân nhạy cảm) — sẵn sàng dán vào Zalo.'
+                ? 'Đã sao chép bản tóm tắt hồ sơ gửi Zalo (không kèm thông tin cá nhân riêng tư).'
                 : 'Bản tóm tắt hồ sơ gửi Zalo:'}
             </span>
             <button
@@ -1044,7 +1266,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               onClick={() => setShowZaloPreview((s) => !s)}
               className="text-emerald-900 font-semibold hover:underline cursor-pointer"
             >
-              {showZaloPreview ? 'Ẩn nội dung' : 'Xem nội dung đã chép'}
+              {showZaloPreview ? 'Ẩn nội dung' : 'Xem nội dung'}
             </button>
           </div>
           {showZaloPreview && (
@@ -1055,41 +1277,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       )}
 
-      {/* Direct Ancestor Lineage Trail */}
-      {ancestorChain.length >= 2 && (
-        <nav
-          aria-label="Tuyến huyết thống trực hệ"
-          className="bg-white border border-[#E6E1D6] rounded-xl px-4 py-3 flex flex-wrap items-center gap-1.5 text-xs"
-        >
-          <span className="font-semibold text-stone-500 mr-1">Tuyến huyết thống:</span>
-          {ancestorChain.map((anc, idx) => {
-            const isCurrent = anc.id === member.id;
-            const ancDoi = lineageMap[anc.id]?.doiLabel ?? `Đời ${anc.generation}`;
-            return (
-              <React.Fragment key={anc.id}>
-                {idx > 0 && (
-                  <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
-                )}
-                {isCurrent ? (
-                  <span className="font-semibold text-emerald-950">
-                    {anc.fullName} ({ancDoi})
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => onSelectProfile(anc.id)}
-                    className="text-stone-700 hover:text-emerald-900 hover:underline cursor-pointer"
-                  >
-                    {anc.fullName} <span className="text-stone-400">({ancDoi})</span>
-                  </button>
-                )}
-              </React.Fragment>
-            );
-          })}
-        </nav>
-      )}
-
-      {/* Smart Auto-Kinship Drawer (triggered by the Xưng hô icon button, GAS-style auto analysis) */}
+      {/* Smart Auto-Kinship Drawer */}
       {showInlineKinship && (
         <section
           aria-label="Phân tích xưng hô với hồ sơ đang xem"
@@ -1099,7 +1287,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <p className="text-[11px] uppercase tracking-wider text-emerald-300 font-semibold">
-                Phân tích quan hệ &amp; xưng hô tự động (Bản GAS)
+                Phân tích quan hệ &amp; xưng hô tự động
               </p>
               <h2 className="font-serif text-lg font-semibold text-white mt-0.5">
                 {effectiveKinshipViewer
@@ -1117,7 +1305,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </button>
           </div>
 
-          {/* Auto-analyzed result */}
           {activeInlineKinship && effectiveKinshipViewer ? (
             activeInlineKinship.connected ? (
               <div className="rounded-xl bg-white/10 border border-white/15 p-3.5 space-y-2">
@@ -1144,968 +1331,812 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </p>
                   </div>
                 </div>
-                {(activeInlineKinship.summary || activeInlineKinship.stepSummary) && (
+                {activeInlineKinship.summary && (
                   <p className="text-xs text-emerald-100/90 leading-relaxed">
                     {activeInlineKinship.summary}
-                    {activeInlineKinship.stepSummary
-                      ? ` (${activeInlineKinship.stepSummary})`
-                      : ''}
                   </p>
                 )}
               </div>
             ) : (
-              <p className="text-xs text-amber-200 bg-white/10 rounded-xl px-3.5 py-2.5">
-                Chưa tìm thấy lộ trình liên kết huyết thống hoặc hôn nhân trực tiếp giữa{' '}
-                <strong>{effectiveKinshipViewer.fullName}</strong> và{' '}
-                <strong>{member.fullName}</strong> trong dữ liệu hiện tại.
+              <p className="text-xs text-emerald-100/90">
+                Chưa tìm thấy đường nối quan hệ trực tiếp giữa hai hồ sơ này.
               </p>
             )
           ) : (
-            <p className="text-xs text-emerald-100/90 bg-white/10 rounded-xl px-3.5 py-2.5">
-              {isOwnVerifiedProfile
-                ? 'Đây là hồ sơ chính chủ của bạn. Chọn một thành viên khác bên dưới để xem cách xưng hô với bạn.'
-                : 'Tài khoản của bạn chưa gắn hồ sơ chính chủ trong dòng họ. Hãy chọn nhanh hồ sơ của bạn bên dưới để phân tích xưng hô ngay:'}
+            <p className="text-xs text-emerald-100/90">
+              Chọn hồ sơ của bạn bên dưới (hoặc định danh tài khoản) để hệ thống tự động tính cách xưng hô.
             </p>
           )}
 
-          {/* Switcher + Full Comparator Link */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
-            <div className="flex items-center gap-2 flex-1 min-w-[220px]">
-              <label htmlFor="inline-kinship-viewer" className="text-xs text-emerald-200 whitespace-nowrap">
-                So sánh với:
-              </label>
-              <select
-                id="inline-kinship-viewer"
-                value={effectiveKinshipViewerId}
-                onChange={(e) => setManualKinshipViewerId(e.target.value)}
-                className="flex-1 min-h-[36px] px-2.5 rounded-lg bg-white text-stone-900 text-xs font-medium focus:outline-none"
-              >
-                <option value="">-- Chọn thành viên làm góc nhìn của bạn --</option>
-                {sortedActiveMembers.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.fullName} (Đời {m.generation} · {m.branch})
-                    {m.id === myMemberId ? ' ★ Chính chủ' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <select
+              aria-label="Chọn người đối chiếu xưng hô"
+              value={effectiveKinshipViewerId}
+              onChange={(e) => setManualKinshipViewerId(e.target.value)}
+              className="min-h-[36px] flex-1 min-w-[200px] px-3 rounded-lg bg-white text-stone-900 text-xs"
+            >
+              <option value="">-- Chọn người so sánh (mặc định là bạn) --</option>
+              {sortedActiveMembers.map((m) => (
+                <option key={m.id} value={m.id}>
+                  Đời {m.generation} · {m.fullName}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
               onClick={() => onOpenKinshipWith(member.id)}
-              className="px-3 py-2 rounded-lg bg-amber-400 text-stone-950 hover:bg-amber-300 text-xs font-semibold whitespace-nowrap cursor-pointer"
+              className="px-3 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-medium cursor-pointer"
             >
-              Mở bảng so sánh chi tiết →
+              Mở công cụ Xưng hô đầy đủ
             </button>
           </div>
         </section>
       )}
 
-      {/* Instant Kinship Banner (auto-shown for verified users when inline drawer is closed) */}
-      {!showInlineKinship && quickKinshipWithMe && quickKinshipWithMe.connected && meMember && (
-        <section
-          aria-label="Xưng hô nhanh với bạn"
-          data-testid="quick-kinship-banner"
-          className="bg-emerald-950 text-white rounded-xl px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
-        >
-          <div className="space-y-0.5">
-            <p className="text-[11px] text-emerald-200 font-medium">
-              Xưng hô với bạn ({meMember.fullName})
-            </p>
-            <p className="text-sm sm:text-base font-medium">
-              Bạn gọi <strong className="text-amber-300">{member.fullName}</strong> là{' '}
-              <strong className="underline decoration-amber-300/70 underline-offset-4">
-                {quickKinshipWithMe.aCallsB}
-              </strong>
-              {' · '}
-              Người này gọi bạn là{' '}
-              <strong className="underline decoration-emerald-300/70 underline-offset-4">
-                {quickKinshipWithMe.bCallsA}
-              </strong>
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowInlineKinship(true)}
-            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white whitespace-nowrap cursor-pointer"
-          >
-            Xem lộ trình quan hệ →
-          </button>
-        </section>
-      )}
-
-      {/* TAB 1: GIỚI THIỆU (2-Column Facebook Intro Left + Feed/Bio Right) */}
+      {/* ================================================================= */}
+      {/* TAB 1: GIỚI THIỆU (THÔNG TIN + PII + QUAN HỆ GIA ĐÌNH TRỰC HỆ)    */}
+      {/* ================================================================= */}
       {wallTab === 'about' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Sticky Intro Card */}
-          <aside className="lg:col-span-5 space-y-5">
-            <div className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-4">
-              <h2 className="font-serif text-lg font-semibold text-stone-900">Tóm tắt tiểu sử</h2>
-              <ul className="space-y-2.5 text-sm text-stone-700">
-                <li className="flex items-start gap-2.5">
-                  <Sparkles className="w-4 h-4 text-emerald-900 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>
-                    <strong className="text-stone-900">{doiLabel}</strong> · {member.branch}
-                    {member.birthOrder ? ` · Con thứ ${member.birthOrder}` : ''}
-                  </span>
-                </li>
-                {member.occupation && (
-                  <li className="flex items-start gap-2.5">
-                    <Briefcase className="w-4 h-4 text-emerald-900 shrink-0 mt-0.5" aria-hidden="true" />
-                    <span>{member.occupation}</span>
-                  </li>
-                )}
-                {(member.province || member.hometown) && (
-                  <li className="flex items-start gap-2.5">
-                    <MapPin className="w-4 h-4 text-emerald-900 shrink-0 mt-0.5" aria-hidden="true" />
-                    <span>
-                      {[
-                        member.province ? `Cư trú: ${member.province}` : null,
-                        member.hometown ? `Quê quán: ${member.hometown}` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
-                  </li>
-                )}
-                {!member.isLiving && member.lunarMemorialDate && (
-                  <li className="flex items-start gap-2.5">
-                    <Calendar className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
-                    <span className="font-medium text-amber-900">
-                      Ngày giỗ Âm lịch: {member.lunarMemorialDate}
-                      {member.isLunarLeapDeath ? ' (Tháng nhuận)' : ''}
-                    </span>
-                  </li>
-                )}
-              </ul>
-
-              {visualMedia.length > 0 && (
-                <div className="pt-3 border-t border-[#EFECE4] space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-stone-600">Ảnh nổi bật</span>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Left Column: Biography, Archival Facts & Private PII */}
+          <div className="lg:col-span-5 space-y-5">
+            {/* Archival Facts + Biography */}
+            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2 border-b border-[#EFECE4] pb-2.5">
+                <h2 className="font-serif text-lg font-semibold text-stone-900">
+                  Thông tin lý lịch
+                </h2>
+                <div className="flex items-center gap-1.5 no-print">
+                  {canSelfManage ? (
                     <button
                       type="button"
-                      onClick={() => setWallTab('media')}
-                      className="text-xs font-medium text-emerald-900 hover:underline cursor-pointer"
+                      onClick={openEditProfileModal}
+                      title="Chỉnh sửa thông tin tổng thể"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-900/25 bg-emerald-50 text-emerald-900 hover:bg-emerald-900 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
                     >
-                      Xem tất cả ({memberMedia.length})
+                      <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Sửa thông tin</span>
                     </button>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {visualMedia.slice(0, 6).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setWallTab('media')}
-                        className="aspect-square rounded-lg overflow-hidden bg-stone-100 border border-[#E6E1D6] cursor-pointer"
-                      >
-                        <img
-                          src={getMediaThumbnailUrl(item) ?? undefined}
-                          alt={item.title}
-                          className="w-full h-full object-cover hover:scale-105 transition-transform"
-                        />
-                      </button>
-                    ))}
-                  </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowSuggestBox((p) => !p)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-stone-700 hover:bg-white text-xs font-medium cursor-pointer"
+                    >
+                      <MessageSquarePlus className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                      <span>Đề xuất sửa</span>
+                    </button>
+                  )}
                 </div>
-              )}
-            </div>
-
-            {/* Compact Immediate Family Preview */}
-            <div className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-serif text-lg font-semibold text-stone-900">Người thân trực hệ</h2>
-                <button
-                  type="button"
-                  onClick={() => setWallTab('family')}
-                  className="text-xs font-medium text-emerald-900 hover:underline cursor-pointer"
-                >
-                  Xem đầy đủ →
-                </button>
               </div>
-              <div className="space-y-2">
-                {father &&
-                  renderRelativeLink(
-                    father,
-                    formatParentRelationLabel('father', member.fatherRelation),
-                    '-intro-f'
-                  )}
-                {mother &&
-                  renderRelativeLink(
-                    mother,
-                    formatParentRelationLabel('mother', member.motherRelation),
-                    '-intro-m'
-                  )}
-                {marriageInfos.slice(0, 2).map(({ marriage, spouse }) =>
-                  renderRelativeLink(
-                    spouse,
-                    `${spouse.gender === 'male' ? 'Chồng' : 'Vợ'} · ${formatMarriageStatusLabel(marriage.status)}`,
-                    `-intro-${marriage.id}`
-                  )
-                )}
-                {!father && !mother && marriageInfos.length === 0 && (
-                  <p className="text-xs text-stone-500">
-                    Chưa có liên kết cha mẹ hoặc hôn phối (hoặc Thủy tổ đời gốc).
-                  </p>
-                )}
-              </div>
-            </div>
-          </aside>
 
-          {/* Right Main Dossier Feed */}
-          <section className="lg:col-span-7 bg-white border border-[#E6E1D6] rounded-2xl p-6 space-y-6">
-            <div>
-              <h2 className="font-serif text-xl font-semibold text-stone-900 mb-3">
-                Thông tin gia phả chi tiết
-              </h2>
-              <dl className="divide-y divide-[#EFECE4] text-sm">
-                <div className="py-3 grid grid-cols-1 sm:grid-cols-3 gap-1">
-                  <dt className="text-stone-500">Đời thứ &amp; Thứ bậc</dt>
-                  <dd className="sm:col-span-2 font-medium text-stone-900 tabular-nums">
-                    {doiLabel}
-                    {member.generationOverride ? ` (Ghi đè: Đời ${member.generationOverride})` : ''}
-                    {member.birthOrder ? ` · Con thứ ${member.birthOrder}` : ''} · {member.branch}
+              <dl className="divide-y divide-[#F3EFE6] text-xs sm:text-sm">
+                <div className="py-2 flex justify-between gap-3">
+                  <dt className="text-stone-500">Đời / Chi nhánh</dt>
+                  <dd className="font-medium text-stone-900 text-right">
+                    {doiLabel} · {member.branch}
+                    {member.birthOrder ? ` · Con thứ ${member.birthOrder}` : ''}
                   </dd>
                 </div>
-                {member.surnameOverride && (
-                  <div className="py-3 grid grid-cols-1 sm:grid-cols-3 gap-1">
-                    <dt className="text-stone-500">Dòng họ gốc (ghi đè)</dt>
-                    <dd className="sm:col-span-2 text-stone-900">{member.surnameOverride}</dd>
+                {(member.birthDate || member.birthYear) && (
+                  <div className="py-2 flex justify-between gap-3">
+                    <dt className="text-stone-500 inline-flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-stone-400" aria-hidden="true" />
+                      Ngày / Năm sinh
+                    </dt>
+                    <dd className="font-medium text-stone-900 tabular-nums text-right">
+                      {member.birthDate || member.birthYear}
+                    </dd>
                   </div>
                 )}
-                {member.birthDate && (
-                  <div className="py-3 grid grid-cols-1 sm:grid-cols-3 gap-1">
-                    <dt className="text-stone-500">Ngày sinh đầy đủ</dt>
-                    <dd className="sm:col-span-2 text-stone-900 tabular-nums">{member.birthDate}</dd>
-                  </div>
-                )}
-                {(member.hometown || member.birthPlace) && (
-                  <div className="py-3 grid grid-cols-1 sm:grid-cols-3 gap-1">
-                    <dt className="text-stone-500">Quê quán / Nơi sinh</dt>
-                    <dd className="sm:col-span-2 text-stone-900">
+                {!member.isLiving && (member.deathYear || member.lunarMemorialDate) && (
+                  <div className="py-2 flex justify-between gap-3">
+                    <dt className="text-stone-500 inline-flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-amber-800" aria-hidden="true" />
+                      Ngày giỗ / Năm mất
+                    </dt>
+                    <dd className="font-medium text-amber-950 tabular-nums text-right">
                       {[
-                        member.hometown ? `Quê quán: ${member.hometown}` : null,
-                        member.birthPlace && member.birthPlace !== member.hometown
-                          ? `Nơi sinh: ${member.birthPlace}`
-                          : null,
+                        member.lunarMemorialDate ? `${member.lunarMemorialDate} (ÂL)` : null,
+                        member.deathYear ? `Năm ${member.deathYear}` : null,
                       ]
                         .filter(Boolean)
                         .join(' · ')}
                     </dd>
                   </div>
                 )}
-                <div className="py-3 grid grid-cols-1 sm:grid-cols-3 gap-1">
-                  <dt className="text-stone-500">Tỉnh / Thành phố cư trú</dt>
-                  <dd className="sm:col-span-2 text-stone-900">
-                    {member.province || 'Chưa cập nhật'}
-                  </dd>
-                </div>
-                <div className="py-3 grid grid-cols-1 sm:grid-cols-3 gap-1">
-                  <dt className="text-stone-500">Công việc / Vai trò</dt>
-                  <dd className="sm:col-span-2 text-stone-900">
-                    {member.occupation || 'Chưa cập nhật'}
-                  </dd>
-                </div>
-                {!member.isLiving && (
-                  <>
-                    <div className="py-3 grid grid-cols-1 sm:grid-cols-3 gap-1">
-                      <dt className="text-stone-500">Ngày giỗ Âm lịch</dt>
-                      <dd className="sm:col-span-2 font-medium text-amber-900 tabular-nums space-y-1">
-                        <div>
-                          {member.lunarMemorialDate || 'Chưa ghi nhận'}
-                          {member.isLunarLeapDeath ? ' (Tháng nhuận âm lịch)' : ''}
-                        </div>
-                        {member.deathDateSolar && (
-                          <div className="text-xs font-normal text-stone-600">
-                            Ngày mất Dương lịch: {member.deathDateSolar}
-                          </div>
-                        )}
-                        {member.isClanMemorial && (
-                          <div className="text-xs font-medium text-emerald-900">
-                            Tổ chức Giỗ chung toàn dòng họ
-                          </div>
-                        )}
-                      </dd>
-                    </div>
-                    <div className="py-3 grid grid-cols-1 sm:grid-cols-3 gap-1">
-                      <dt className="text-stone-500">Nơi an táng</dt>
-                      <dd className="sm:col-span-2 text-stone-900 space-y-1.5">
-                        {burialInfo.raw ? (
-                          <>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span>{burialInfo.placeName}</span>
-                              {burialInfo.hasDirectPin && (
-                                <span className="text-[11px] font-medium text-emerald-900 bg-emerald-50 border border-emerald-900/20 rounded px-1.5 py-0.5">
-                                  Đã gắn GPS
-                                </span>
-                              )}
-                            </div>
-                            {burialInfo.mapsUrl && (
-                              <a
-                                href={burialInfo.mapsUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-900 hover:underline"
-                              >
-                                <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                <span>Chỉ đường Google Maps</span>
-                                <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
-                              </a>
-                            )}
-                          </>
-                        ) : (
-                          <span className="text-stone-500">Chưa cập nhật</span>
-                        )}
-                      </dd>
-                    </div>
-                  </>
+                {!member.isLiving && member.burialPlace && (
+                  <div className="py-2 flex justify-between gap-3">
+                    <dt className="text-stone-500 inline-flex items-center gap-1.5 shrink-0">
+                      <MapPin className="w-3.5 h-3.5 text-stone-400" aria-hidden="true" />
+                      An táng
+                    </dt>
+                    <dd className="font-medium text-stone-900 text-right">
+                      <span>{burialInfo.placeName || member.burialPlace}</span>
+                      {burialInfo.mapsUrl && (
+                        <a
+                          href={burialInfo.mapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="ml-2 inline-flex items-center gap-0.5 text-xs text-emerald-900 hover:underline"
+                        >
+                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                          Bản đồ
+                        </a>
+                      )}
+                    </dd>
+                  </div>
+                )}
+                {(member.birthPlace || member.hometown || member.province) && (
+                  <div className="py-2 flex justify-between gap-3">
+                    <dt className="text-stone-500 inline-flex items-center gap-1.5 shrink-0">
+                      <MapPin className="w-3.5 h-3.5 text-stone-400" aria-hidden="true" />
+                      Quê quán / Nơi ở
+                    </dt>
+                    <dd className="font-medium text-stone-900 text-right">
+                      {[member.birthPlace, member.hometown, member.province]
+                        .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+                        .join(', ')}
+                    </dd>
+                  </div>
+                )}
+                {member.occupation && (
+                  <div className="py-2 flex justify-between gap-3">
+                    <dt className="text-stone-500 inline-flex items-center gap-1.5 shrink-0">
+                      <Briefcase className="w-3.5 h-3.5 text-stone-400" aria-hidden="true" />
+                      Nghề nghiệp
+                    </dt>
+                    <dd className="font-medium text-stone-900 text-right">{member.occupation}</dd>
+                  </div>
                 )}
               </dl>
-            </div>
 
-            {member.careerHistory && (
-              <div className="pt-4 border-t border-[#EFECE4] space-y-2">
-                <h2 className="font-serif text-xl font-semibold text-stone-900">
-                  Quá trình công tác
-                </h2>
-                <p className="text-sm sm:text-base text-stone-700 leading-relaxed whitespace-pre-line max-w-prose">
-                  {member.careerHistory}
-                </p>
-              </div>
-            )}
-
-            <div className="pt-4 border-t border-[#EFECE4] space-y-2">
-              <h2 className="font-serif text-xl font-semibold text-stone-900">
-                Tiểu sử &amp; Ghi chép dòng họ
-              </h2>
-              <p className="text-sm sm:text-base text-stone-700 leading-relaxed whitespace-pre-line max-w-prose">
-                {member.biography ||
-                  'Chưa có ghi chép tiểu sử chi tiết cho thành viên này. Con cháu có thể gửi đề xuất bổ sung thông tin cho Ban liên lạc dòng họ.'}
-              </p>
-            </div>
-
-            {/* Protected PII Box */}
-            {allowPiiPanel && (
-              <div className="pt-4 border-t border-[#EFECE4]">
-                <div className="rounded-xl border border-[#DFD8CA] bg-[#FAF8F4] p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-stone-800">
-                      <Lock className="w-4 h-4 text-amber-900" aria-hidden="true" />
-                      <span>
-                        {canEditDirectly
-                          ? 'Vùng dữ liệu cá nhân bảo mật (Quản lý / Quản trị)'
-                          : 'Thông tin liên hệ bảo mật của bạn (Chính chủ xác thực)'}
-                      </span>
+              {(member.biography || member.careerHistory) && (
+                <div className="pt-2 border-t border-[#EFECE4] space-y-2.5 text-sm text-stone-700 leading-relaxed">
+                  {member.biography && <p className="whitespace-pre-line">{member.biography}</p>}
+                  {member.careerHistory && (
+                    <div className="rounded-xl bg-[#FAF8F4] border border-[#EFECE4] p-3 text-xs space-y-1">
+                      <p className="font-semibold text-stone-800">Quá trình công tác &amp; Ghi nhận</p>
+                      <p className="text-stone-700 whitespace-pre-line">{member.careerHistory}</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleToggleRevealPii}
-                      disabled={loadingPii}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
-                    >
-                      {revealPii ? (
-                        <>
-                          <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Ẩn thông tin</span>
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{loadingPii ? 'Đang tải...' : 'Mở xem bảo mật'}</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-
-                  {revealPii && (
-                    <dl className="divide-y divide-[#E6E1D6] text-xs pt-1">
-                      <div className="py-2 grid grid-cols-3 gap-2">
-                        <dt className="text-stone-500">Số điện thoại</dt>
-                        <dd className="col-span-2 font-mono text-stone-900">
-                          {privatePii?.phone ? (
-                            <a
-                              href={`tel:${privatePii.phone.replace(/\s+/g, '')}`}
-                              className="inline-flex items-center gap-1.5 text-emerald-900 hover:underline"
-                            >
-                              <Phone className="w-3 h-3" aria-hidden="true" />
-                              <span>{privatePii.phone}</span>
-                            </a>
-                          ) : (
-                            'Chưa lưu'
-                          )}
-                        </dd>
-                      </div>
-                      <div className="py-2 grid grid-cols-3 gap-2">
-                        <dt className="text-stone-500">Gmail / Email</dt>
-                        <dd className="col-span-2 font-mono text-stone-900">
-                          {privatePii?.email ? (
-                            <a
-                              href={`mailto:${privatePii.email}`}
-                              className="inline-flex items-center gap-1.5 text-emerald-900 hover:underline break-all"
-                            >
-                              <Mail className="w-3 h-3 shrink-0" aria-hidden="true" />
-                              <span>{privatePii.email}</span>
-                            </a>
-                          ) : (
-                            'Chưa lưu'
-                          )}
-                        </dd>
-                      </div>
-                      <div className="py-2 grid grid-cols-3 gap-2">
-                        <dt className="text-stone-500">Số CCCD</dt>
-                        <dd className="col-span-2 font-mono text-stone-900">
-                          {privatePii?.cccd || 'Chưa lưu'}
-                        </dd>
-                      </div>
-                      <div className="py-2 grid grid-cols-3 gap-2">
-                        <dt className="text-stone-500">Địa chỉ chi tiết</dt>
-                        <dd className="col-span-2 text-stone-900">
-                          {privatePii?.detailedAddress || 'Chưa lưu'}
-                        </dd>
-                      </div>
-                      <div className="py-2 grid grid-cols-3 gap-2">
-                        <dt className="text-stone-500">Ghi chú nội bộ</dt>
-                        <dd className="col-span-2 text-stone-900">
-                          {privatePii?.internalNotes || 'Không có'}
-                        </dd>
-                      </div>
-                    </dl>
                   )}
                 </div>
-              </div>
-            )}
-
-            {/* Suggestion Box */}
-            <div className="pt-4 border-t border-[#EFECE4] space-y-3 no-print">
-              {suggestDone && (
-                <p role="status" className="text-sm font-medium text-emerald-900">
-                  Đã ghi nhận đề xuất chỉnh sửa hồ sơ cho Ban quản trị dòng họ.
-                </p>
               )}
-              {!showSuggestBox ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowSuggestBox(true);
-                    setSuggestDone(false);
-                  }}
-                  className="inline-flex items-center gap-2 text-sm font-medium text-emerald-900 hover:underline cursor-pointer"
+
+              {/* Suggest Edit Box (for unverified users) */}
+              {showSuggestBox && !canSelfManage && (
+                <form
+                  onSubmit={handleSubmitSuggestion}
+                  className="pt-3 border-t border-[#EFECE4] space-y-2 no-print"
                 >
-                  <MessageSquarePlus className="w-4 h-4" aria-hidden="true" />
-                  <span>Đề xuất bổ sung hoặc hiệu đính thông tin hồ sơ này</span>
-                </button>
-              ) : (
-                <form onSubmit={handleSubmitSuggestion} className="space-y-3">
-                  <label htmlFor="suggest-note" className="block text-sm font-medium text-stone-800">
-                    Nội dung đề xuất cập nhật cho {member.fullName}
+                  <label htmlFor="suggest-note" className="block text-xs font-medium text-stone-700">
+                    Đề xuất bổ sung / đính chính gửi Ban Quản trị:
                   </label>
                   <textarea
                     id="suggest-note"
                     rows={3}
                     value={suggestNote}
                     onChange={(e) => setSuggestNote(e.target.value)}
-                    placeholder="Ví dụ: Cập nhật năm sinh, nghề nghiệp, nơi ở hiện tại hoặc thông tin ngày giỗ..."
-                    className="w-full rounded-lg border border-[#D8D1C4] p-3 text-sm text-stone-900 focus:outline-none focus:border-emerald-800"
+                    placeholder="Ghi rõ thông tin cần cập nhật (năm sinh, nơi ở, vợ/chồng, con cái...)"
+                    className="w-full p-2.5 rounded-lg border border-[#D8D1C4] text-xs"
                   />
-                  {suggestError && (
-                    <p role="alert" className="text-xs font-medium text-red-700">
-                      {suggestError}
-                    </p>
-                  )}
-                  <div className="flex items-center gap-2.5">
+                  {suggestError && <p className="text-xs text-rose-700">{suggestError}</p>}
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowSuggestBox(false)}
+                      className="px-3 py-1.5 rounded-lg border border-[#D8D1C4] text-xs cursor-pointer"
+                    >
+                      Hủy
+                    </button>
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="px-4 py-2 rounded-lg bg-emerald-900 text-white text-sm font-medium hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-semibold cursor-pointer"
                     >
                       {submitting ? 'Đang gửi...' : 'Gửi đề xuất'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowSuggestBox(false);
-                        setSuggestError(null);
-                      }}
-                      className="px-4 py-2 rounded-lg border border-[#D8D1C4] text-sm font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
-                    >
-                      Hủy
                     </button>
                   </div>
                 </form>
               )}
-            </div>
-          </section>
-        </div>
-      )}
-
-      {/* TAB 2: GIA ĐÌNH (Full GAS-Parity Relationship Link / Create / Edit / Unlink Workbench) */}
-      {wallTab === 'family' && (
-        <div className="space-y-4">
-          {relNotice && (
-            <p
-              role="status"
-              className={`text-xs font-medium rounded-xl px-4 py-2.5 border ${
-                relNotice.type === 'ok'
-                  ? 'bg-emerald-50 border-emerald-900/20 text-emerald-950'
-                  : 'bg-rose-50 border-rose-200 text-rose-800'
-              }`}
-            >
-              {relNotice.text}
-            </p>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            {/* 1. BẬC SINH THÀNH (CHA / MẸ) */}
-            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-serif text-lg font-semibold text-stone-900">Bậc sinh thành</h2>
-                {canEditDirectly && (
-                  <div className="flex flex-wrap items-center gap-1.5 no-print">
-                    {!father && onLinkParentChild && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowLinkParentRole((r) => (r === 'father' ? null : 'father'));
-                          setPickParentId('');
-                          setPickParentRelType('ruot');
-                          setRelNotice(null);
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-[11px] font-medium text-stone-800 hover:bg-white cursor-pointer"
-                      >
-                        <Link2 className="w-3 h-3 text-emerald-900" aria-hidden="true" />
-                        <span>Gắn Cha</span>
-                      </button>
-                    )}
-                    {!father && onCreateRelative && (
-                      <button
-                        type="button"
-                        onClick={() => onCreateRelative(member, 'father')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-900 text-white text-[11px] font-medium hover:bg-emerald-800 cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" aria-hidden="true" />
-                        <span>Tạo Cha</span>
-                      </button>
-                    )}
-                    {!mother && onLinkParentChild && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowLinkParentRole((r) => (r === 'mother' ? null : 'mother'));
-                          setPickParentId('');
-                          setPickParentRelType('ruot');
-                          setRelNotice(null);
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-[11px] font-medium text-stone-800 hover:bg-white cursor-pointer"
-                      >
-                        <Link2 className="w-3 h-3 text-emerald-900" aria-hidden="true" />
-                        <span>Gắn Mẹ</span>
-                      </button>
-                    )}
-                    {!mother && onCreateRelative && (
-                      <button
-                        type="button"
-                        onClick={() => onCreateRelative(member, 'mother')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-900 text-white text-[11px] font-medium hover:bg-emerald-800 cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" aria-hidden="true" />
-                        <span>Tạo Mẹ</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Inline Link Existing Father / Mother Form */}
-              {canEditDirectly && showLinkParentRole && onLinkParentChild && (
-                <div className="rounded-xl border border-emerald-900/20 bg-emerald-950/[0.03] p-3 space-y-2.5 no-print">
-                  <p className="text-xs font-semibold text-emerald-950">
-                    Liên kết {showLinkParentRole === 'father' ? 'Cha' : 'Mẹ'} đã có trong gia phả
-                  </p>
-                  <select
-                    value={pickParentId}
-                    onChange={(e) => setPickParentId(e.target.value)}
-                    className="w-full min-h-[36px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
-                  >
-                    <option value="">
-                      -- Chọn {showLinkParentRole === 'father' ? 'Cha (Nam)' : 'Mẹ (Nữ)'} --
-                    </option>
-                    {sortedActiveMembers
-                      .filter((m) =>
-                        showLinkParentRole === 'father' ? m.gender === 'male' : m.gender === 'female'
-                      )
-                      .map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.fullName} (Đời {m.generation} · {m.branch}
-                          {m.birthYear ? ` · ${m.birthYear}` : ''})
-                        </option>
-                      ))}
-                  </select>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={pickParentRelType}
-                      onChange={(e) => setPickParentRelType(e.target.value as ParentRelationType)}
-                      className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-800"
-                    >
-                      <option value="ruot">Ruột</option>
-                      <option value="nuoi">Nuôi</option>
-                      <option value="ke">Kế / Dượng / Dì</option>
-                    </select>
-                    <button
-                      type="button"
-                      disabled={!pickParentId || relBusy}
-                      onClick={async () => {
-                        if (!pickParentId || !showLinkParentRole) return;
-                        setRelBusy(true);
-                        try {
-                          const res = await onLinkParentChild(
-                            pickParentId,
-                            member.id,
-                            showLinkParentRole,
-                            pickParentRelType
-                          );
-                          setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
-                          if (res.ok) {
-                            setShowLinkParentRole(null);
-                            setPickParentId('');
-                          }
-                        } finally {
-                          setRelBusy(false);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
-                    >
-                      {relBusy ? 'Đang lưu...' : 'Xác nhận liên kết'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowLinkParentRole(null)}
-                      className="px-2.5 py-1.5 text-xs text-stone-600 hover:underline cursor-pointer"
-                    >
-                      Hủy
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {father || mother ? (
-                <div className="space-y-2">
-                  {father && (
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <div className="flex-1 min-w-0">
-                          {renderRelativeLink(
-                            father,
-                            formatParentRelationLabel('father', member.fatherRelation),
-                            '-f'
-                          )}
-                        </div>
-                        {canEditDirectly && onUnlinkParentChild && (
-                          <button
-                            type="button"
-                            title="Gỡ liên kết Cha (không xóa hồ sơ)"
-                            aria-label="Gỡ liên kết Cha"
-                            onClick={() =>
-                              setConfirmUnlinkKey((k) => (k === 'father' ? null : 'father'))
-                            }
-                            className="no-print w-9 h-9 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 flex items-center justify-center shrink-0 cursor-pointer"
-                          >
-                            <Unlink className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        )}
-                      </div>
-                      {confirmUnlinkKey === 'father' && onUnlinkParentChild && (
-                        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs no-print">
-                          <span className="text-rose-900">Gỡ liên kết Cha ({father.fullName})?</span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={relBusy}
-                              onClick={async () => {
-                                setRelBusy(true);
-                                try {
-                                  const res = await onUnlinkParentChild(member.id, 'father');
-                                  setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
-                                  setConfirmUnlinkKey(null);
-                                } finally {
-                                  setRelBusy(false);
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded bg-rose-700 text-white font-semibold hover:bg-rose-800 cursor-pointer"
-                            >
-                              Xác nhận
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmUnlinkKey(null)}
-                              className="px-2 py-1 text-stone-600 hover:underline cursor-pointer"
-                            >
-                              Hủy
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {mother && (
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <div className="flex-1 min-w-0">
-                          {renderRelativeLink(
-                            mother,
-                            formatParentRelationLabel('mother', member.motherRelation),
-                            '-m'
-                          )}
-                        </div>
-                        {canEditDirectly && onUnlinkParentChild && (
-                          <button
-                            type="button"
-                            title="Gỡ liên kết Mẹ (không xóa hồ sơ)"
-                            aria-label="Gỡ liên kết Mẹ"
-                            onClick={() =>
-                              setConfirmUnlinkKey((k) => (k === 'mother' ? null : 'mother'))
-                            }
-                            className="no-print w-9 h-9 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 flex items-center justify-center shrink-0 cursor-pointer"
-                          >
-                            <Unlink className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        )}
-                      </div>
-                      {confirmUnlinkKey === 'mother' && onUnlinkParentChild && (
-                        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs no-print">
-                          <span className="text-rose-900">Gỡ liên kết Mẹ ({mother.fullName})?</span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={relBusy}
-                              onClick={async () => {
-                                setRelBusy(true);
-                                try {
-                                  const res = await onUnlinkParentChild(member.id, 'mother');
-                                  setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
-                                  setConfirmUnlinkKey(null);
-                                } finally {
-                                  setRelBusy(false);
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded bg-rose-700 text-white font-semibold hover:bg-rose-800 cursor-pointer"
-                            >
-                              Xác nhận
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmUnlinkKey(null)}
-                              className="px-2 py-1 text-stone-600 hover:underline cursor-pointer"
-                            >
-                              Hủy
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <p className="text-xs text-stone-500">
-                  Chưa liên kết thông tin cha mẹ (hoặc Thủy tổ đời 1).
+              {suggestDone && (
+                <p className="text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-900/20 rounded-lg px-3 py-2">
+                  Đã gửi đề xuất bổ sung tới Ban Quản trị dòng họ.
                 </p>
               )}
             </section>
 
-            {/* 2. HÔN NHÂN & PHỐI NGẪU */}
-            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-serif text-lg font-semibold text-stone-900">
-                  Hôn nhân &amp; Phối ngẫu ({marriageInfos.length})
+            {/* Private Contact & GAS PII Section (Auto-loaded for authorized users!) */}
+            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-3 no-print">
+              <div className="flex items-center justify-between gap-2 border-b border-[#EFECE4] pb-2.5">
+                <h2 className="font-serif text-base font-semibold text-stone-900 flex items-center gap-1.5">
+                  <Lock className="w-4 h-4 text-emerald-900" aria-hidden="true" />
+                  <span>Thông tin liên hệ riêng tư</span>
                 </h2>
-                {canEditDirectly && (
-                  <div className="flex flex-wrap items-center gap-1.5 no-print">
-                    {onLinkSpouse && (
+                {allowPiiPanel && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setRevealPii((p) => !p)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#DFD8CA] bg-[#FAF8F4] text-[11px] font-medium text-stone-700 hover:bg-white cursor-pointer"
+                    >
+                      {revealPii ? (
+                        <>
+                          <EyeOff className="w-3 h-3" aria-hidden="true" />
+                          <span>Ẩn</span>
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="w-3 h-3" aria-hidden="true" />
+                          <span>Hiện</span>
+                        </>
+                      )}
+                    </button>
+                    {canSelfManage && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setShowLinkSpouseBox((prev) => !prev);
-                          setPickSpouseId('');
-                          setPickSpouseStatus('married');
-                          setPickSpouseYear('');
-                          setRelNotice(null);
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-[11px] font-medium text-stone-800 hover:bg-white cursor-pointer"
+                        onClick={openEditProfileModal}
+                        aria-label="Cập nhật liên hệ riêng tư"
+                        className="p-1.5 rounded-lg border border-emerald-900/20 bg-emerald-50 text-emerald-900 hover:bg-emerald-900 hover:text-white cursor-pointer"
                       >
-                        <Link2 className="w-3 h-3 text-emerald-900" aria-hidden="true" />
-                        <span>Gắn sẵn có</span>
-                      </button>
-                    )}
-                    {onCreateRelative && (
-                      <button
-                        type="button"
-                        onClick={() => onCreateRelative(member, 'spouse')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-900 text-white text-[11px] font-medium hover:bg-emerald-800 cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" aria-hidden="true" />
-                        <span>Tạo Vợ/Chồng</span>
+                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     )}
                   </div>
                 )}
               </div>
 
-              {/* Inline Link Existing Spouse Form */}
-              {canEditDirectly && showLinkSpouseBox && onLinkSpouse && (
-                <div className="rounded-xl border border-emerald-900/20 bg-emerald-950/[0.03] p-3 space-y-2.5 no-print">
-                  <p className="text-xs font-semibold text-emerald-950">
-                    Liên kết Vợ / Chồng đã có trong gia phả
+              {!allowPiiPanel ? (
+                <div className="rounded-xl bg-[#FAF8F4] border border-[#EFECE4] p-3.5 space-y-2 text-xs text-stone-600">
+                  <p>
+                    Số điện thoại, Email, CCCD và địa chỉ chi tiết được bảo mật chỉ dành cho chủ hồ sơ đã định danh và Ban Quản trị.
                   </p>
-                  <select
-                    value={pickSpouseId}
-                    onChange={(e) => setPickSpouseId(e.target.value)}
-                    className="w-full min-h-[36px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
+                  {isSignedIn && onOpenVerification && (
+                    <button
+                      type="button"
+                      onClick={onOpenVerification}
+                      className="inline-flex items-center gap-1.5 text-emerald-900 font-semibold hover:underline cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Gửi yêu cầu định danh thành viên</span>
+                    </button>
+                  )}
+                </div>
+              ) : loadingPii && !hasAnyPiiData ? (
+                <p className="text-xs text-stone-500">Đang tải thông tin liên hệ từ kho bảo mật...</p>
+              ) : !hasAnyPiiData ? (
+                <p className="text-xs text-stone-500 italic">
+                  Chưa cập nhật số điện thoại / địa chỉ riêng tư. Nhấn biểu tượng bút chì để bổ sung.
+                </p>
+              ) : !revealPii ? (
+                <p className="text-xs text-stone-500">
+                  Thông tin liên hệ đang được che tạm thời. Nhấn <strong>Hiện</strong> để xem.
+                </p>
+              ) : (
+                <dl className="space-y-2 text-xs">
+                  {privatePii?.phone && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-stone-500 inline-flex items-center gap-1.5">
+                        <Phone className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                        Điện thoại / Zalo
+                      </dt>
+                      <dd className="font-mono font-semibold text-stone-900">
+                        <a href={`tel:${privatePii.phone}`} className="hover:underline">
+                          {privatePii.phone}
+                        </a>
+                      </dd>
+                    </div>
+                  )}
+                  {privatePii?.email && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-stone-500 inline-flex items-center gap-1.5">
+                        <Mail className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                        Email
+                      </dt>
+                      <dd className="font-medium text-stone-900 truncate">{privatePii.email}</dd>
+                    </div>
+                  )}
+                  {privatePii?.cccd && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-stone-500">Số CCCD / CMND</dt>
+                      <dd className="font-mono text-stone-900">{privatePii.cccd}</dd>
+                    </div>
+                  )}
+                  {privatePii?.detailedAddress && (
+                    <div className="flex items-start justify-between gap-2">
+                      <dt className="text-stone-500 shrink-0">Địa chỉ chi tiết</dt>
+                      <dd className="font-medium text-stone-900 text-right">
+                        {privatePii.detailedAddress}
+                      </dd>
+                    </div>
+                  )}
+                  {privatePii?.internalNotes && (
+                    <div className="pt-2 border-t border-[#EFECE4]">
+                      <dt className="text-stone-500 mb-0.5">Ghi chú nội bộ</dt>
+                      <dd className="text-stone-800 whitespace-pre-line">
+                        {privatePii.internalNotes}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              )}
+            </section>
+          </div>
+
+          {/* Right Column: Integrated Family Relationships Workbench (GAS Parity: Link / Unlink / Add inline!) */}
+          <div className="lg:col-span-7 space-y-4">
+            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
+                <div>
+                  <h2 className="font-serif text-lg font-semibold text-stone-900">
+                    Gia đình &amp; Liên kết thân nhân
+                  </h2>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Cha mẹ, hôn phối, anh chị em và con cái trực hệ
+                  </p>
+                </div>
+                {canEditDirectly && isManagerOrAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => onEditMember(member)}
+                    className="no-print inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-700 hover:bg-white cursor-pointer"
                   >
-                    <option value="">-- Chọn phối ngẫu --</option>
-                    {sortedActiveMembers
-                      .filter((m) => !marriageInfos.some((mi) => mi.spouse.id === m.id))
-                      .map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.fullName} ({m.gender === 'male' ? 'Nam' : 'Nữ'} · Đời {m.generation} ·{' '}
-                          {m.branch})
-                        </option>
-                      ))}
-                  </select>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={pickSpouseStatus}
-                      onChange={(e) => setPickSpouseStatus(e.target.value as MarriageStatus)}
-                      className="min-h-[34px] px-2 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-800"
-                    >
-                      <option value="married">Đang kết hôn</option>
-                      <option value="first_wife">Vợ cả</option>
-                      <option value="concubine">Vợ thứ / Kế thất</option>
-                      <option value="remarried">Tái hôn</option>
-                      <option value="widowed">Góa</option>
-                      <option value="divorced">Ly hôn</option>
-                      <option value="separated">Ly thân</option>
-                    </select>
-                    <input
-                      type="number"
-                      value={pickSpouseYear}
-                      onChange={(e) => setPickSpouseYear(e.target.value)}
-                      placeholder="Năm kết hôn"
-                      className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
-                    />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={!pickSpouseId || relBusy}
-                      onClick={async () => {
-                        if (!pickSpouseId) return;
-                        setRelBusy(true);
-                        try {
-                          const res = await onLinkSpouse(member.id, pickSpouseId, {
-                            status: pickSpouseStatus,
-                            marriageYear: pickSpouseYear ? Number(pickSpouseYear) : undefined,
-                          });
-                          setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
-                          if (res.ok) {
-                            setShowLinkSpouseBox(false);
-                            setPickSpouseId('');
-                            setPickSpouseYear('');
-                          }
-                        } finally {
-                          setRelBusy(false);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
-                    >
-                      {relBusy ? 'Đang lưu...' : 'Tạo liên kết hôn nhân'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowLinkSpouseBox(false)}
-                      className="px-2.5 py-1.5 text-xs text-stone-600 hover:underline cursor-pointer"
-                    >
-                      Hủy
-                    </button>
-                  </div>
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                    <span>Sửa nâng cao (Admin)</span>
+                  </button>
+                )}
+              </div>
+
+              {relNotice && (
+                <div
+                  role="status"
+                  className={`rounded-xl border px-3.5 py-2 text-xs font-medium flex items-center justify-between gap-2 ${
+                    relNotice.type === 'ok'
+                      ? 'border-emerald-900/25 bg-emerald-50 text-emerald-950'
+                      : 'border-rose-200 bg-rose-50 text-rose-900'
+                  }`}
+                >
+                  <span>{relNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setRelNotice(null)}
+                    className="underline cursor-pointer"
+                  >
+                    Đóng
+                  </button>
                 </div>
               )}
 
-              {marriageInfos.length > 0 ? (
-                <div className="space-y-2.5">
-                  {marriageInfos.map(({ marriage, spouse }) => {
-                    const role = spouse.gender === 'male' ? 'Chồng' : 'Vợ';
-                    const details = [
-                      role,
-                      marriageInfos.length > 1 ? `Lần ${marriage.order}` : null,
-                      formatMarriageStatusLabel(marriage.status),
-                      marriage.marriageYear ? `KH ${marriage.marriageYear}` : null,
-                      marriage.divorceYear ? `LH ${marriage.divorceYear}` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ');
-                    const isSynthetic = marriage.id.startsWith('SYN_');
-                    const isEditingThis = editingMarriageId === marriage.id;
-                    const unlinkKey = `spouse-${marriage.id}`;
+              {/* 1. CHA & MẸ */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Cha &amp; Mẹ
+                  </h3>
+                  {canEditDirectly && (
+                    <div className="flex flex-wrap items-center gap-1.5 no-print">
+                      {!father && onLinkParentChild && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowLinkParentRole((p) => (p === 'father' ? null : 'father'));
+                            setPickParentId('');
+                            setRelSearchFilter('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D8D1C4] bg-[#FAF8F4] text-[11px] font-medium text-stone-700 hover:bg-white cursor-pointer"
+                        >
+                          <Link2 className="w-3 h-3 text-emerald-900" aria-hidden="true" />
+                          <span>Gắn Cha có sẵn</span>
+                        </button>
+                      )}
+                      {!father && onCreateRelative && (
+                        <button
+                          type="button"
+                          onClick={() => onCreateRelative(member, 'father')}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-900/25 bg-emerald-50 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <UserPlus className="w-3 h-3" aria-hidden="true" />
+                          <span>Thêm Cha</span>
+                        </button>
+                      )}
+                      {!mother && onLinkParentChild && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowLinkParentRole((p) => (p === 'mother' ? null : 'mother'));
+                            setPickParentId('');
+                            setRelSearchFilter('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D8D1C4] bg-[#FAF8F4] text-[11px] font-medium text-stone-700 hover:bg-white cursor-pointer"
+                        >
+                          <Link2 className="w-3 h-3 text-emerald-900" aria-hidden="true" />
+                          <span>Gắn Mẹ có sẵn</span>
+                        </button>
+                      )}
+                      {!mother && onCreateRelative && (
+                        <button
+                          type="button"
+                          onClick={() => onCreateRelative(member, 'mother')}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-900/25 bg-emerald-50 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <UserPlus className="w-3 h-3" aria-hidden="true" />
+                          <span>Thêm Mẹ</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
 
+                {showLinkParentRole && canEditDirectly && onLinkParentChild && (
+                  <div className="rounded-xl border border-emerald-900/25 bg-[#FAF8F4] p-3 space-y-2 text-xs no-print">
+                    <p className="font-semibold text-emerald-950">
+                      Gắn {showLinkParentRole === 'father' ? 'Cha' : 'Mẹ'} đã có trong gia phả:
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="search"
+                        value={relSearchFilter}
+                        onChange={(e) => setRelSearchFilter(e.target.value)}
+                        placeholder="Lọc tên..."
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white"
+                      />
+                      <select
+                        value={pickParentId}
+                        onChange={(e) => setPickParentId(e.target.value)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white sm:col-span-2"
+                      >
+                        <option value="">-- Chọn thành viên --</option>
+                        {filteredRelCandidates.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            Đời {m.generation} · {m.fullName} ({m.id})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <select
+                        value={pickParentRelType}
+                        onChange={(e) => setPickParentRelType(e.target.value as ParentRelationType)}
+                        className="min-h-[32px] px-2 rounded-lg border border-[#D8D1C4] bg-white"
+                      >
+                        <option value="ruot">Ruột thịt</option>
+                        <option value="nuoi">Nhận nuôi</option>
+                        <option value="ke">Cha dượng / Mẹ kế</option>
+                      </select>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowLinkParentRole(null)}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white cursor-pointer"
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="button"
+                          disabled={relBusy || !pickParentId}
+                          onClick={async () => {
+                            setRelBusy(true);
+                            try {
+                              const res = await onLinkParentChild(
+                                pickParentId,
+                                member.id,
+                                showLinkParentRole,
+                                pickParentRelType
+                              );
+                              setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
+                              if (res.ok) setShowLinkParentRole(null);
+                            } finally {
+                              setRelBusy(false);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                        >
+                          Xác nhận gắn
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {[
+                    {
+                      role: 'father' as const,
+                      person: father,
+                      label: formatParentRelationLabel('father', member.fatherRelation),
+                    },
+                    {
+                      role: 'mother' as const,
+                      person: mother,
+                      label: formatParentRelationLabel('mother', member.motherRelation),
+                    },
+                  ].map(({ role, person, label }) => {
+                    if (!person) {
+                      return (
+                        <div
+                          key={role}
+                          className="rounded-xl border border-dashed border-[#DFD8CA] bg-[#FAF8F4]/70 px-3.5 py-3 text-xs text-stone-400 italic"
+                        >
+                          Chưa gắn thông tin {role === 'father' ? 'Cha' : 'Mẹ'}
+                        </div>
+                      );
+                    }
+                    const unlinkKey = `parent_${role}`;
                     return (
-                      <div key={marriage.id} className="space-y-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <div className="flex-1 min-w-0">
-                            {renderRelativeLink(spouse, details, `-${marriage.id}`, marriage.note)}
+                      <div
+                        key={role}
+                        className="flex items-center gap-2 p-2.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectProfile(person.id)}
+                          className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+                        >
+                          <MemberAvatar member={person} size="sm" />
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-stone-900 group-hover:text-emerald-900 truncate">
+                              {person.fullName}
+                            </p>
+                            <p className="text-[11px] text-stone-500 truncate">{label}</p>
                           </div>
-                          {canEditDirectly && !isSynthetic && onUpdateMarriage && (
+                        </button>
+                        {canEditDirectly && onUnlinkParentChild && (
+                          confirmUnlinkKey === unlinkKey ? (
                             <button
                               type="button"
-                              title="Sửa thông tin hôn nhân"
-                              aria-label={`Sửa hôn nhân với ${spouse.fullName}`}
-                              onClick={() => {
-                                if (isEditingThis) {
-                                  setEditingMarriageId(null);
-                                } else {
-                                  setEditingMarriageId(marriage.id);
-                                  setEditMarriageStatus(marriage.status);
-                                  setEditMarriageYear(
-                                    marriage.marriageYear ? String(marriage.marriageYear) : ''
-                                  );
-                                  setEditDivorceYear(
-                                    marriage.divorceYear ? String(marriage.divorceYear) : ''
-                                  );
-                                  setEditMarriageNote(marriage.note ?? '');
+                              disabled={relBusy}
+                              onClick={async () => {
+                                setRelBusy(true);
+                                try {
+                                  const res = await onUnlinkParentChild(member.id, role);
+                                  setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
+                                  setConfirmUnlinkKey(null);
+                                } finally {
+                                  setRelBusy(false);
                                 }
                               }}
-                              className="no-print w-9 h-9 rounded-xl border border-[#D8D1C4] bg-[#FAF8F4] text-stone-700 hover:bg-white hover:text-emerald-900 flex items-center justify-center shrink-0 cursor-pointer"
+                              className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer shrink-0 no-print"
                             >
-                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                              Gỡ
                             </button>
-                          )}
-                          {canEditDirectly && onUnlinkSpouse && (
+                          ) : (
                             <button
                               type="button"
-                              title="Gỡ liên kết hôn nhân (không xóa hồ sơ)"
-                              aria-label={`Gỡ liên kết hôn nhân với ${spouse.fullName}`}
-                              onClick={() =>
-                                setConfirmUnlinkKey((k) => (k === unlinkKey ? null : unlinkKey))
-                              }
-                              className="no-print w-9 h-9 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 flex items-center justify-center shrink-0 cursor-pointer"
+                              title={`Gỡ liên kết ${role === 'father' ? 'Cha' : 'Mẹ'}`}
+                              aria-label={`Gỡ liên kết ${person.fullName}`}
+                              onClick={() => setConfirmUnlinkKey(unlinkKey)}
+                              className="p-1.5 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0 no-print"
                             >
-                              <Unlink className="w-3.5 h-3.5" aria-hidden="true" />
+                              <Unlink className="w-3.5 h-3.5" />
                             </button>
-                          )}
-                        </div>
+                          )
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
 
-                        {isEditingThis && onUpdateMarriage && (
-                          <div className="rounded-xl border border-emerald-900/20 bg-[#FAF8F4] p-3 space-y-2 text-xs no-print">
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {/* 2. VỢ / CHỒNG */}
+              <div className="space-y-2.5 pt-3 border-t border-[#F0ECE4]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500 flex items-center gap-1.5">
+                    <Heart className="w-3.5 h-3.5 text-rose-700" aria-hidden="true" />
+                    <span>Vợ / Chồng ({marriageInfos.length})</span>
+                  </h3>
+                  {canEditDirectly && (
+                    <div className="flex flex-wrap items-center gap-1.5 no-print">
+                      {onLinkSpouse && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowLinkSpouseBox((p) => !p);
+                            setPickSpouseId('');
+                            setRelSearchFilter('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D8D1C4] bg-[#FAF8F4] text-[11px] font-medium text-stone-700 hover:bg-white cursor-pointer"
+                        >
+                          <Link2 className="w-3 h-3 text-emerald-900" aria-hidden="true" />
+                          <span>Gắn có sẵn</span>
+                        </button>
+                      )}
+                      {onCreateRelative && (
+                        <button
+                          type="button"
+                          onClick={() => onCreateRelative(member, 'spouse')}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-900/25 bg-emerald-50 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <UserPlus className="w-3 h-3" aria-hidden="true" />
+                          <span>Thêm mới</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {showLinkSpouseBox && canEditDirectly && onLinkSpouse && (
+                  <div className="rounded-xl border border-emerald-900/25 bg-[#FAF8F4] p-3 space-y-2 text-xs no-print">
+                    <p className="font-semibold text-emerald-950">Gắn hôn phối đã có trong gia phả:</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="search"
+                        value={relSearchFilter}
+                        onChange={(e) => setRelSearchFilter(e.target.value)}
+                        placeholder="Lọc tên..."
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white"
+                      />
+                      <select
+                        value={pickSpouseId}
+                        onChange={(e) => setPickSpouseId(e.target.value)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white sm:col-span-2"
+                      >
+                        <option value="">-- Chọn Vợ / Chồng --</option>
+                        {filteredRelCandidates.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            Đời {m.generation} · {m.fullName} ({m.id})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={pickSpouseStatus}
+                          onChange={(e) => setPickSpouseStatus(e.target.value as MarriageStatus)}
+                          className="min-h-[32px] px-2 rounded-lg border border-[#D8D1C4] bg-white"
+                        >
+                          <option value="married">Đang chung sống</option>
+                          <option value="widowed">Góa / Một bên đã mất</option>
+                          <option value="divorced">Đã ly hôn</option>
+                          <option value="separated">Ly thân</option>
+                        </select>
+                        <input
+                          type="number"
+                          value={pickSpouseYear}
+                          onChange={(e) => setPickSpouseYear(e.target.value)}
+                          placeholder="Năm cưới"
+                          className="min-h-[32px] w-24 px-2 rounded-lg border border-[#D8D1C4] bg-white"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowLinkSpouseBox(false)}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white cursor-pointer"
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="button"
+                          disabled={relBusy || !pickSpouseId}
+                          onClick={async () => {
+                            setRelBusy(true);
+                            try {
+                              const res = await onLinkSpouse(member.id, pickSpouseId, {
+                                status: pickSpouseStatus,
+                                marriageYear: pickSpouseYear ? Number(pickSpouseYear) : undefined,
+                              });
+                              setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
+                              if (res.ok) setShowLinkSpouseBox(false);
+                            } finally {
+                              setRelBusy(false);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                        >
+                          Gắn hôn phối
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {marriageInfos.length === 0 ? (
+                  <p className="text-xs text-stone-400 italic">Chưa ghi nhận thông tin hôn phối.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {marriageInfos.map(({ marriage, spouse }) => {
+                      const unlinkKey = `spouse_${marriage.id}`;
+                      const isEditingThis = editingMarriageId === marriage.id;
+                      return (
+                        <div
+                          key={marriage.id}
+                          className="rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-2.5 space-y-2"
+                        >
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onSelectProfile(spouse.id)}
+                              className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+                            >
+                              <MemberAvatar member={spouse} size="sm" />
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-stone-900 group-hover:text-emerald-900 truncate">
+                                  {spouse.fullName}
+                                </p>
+                                <p className="text-[11px] text-stone-500 truncate">
+                                  {formatMarriageStatusLabel(marriage.status)}
+                                  {marriage.marriageYear ? ` · Cưới ${marriage.marriageYear}` : ''}
+                                  {marriage.note ? ` · ${marriage.note}` : ''}
+                                </p>
+                              </div>
+                            </button>
+                            {canEditDirectly && (
+                              <div className="flex items-center gap-1 shrink-0 no-print">
+                                {onUpdateMarriage && (
+                                  <button
+                                    type="button"
+                                    title="Sửa chi tiết hôn nhân"
+                                    onClick={() => {
+                                      if (isEditingThis) {
+                                        setEditingMarriageId(null);
+                                      } else {
+                                        setEditingMarriageId(marriage.id);
+                                        setEditMarriageStatus(marriage.status);
+                                        setEditMarriageYear(
+                                          marriage.marriageYear ? String(marriage.marriageYear) : ''
+                                        );
+                                        setEditDivorceYear(
+                                          marriage.divorceYear ? String(marriage.divorceYear) : ''
+                                        );
+                                        setEditMarriageNote(marriage.note ?? '');
+                                      }
+                                    }}
+                                    className="p-1.5 rounded text-stone-400 hover:text-emerald-900 hover:bg-white cursor-pointer"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {onUnlinkSpouse && (
+                                  confirmUnlinkKey === unlinkKey ? (
+                                    <button
+                                      type="button"
+                                      disabled={relBusy}
+                                      onClick={async () => {
+                                        setRelBusy(true);
+                                        try {
+                                          const res = await onUnlinkSpouse(marriage.id, {
+                                            memberAId: member.id,
+                                            memberBId: spouse.id,
+                                          });
+                                          setRelNotice({
+                                            type: res.ok ? 'ok' : 'err',
+                                            text: res.message,
+                                          });
+                                          setConfirmUnlinkKey(null);
+                                        } finally {
+                                          setRelBusy(false);
+                                        }
+                                      }}
+                                      className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer"
+                                    >
+                                      Gỡ
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      title="Gỡ liên kết hôn phối"
+                                      onClick={() => setConfirmUnlinkKey(unlinkKey)}
+                                      className="p-1.5 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                                    >
+                                      <Unlink className="w-3.5 h-3.5" />
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {isEditingThis && onUpdateMarriage && (
+                            <div className="pt-2 border-t border-[#E6E1D6] grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                               <select
                                 value={editMarriageStatus}
                                 onChange={(e) =>
                                   setEditMarriageStatus(e.target.value as MarriageStatus)
                                 }
-                                className="min-h-[34px] px-2 rounded-lg border border-[#D8D1C4] bg-white"
+                                className="min-h-[32px] px-2 rounded-lg border border-[#D8D1C4] bg-white"
                               >
-                                <option value="married">Đang kết hôn</option>
-                                <option value="first_wife">Vợ cả</option>
-                                <option value="concubine">Vợ thứ / Kế thất</option>
-                                <option value="remarried">Tái hôn</option>
+                                <option value="married">Đang chung sống</option>
                                 <option value="widowed">Góa</option>
                                 <option value="divorced">Ly hôn</option>
                                 <option value="separated">Ly thân</option>
@@ -2114,361 +2145,540 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                                 type="number"
                                 value={editMarriageYear}
                                 onChange={(e) => setEditMarriageYear(e.target.value)}
-                                placeholder="Năm kết hôn"
-                                className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white"
+                                placeholder="Năm cưới"
+                                className="min-h-[32px] px-2 rounded-lg border border-[#D8D1C4] bg-white"
                               />
                               <input
-                                type="number"
-                                value={editDivorceYear}
-                                onChange={(e) => setEditDivorceYear(e.target.value)}
-                                placeholder="Năm ly hôn"
-                                className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white"
+                                type="text"
+                                value={editMarriageNote}
+                                onChange={(e) => setEditMarriageNote(e.target.value)}
+                                placeholder="Ghi chú hôn nhân"
+                                className="min-h-[32px] px-2 rounded-lg border border-[#D8D1C4] bg-white"
                               />
+                              <div className="sm:col-span-3 flex justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingMarriageId(null)}
+                                  className="px-2.5 py-1 rounded border border-[#D8D1C4] bg-white cursor-pointer"
+                                >
+                                  Hủy
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={relBusy}
+                                  onClick={async () => {
+                                    setRelBusy(true);
+                                    try {
+                                      const res = await onUpdateMarriage(marriage.id, {
+                                        status: editMarriageStatus,
+                                        marriageYear: editMarriageYear
+                                          ? Number(editMarriageYear)
+                                          : undefined,
+                                        divorceYear: editDivorceYear
+                                          ? Number(editDivorceYear)
+                                          : undefined,
+                                        note: editMarriageNote.trim() || undefined,
+                                      });
+                                      setRelNotice({
+                                        type: res.ok ? 'ok' : 'err',
+                                        text: res.message,
+                                      });
+                                      if (res.ok) setEditingMarriageId(null);
+                                    } finally {
+                                      setRelBusy(false);
+                                    }
+                                  }}
+                                  className="px-3 py-1 rounded bg-emerald-900 text-white font-semibold cursor-pointer"
+                                >
+                                  Lưu
+                                </button>
+                              </div>
                             </div>
-                            <input
-                              type="text"
-                              value={editMarriageNote}
-                              onChange={(e) => setEditMarriageNote(e.target.value)}
-                              placeholder="Ghi chú hôn nhân..."
-                              className="w-full min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white"
-                            />
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={relBusy}
-                                onClick={async () => {
-                                  setRelBusy(true);
-                                  try {
-                                    const res = await onUpdateMarriage(marriage.id, {
-                                      status: editMarriageStatus,
-                                      marriageYear: editMarriageYear
-                                        ? Number(editMarriageYear)
-                                        : undefined,
-                                      divorceYear: editDivorceYear
-                                        ? Number(editDivorceYear)
-                                        : undefined,
-                                      note: editMarriageNote.trim() || undefined,
-                                    });
-                                    setRelNotice({
-                                      type: res.ok ? 'ok' : 'err',
-                                      text: res.message,
-                                    });
-                                    if (res.ok) setEditingMarriageId(null);
-                                  } finally {
-                                    setRelBusy(false);
-                                  }
-                                }}
-                                className="px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold hover:bg-emerald-800 cursor-pointer"
-                              >
-                                Lưu hôn nhân
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingMarriageId(null)}
-                                className="px-2 py-1.5 text-stone-600 hover:underline cursor-pointer"
-                              >
-                                Hủy
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {confirmUnlinkKey === unlinkKey && onUnlinkSpouse && (
-                          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs no-print">
-                            <span className="text-rose-900">
-                              Gỡ liên kết hôn nhân với {spouse.fullName}?
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={relBusy}
-                                onClick={async () => {
-                                  setRelBusy(true);
-                                  try {
-                                    const res = await onUnlinkSpouse(marriage.id, {
-                                      memberAId: member.id,
-                                      memberBId: spouse.id,
-                                    });
-                                    setRelNotice({
-                                      type: res.ok ? 'ok' : 'err',
-                                      text: res.message,
-                                    });
-                                    setConfirmUnlinkKey(null);
-                                  } finally {
-                                    setRelBusy(false);
-                                  }
-                                }}
-                                className="px-2.5 py-1 rounded bg-rose-700 text-white font-semibold hover:bg-rose-800 cursor-pointer"
-                              >
-                                Xác nhận
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmUnlinkKey(null)}
-                                className="px-2 py-1 text-stone-600 hover:underline cursor-pointer"
-                              >
-                                Hủy
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-stone-500">Chưa có thông tin phối ngẫu.</p>
-              )}
-            </section>
-
-            {/* 3. CON CÁI */}
-            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-serif text-lg font-semibold text-stone-900">
-                  Con cái ({children.length})
-                </h2>
-                {canEditDirectly && (
-                  <div className="flex flex-wrap items-center gap-1.5 no-print">
-                    {onLinkParentChild && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowLinkChildBox((prev) => !prev);
-                          setPickChildId('');
-                          setRelNotice(null);
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-[11px] font-medium text-stone-800 hover:bg-white cursor-pointer"
-                      >
-                        <Link2 className="w-3 h-3 text-emerald-900" aria-hidden="true" />
-                        <span>Gắn Con sẵn có</span>
-                      </button>
-                    )}
-                    {onCreateRelative && (
-                      <button
-                        type="button"
-                        onClick={() => onCreateRelative(member, 'child')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-900 text-white text-[11px] font-medium hover:bg-emerald-800 cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" aria-hidden="true" />
-                        <span>Tạo Con mới</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Inline Link Existing Child Form */}
-              {canEditDirectly && showLinkChildBox && onLinkParentChild && (
-                <div className="rounded-xl border border-emerald-900/20 bg-emerald-950/[0.03] p-3 space-y-2.5 no-print">
-                  <p className="text-xs font-semibold text-emerald-950">
-                    Gắn một thành viên đã có làm Con của {member.fullName}
-                  </p>
-                  <select
-                    value={pickChildId}
-                    onChange={(e) => setPickChildId(e.target.value)}
-                    className="w-full min-h-[36px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
-                  >
-                    <option value="">-- Chọn hồ sơ Con --</option>
-                    {sortedActiveMembers
-                      .filter((m) => !children.some((c) => c.id === m.id))
-                      .map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.fullName} (Đời {m.generation} · {m.branch}
-                          {m.birthYear ? ` · ${m.birthYear}` : ''})
-                        </option>
-                      ))}
-                  </select>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={!pickChildId || relBusy}
-                      onClick={async () => {
-                        if (!pickChildId) return;
-                        setRelBusy(true);
-                        try {
-                          const role = member.gender === 'male' ? 'father' : 'mother';
-                          const res = await onLinkParentChild(member.id, pickChildId, role, 'ruot');
-                          setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
-                          if (res.ok) {
-                            setShowLinkChildBox(false);
-                            setPickChildId('');
-                          }
-                        } finally {
-                          setRelBusy(false);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
-                    >
-                      {relBusy ? 'Đang lưu...' : 'Xác nhận gắn Con'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowLinkChildBox(false)}
-                      className="px-2.5 py-1.5 text-xs text-stone-600 hover:underline cursor-pointer"
-                    >
-                      Hủy
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {children.length > 0 ? (
-                <div className="space-y-2">
-                  {children.map((ch) => {
-                    const unlinkKey = `child-${ch.id}`;
-                    const parentRoleForChild: 'father' | 'mother' =
-                      ch.fatherId === member.id ? 'father' : 'mother';
-                    return (
-                      <div key={ch.id} className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <div className="flex-1 min-w-0">
-                            {renderRelativeLink(
-                              ch,
-                              ch.gender === 'male' ? 'Con trai' : 'Con gái',
-                              '-c'
-                            )}
-                          </div>
-                          {canEditDirectly && onUnlinkParentChild && (
-                            <button
-                              type="button"
-                              title={`Gỡ liên kết con (${ch.fullName})`}
-                              aria-label={`Gỡ liên kết con ${ch.fullName}`}
-                              onClick={() =>
-                                setConfirmUnlinkKey((k) => (k === unlinkKey ? null : unlinkKey))
-                              }
-                              className="no-print w-9 h-9 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 flex items-center justify-center shrink-0 cursor-pointer"
-                            >
-                              <Unlink className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
                           )}
                         </div>
-                        {confirmUnlinkKey === unlinkKey && onUnlinkParentChild && (
-                          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs no-print">
-                            <span className="text-rose-900">
-                              Gỡ liên kết {member.fullName} khỏi hồ sơ {ch.fullName}?
-                            </span>
-                            <div className="flex items-center gap-1.5">
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 3. ANH / CHỊ / EM (NEW: Gắn có sẵn + Gỡ liên kết + Thêm mới!) */}
+              <div className="space-y-2.5 pt-3 border-t border-[#F0ECE4]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Anh / Chị / Em ({siblings.length})
+                  </h3>
+                  {canEditDirectly && (
+                    <div className="flex flex-wrap items-center gap-1.5 no-print">
+                      {onLinkSibling && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowLinkSiblingBox((p) => !p);
+                            setPickSiblingId('');
+                            setRelSearchFilter('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D8D1C4] bg-[#FAF8F4] text-[11px] font-medium text-stone-700 hover:bg-white cursor-pointer"
+                        >
+                          <Link2 className="w-3 h-3 text-emerald-900" aria-hidden="true" />
+                          <span>Gắn anh/chị/em có sẵn</span>
+                        </button>
+                      )}
+                      {onCreateRelative && (
+                        <button
+                          type="button"
+                          onClick={() => onCreateRelative(member, 'sibling')}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-900/25 bg-emerald-50 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <UserPlus className="w-3 h-3" aria-hidden="true" />
+                          <span>Thêm mới</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {showLinkSiblingBox && canEditDirectly && onLinkSibling && (
+                  <div className="rounded-xl border border-emerald-900/25 bg-[#FAF8F4] p-3 space-y-2 text-xs no-print">
+                    <p className="font-semibold text-emerald-950">
+                      Gắn Anh / Chị / Em đã có (hệ thống tự đồng bộ Cha/Mẹ chung):
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="search"
+                        value={relSearchFilter}
+                        onChange={(e) => setRelSearchFilter(e.target.value)}
+                        placeholder="Lọc tên..."
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white"
+                      />
+                      <select
+                        value={pickSiblingId}
+                        onChange={(e) => setPickSiblingId(e.target.value)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white sm:col-span-2"
+                      >
+                        <option value="">-- Chọn Anh / Chị / Em --</option>
+                        {filteredRelCandidates
+                          .filter((m) => !siblings.some((sb) => sb.id === m.id))
+                          .map((m) => (
+                            <option key={m.id} value={m.id}>
+                              Đời {m.generation} · {m.fullName} ({m.id})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowLinkSiblingBox(false)}
+                        className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="button"
+                        disabled={relBusy || !pickSiblingId}
+                        onClick={async () => {
+                          setRelBusy(true);
+                          try {
+                            const res = await onLinkSibling(member.id, pickSiblingId);
+                            setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
+                            if (res.ok) setShowLinkSiblingBox(false);
+                          } finally {
+                            setRelBusy(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        Gắn Anh/Chị/Em
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {siblings.length === 0 ? (
+                  <p className="text-xs text-stone-400 italic">
+                    Chưa có Anh / Chị / Em liên kết cùng Cha hoặc Mẹ.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {siblings.map((sb) => {
+                      const unlinkKey = `sibling_${sb.id}`;
+                      return (
+                        <div
+                          key={sb.id}
+                          className="flex items-center gap-2 p-2.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectProfile(sb.id)}
+                            className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+                          >
+                            <MemberAvatar member={sb} size="sm" />
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-stone-900 group-hover:text-emerald-900 truncate">
+                                {sb.fullName}
+                              </p>
+                              <p className="text-[11px] text-stone-500 truncate">
+                                {getSiblingRelationLabel(sb)}
+                                {sb.birthYear ? ` · ${sb.birthYear}` : ''}
+                              </p>
+                            </div>
+                          </button>
+                          {canEditDirectly && onUnlinkSibling && (
+                            confirmUnlinkKey === unlinkKey ? (
                               <button
                                 type="button"
                                 disabled={relBusy}
                                 onClick={async () => {
                                   setRelBusy(true);
                                   try {
-                                    const res = await onUnlinkParentChild(
-                                      ch.id,
-                                      parentRoleForChild
-                                    );
-                                    setRelNotice({
-                                      type: res.ok ? 'ok' : 'err',
-                                      text: res.message,
-                                    });
+                                    const res = await onUnlinkSibling(member.id, sb.id);
+                                    setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
                                     setConfirmUnlinkKey(null);
                                   } finally {
                                     setRelBusy(false);
                                   }
                                 }}
-                                className="px-2.5 py-1 rounded bg-rose-700 text-white font-semibold hover:bg-rose-800 cursor-pointer"
+                                className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer shrink-0 no-print"
                               >
-                                Xác nhận
+                                Gỡ
                               </button>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={() => setConfirmUnlinkKey(null)}
-                                className="px-2 py-1 text-stone-600 hover:underline cursor-pointer"
+                                title="Gỡ liên kết Anh/Chị/Em"
+                                aria-label={`Gỡ liên kết ${sb.fullName}`}
+                                onClick={() => setConfirmUnlinkKey(unlinkKey)}
+                                className="p-1.5 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0 no-print"
                               >
-                                Hủy
+                                <Unlink className="w-3.5 h-3.5" />
                               </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-stone-500">Chưa ghi nhận hồ sơ con.</p>
-              )}
-            </section>
-
-            {/* 4. ANH CHỊ EM */}
-            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-serif text-lg font-semibold text-stone-900">
-                  Anh chị em ({siblings.length})
-                </h2>
-                {canEditDirectly && onCreateRelative && (father || mother) && (
-                  <button
-                    type="button"
-                    onClick={() => onCreateRelative(member, 'sibling')}
-                    className="no-print inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-[11px] font-medium text-stone-800 hover:bg-white cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3 text-emerald-900" aria-hidden="true" />
-                    <span>Tạo Anh/Chị/Em</span>
-                  </button>
+                            )
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
-              {siblings.length > 0 ? (
-                <div className="space-y-2">
-                  {siblings.map((sb) =>
-                    renderRelativeLink(sb, getSiblingRelationLabel(sb), '-s')
+
+              {/* 4. CON CÁI */}
+              <div className="space-y-2.5 pt-3 border-t border-[#F0ECE4]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Con cái ({children.length})
+                  </h3>
+                  {canEditDirectly && (
+                    <div className="flex flex-wrap items-center gap-1.5 no-print">
+                      {onLinkParentChild && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowLinkChildBox((p) => !p);
+                            setPickChildId('');
+                            setRelSearchFilter('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D8D1C4] bg-[#FAF8F4] text-[11px] font-medium text-stone-700 hover:bg-white cursor-pointer"
+                        >
+                          <Link2 className="w-3 h-3 text-emerald-900" aria-hidden="true" />
+                          <span>Gắn con có sẵn</span>
+                        </button>
+                      )}
+                      {onCreateRelative && (
+                        <button
+                          type="button"
+                          onClick={() => onCreateRelative(member, 'child')}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-900/25 bg-emerald-50 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <UserPlus className="w-3 h-3" aria-hidden="true" />
+                          <span>Thêm con mới</span>
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
-              ) : (
-                <p className="text-xs text-stone-500">Chưa ghi nhận anh chị em cùng bậc.</p>
-              )}
+
+                {showLinkChildBox && canEditDirectly && onLinkParentChild && (
+                  <div className="rounded-xl border border-emerald-900/25 bg-[#FAF8F4] p-3 space-y-2 text-xs no-print">
+                    <p className="font-semibold text-emerald-950">Gắn Con đã có trong gia phả:</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="search"
+                        value={relSearchFilter}
+                        onChange={(e) => setRelSearchFilter(e.target.value)}
+                        placeholder="Lọc tên..."
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white"
+                      />
+                      <select
+                        value={pickChildId}
+                        onChange={(e) => setPickChildId(e.target.value)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white sm:col-span-2"
+                      >
+                        <option value="">-- Chọn Con --</option>
+                        {filteredRelCandidates
+                          .filter((m) => !children.some((c) => c.id === m.id))
+                          .map((m) => (
+                            <option key={m.id} value={m.id}>
+                              Đời {m.generation} · {m.fullName} ({m.id})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowLinkChildBox(false)}
+                        className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="button"
+                        disabled={relBusy || !pickChildId}
+                        onClick={async () => {
+                          setRelBusy(true);
+                          try {
+                            const parentRole = member.gender === 'female' ? 'mother' : 'father';
+                            const res = await onLinkParentChild(
+                              member.id,
+                              pickChildId,
+                              parentRole,
+                              'ruot'
+                            );
+                            setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
+                            if (res.ok) setShowLinkChildBox(false);
+                          } finally {
+                            setRelBusy(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        Gắn con
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {children.length === 0 ? (
+                  <p className="text-xs text-stone-400 italic">Chưa ghi nhận con cái.</p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {children.map((ch) => {
+                      const unlinkKey = `child_${ch.id}`;
+                      const roleToUnlink: 'father' | 'mother' =
+                        ch.fatherId === member.id ? 'father' : 'mother';
+                      return (
+                        <div
+                          key={ch.id}
+                          className="flex items-center gap-2 p-2.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectProfile(ch.id)}
+                            className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+                          >
+                            <MemberAvatar member={ch} size="sm" />
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-stone-900 group-hover:text-emerald-900 truncate">
+                                {ch.fullName}
+                              </p>
+                              <p className="text-[11px] text-stone-500 truncate">
+                                {ch.gender === 'male' ? 'Con trai' : 'Con gái'}
+                                {ch.birthOrder ? ` thứ ${ch.birthOrder}` : ''}
+                                {ch.birthYear ? ` · ${ch.birthYear}` : ''}
+                              </p>
+                            </div>
+                          </button>
+                          {canEditDirectly && onUnlinkParentChild && (
+                            confirmUnlinkKey === unlinkKey ? (
+                              <button
+                                type="button"
+                                disabled={relBusy}
+                                onClick={async () => {
+                                  setRelBusy(true);
+                                  try {
+                                    const res = await onUnlinkParentChild(ch.id, roleToUnlink);
+                                    setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
+                                    setConfirmUnlinkKey(null);
+                                  } finally {
+                                    setRelBusy(false);
+                                  }
+                                }}
+                                className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer shrink-0 no-print"
+                              >
+                                Gỡ
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                title="Gỡ liên kết con"
+                                aria-label={`Gỡ liên kết ${ch.fullName}`}
+                                onClick={() => setConfirmUnlinkKey(unlinkKey)}
+                                className="p-1.5 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0 no-print"
+                              >
+                                <Unlink className="w-3.5 h-3.5" />
+                              </button>
+                            )
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </section>
           </div>
         </div>
       )}
 
-      {/* TAB 3: DÒNG THỜI GIAN CÁ NHÂN */}
+      {/* ================================================================= */}
+      {/* TAB 2: NGUỒN GỐC (CÂY NGUỒN GỐC TỔ TIÊN CHUẨN GAS)                */}
+      {/* ================================================================= */}
+      {wallTab === 'origin' && (
+        <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 sm:p-6 space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFECE4] pb-3.5">
+            <div>
+              <h2 className="font-serif text-xl font-semibold text-stone-900">
+                Cây Nguồn gốc &amp; Huyết thống trực hệ
+              </h2>
+              <p className="text-xs text-stone-500 mt-0.5">
+                Truy ngược 4 bậc tổ tiên (Cha Mẹ · Ông Bà Nội Ngoại · Cụ Kỵ) và tuyến trực hệ từ Thủy Tổ
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenTree(member.id)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+            >
+              <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Mở Phả đồ đầy đủ</span>
+            </button>
+          </div>
+
+          {/* Tier 3: Cụ Kỵ (Great-Grandparents) */}
+          <div className="space-y-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+              Bậc 3 · Tứ đường Cụ Nội / Ngoại
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {originTree.greatGrandparents.map((slot, idx) => (
+                <React.Fragment key={idx}>
+                  {renderOriginNode(slot.person, slot.label, idx < 4 ? 'amber' : 'stone')}
+                </React.Fragment>
+              ))}
+            </div>
+          </div>
+
+          {/* Tier 2: Ông Bà Nội & Ông Bà Ngoại */}
+          <div className="space-y-2 pt-2 border-t border-[#F0ECE4]">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+              Bậc 2 · Ông Bà Nội &amp; Ông Bà Ngoại
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {renderOriginNode(originTree.paternalGrandfather, 'Ông Nội', 'amber')}
+              {renderOriginNode(originTree.paternalGrandmother, 'Bà Nội', 'amber')}
+              {renderOriginNode(originTree.maternalGrandfather, 'Ông Ngoại', 'stone')}
+              {renderOriginNode(originTree.maternalGrandmother, 'Bà Ngoại', 'stone')}
+            </div>
+          </div>
+
+          {/* Tier 1: Cha & Mẹ */}
+          <div className="space-y-2 pt-2 border-t border-[#F0ECE4]">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+              Bậc 1 · Song thân (Cha &amp; Mẹ)
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl mx-auto">
+              {renderOriginNode(originTree.father, 'Cha', 'emerald')}
+              {renderOriginNode(originTree.mother, 'Mẹ', 'emerald')}
+            </div>
+          </div>
+
+          {/* Tier 0: Current Member */}
+          <div className="pt-2 border-t border-[#F0ECE4] flex justify-center">
+            <div className="w-full max-w-sm rounded-2xl border-2 border-emerald-900 bg-emerald-950 text-white p-3.5 flex items-center gap-3 shadow-sm">
+              <MemberAvatar member={member} size="md" />
+              <div className="min-w-0">
+                <p className="text-[10px] uppercase tracking-wider text-emerald-300 font-semibold">
+                  Hồ sơ đang xem · {doiLabel}
+                </p>
+                <p className="font-serif text-lg font-semibold truncate">{member.fullName}</p>
+                <p className="text-xs text-emerald-100/90 truncate">{member.branch}</p>
+              </div>
+            </div>
+          </div>
+
+          {/* Full Ancestor Lineage Chain from Founder */}
+          {ancestorChain.length >= 2 && (
+            <div className="rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-4 space-y-2">
+              <p className="text-xs font-semibold text-stone-700">
+                Tuyến trực hệ đầy đủ từ Thủy Tổ ({ancestorChain.length} đời):
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {ancestorChain.map((anc, idx) => {
+                  const isCurrent = anc.id === member.id;
+                  const ancDoi = lineageMap[anc.id]?.doiLabel ?? `Đời ${anc.generation}`;
+                  return (
+                    <React.Fragment key={anc.id}>
+                      {idx > 0 && (
+                        <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
+                      )}
+                      {isCurrent ? (
+                        <span className="px-2 py-0.5 rounded bg-emerald-900 text-white font-semibold">
+                          {anc.fullName} ({ancDoi})
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onSelectProfile(anc.id)}
+                          className="px-2 py-0.5 rounded bg-white border border-[#DFD8CA] text-stone-800 hover:border-emerald-900 hover:text-emerald-900 cursor-pointer"
+                        >
+                          {anc.fullName} <span className="text-stone-400">({ancDoi})</span>
+                        </button>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 3: DÒNG THỜI GIAN CÁ NHÂN                                     */}
+      {/* ================================================================= */}
       {wallTab === 'timeline' && (
-        <section className="bg-white border border-[#E6E1D6] rounded-2xl p-6 space-y-5">
-          <div>
+        <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 sm:p-6 space-y-5">
+          <div className="border-b border-[#EFECE4] pb-3">
             <h2 className="font-serif text-xl font-semibold text-stone-900">
-              Dòng thời gian &amp; Dấu mốc của {member.fullName}
+              Dòng thời gian cuộc đời
             </h2>
             <p className="text-xs text-stone-500 mt-0.5">
-              Tổng hợp các cột mốc sinh hạ, hôn nhân, con cái, kỷ niệm ảnh và sự kiện liên quan.
+              Tổng hợp các cột mốc sinh hạ, thành hôn, tư liệu kỷ niệm và sự kiện gắn với {member.fullName}
             </p>
           </div>
 
           {personalTimeline.length === 0 && relatedEvents.length === 0 ? (
-            <p className="text-sm text-stone-500 py-6 text-center">
-              Chưa có cột mốc thời gian nào được ghi nhận cho hồ sơ này.
+            <p className="text-sm text-stone-500 italic py-6 text-center">
+              Chưa có cột mốc năm cụ thể cho hồ sơ này.
             </p>
           ) : (
             <ol className="relative border-l-2 border-emerald-900/20 ml-3 space-y-5 pl-6">
               {personalTimeline.map((item, idx) => (
-                <li key={`${item.year}-${idx}`} className="relative">
-                  <span className="absolute -left-[31px] top-1 w-3.5 h-3.5 rounded-full bg-emerald-900 ring-4 ring-white" />
-                  <div className="flex flex-wrap items-baseline gap-2">
-                    <span className="font-serif text-lg font-semibold text-emerald-950 tabular-nums">
+                <li key={idx} className="relative">
+                  <span className="absolute -left-[31px] top-1.5 w-3 h-3 rounded-full bg-emerald-900 ring-4 ring-white" />
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono font-bold text-emerald-900 tabular-nums">
                       {item.year}
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-emerald-950/[0.06] text-[11px] font-semibold text-emerald-900">
+                    <span className="px-2 py-0.5 rounded bg-[#FAF8F4] border border-[#E6E1D6] text-stone-600 font-medium">
                       {item.label}
                     </span>
                   </div>
-                  <p className="text-sm font-semibold text-stone-900 mt-1">{item.title}</p>
+                  <p className="font-serif text-base font-semibold text-stone-900 mt-1">
+                    {item.title}
+                  </p>
                   {item.detail && <p className="text-xs text-stone-600 mt-0.5">{item.detail}</p>}
-                </li>
-              ))}
-              {relatedEvents.map((ev) => (
-                <li key={ev.id} className="relative">
-                  <span className="absolute -left-[31px] top-1 w-3.5 h-3.5 rounded-full bg-amber-700 ring-4 ring-white" />
-                  <div className="flex flex-wrap items-baseline gap-2">
-                    <span className="text-xs font-semibold text-amber-900">
-                      {ev.lunarDate ? `Âm lịch ${ev.lunarDate}` : `${ev.day}/${ev.month}`}
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-amber-50 text-[11px] font-semibold text-amber-900">
-                      Sự kiện dòng họ
-                    </span>
-                  </div>
-                  <p className="text-sm font-semibold text-stone-900 mt-1">{ev.title}</p>
-                  {ev.description && (
-                    <p className="text-xs text-stone-600 mt-0.5">{ev.description}</p>
-                  )}
                 </li>
               ))}
             </ol>
@@ -2476,571 +2686,1184 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </section>
       )}
 
-      {/* TAB 4: ẢNH & TƯ LIỆU */}
+      {/* ================================================================= */}
+      {/* TAB 4: KHO ẢNH, VIDEO & TƯ LIỆU CÁ NHÂN (CÓ ALBUM RIÊNG + 2-STEP) */}
+      {/* ================================================================= */}
       {wallTab === 'media' && (
-        <section className="bg-white border border-[#E6E1D6] rounded-2xl p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFECE4] pb-3.5">
             <div>
               <h2 className="font-serif text-xl font-semibold text-stone-900">
-                Kho Ảnh, Video &amp; Tài liệu ({memberMedia.length})
+                Kho ảnh, Video &amp; Tư liệu của {member.fullName}
               </h2>
               <p className="text-xs text-stone-500 mt-0.5">
-                {visualMedia.length} ảnh/video · {documentMedia.length} tài liệu đính kèm
+                {memberMedia.length} tư liệu · {memberAlbums.length} Album cá nhân
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 no-print">
+              {filteredMemberMedia.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLightboxId(filteredMemberMedia[0].id);
+                    setSlideshowPlaying(true);
+                    setPinEditMode(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-white cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                  <span>Liveshow</span>
+                </button>
+              )}
+              {canSelfManage && onSaveAlbum && (
+                <button
+                  type="button"
+                  onClick={() => setShowCreateAlbum((p) => !p)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                  <span>Tạo Album</span>
+                </button>
+              )}
               {canSelfManage && onQuickAttachMedia && (
                 <button
                   type="button"
                   onClick={() => {
-                    setShowQuickAttach((prev) => !prev);
-                    setAttachNotice(null);
+                    setEditingMedia(null);
+                    setMediaModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Đính kèm ảnh / tài liệu</span>
+                  <span>Thêm ảnh / Video</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => onOpenGalleryForMember(member.id)}
-                className="px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-emerald-950 hover:bg-stone-50 cursor-pointer"
-              >
-                Mở Thư viện chung →
-              </button>
             </div>
           </div>
 
-          {attachNotice && (
-            <p
+          {mediaFeedback && (
+            <div
               role="status"
-              className="text-xs font-medium text-emerald-950 bg-emerald-50 border border-emerald-900/20 rounded-lg px-3 py-2"
+              className="rounded-xl border border-emerald-900/25 bg-emerald-50/80 px-4 py-2 text-xs font-medium text-emerald-950 flex items-center justify-between gap-2"
             >
-              {attachNotice}
-            </p>
+              <span>{mediaFeedback}</span>
+              <button
+                type="button"
+                onClick={() => setMediaFeedback(null)}
+                className="underline cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
           )}
 
-          {canSelfManage && onQuickAttachMedia && showQuickAttach && (
+          {/* Create Personal Album Form */}
+          {canSelfManage && showCreateAlbum && onSaveAlbum && (
             <form
-              onSubmit={handleQuickAttachSubmit}
-              className="rounded-xl border border-emerald-900/25 bg-[#FAF8F4] p-4 space-y-3"
+              onSubmit={handleCreatePersonalAlbum}
+              className="rounded-xl border border-emerald-900/25 bg-[#FAF8F4] p-4 flex flex-wrap items-end gap-3"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-stone-900">
-                  Thêm tư liệu vào trang hồ sơ {member.fullName}
-                </span>
-                <div className="flex items-center gap-2">
-                  <select
-                    aria-label="Loại tư liệu"
-                    value={attachType}
-                    onChange={(e) => setAttachType(e.target.value as MediaType)}
-                    className="min-h-[32px] px-2 rounded border border-[#D8D1C4] bg-white text-xs text-stone-900"
-                  >
-                    <option value="image">Hình ảnh</option>
-                    <option value="video">Video</option>
-                    <option value="document">Tài liệu (PDF/Drive)</option>
-                  </select>
-                  <select
-                    aria-label="Phạm vi hiển thị tư liệu"
-                    value={attachVisibility}
-                    onChange={(e) => setAttachVisibility(e.target.value as MediaVisibility)}
-                    className="min-h-[32px] px-2 rounded border border-[#D8D1C4] bg-white text-xs text-stone-900"
-                  >
-                    <option value="public">Công khai</option>
-                    <option value="members">Nội bộ dòng họ</option>
-                    <option value="private">Riêng tư</option>
-                  </select>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="flex-1 min-w-[200px] space-y-1">
+                <label htmlFor="personal-album-title" className="block text-xs font-medium text-stone-700">
+                  Tên Album cá nhân *
+                </label>
                 <input
+                  id="personal-album-title"
                   type="text"
                   required
-                  value={attachTitle}
-                  onChange={(e) => setAttachTitle(e.target.value)}
-                  placeholder="Tiêu đề ảnh, video hoặc tài liệu..."
-                  className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
-                />
-                <input
-                  type="url"
-                  required
-                  value={attachUrl}
-                  onChange={(e) => setAttachUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
+                  value={newAlbumTitle}
+                  onChange={(e) => setNewAlbumTitle(e.target.value)}
+                  placeholder="VD: Ảnh gia đình 2026, Kỷ niệm thời trẻ..."
+                  className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
                 />
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  {attachType === 'document' && (
-                    <select
-                      aria-label="Phân loại tài liệu"
-                      value={attachDocCategory}
-                      onChange={(e) => setAttachDocCategory(e.target.value as DocumentCategory)}
-                      className="min-h-[36px] px-2 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
-                    >
-                      {(Object.keys(DOC_CATEGORY_LABELS) as DocumentCategory[]).map((cat) => (
-                        <option key={cat} value={cat}>
-                          {DOC_CATEGORY_LABELS[cat]}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <input
-                    type="number"
-                    min={1800}
-                    max={2100}
-                    value={attachYear}
-                    onChange={(e) => setAttachYear(e.target.value)}
-                    placeholder="Năm chụp / lập"
-                    className="w-32 min-h-[36px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
-                  />
-                </div>
+              <div className="space-y-1">
+                <label htmlFor="personal-album-vis" className="block text-xs font-medium text-stone-700">
+                  Quyền xem Album
+                </label>
+                <select
+                  id="personal-album-vis"
+                  value={newAlbumVis}
+                  onChange={(e) => setNewAlbumVis(e.target.value as MediaVisibility)}
+                  className="min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs"
+                >
+                  <option value="public">Công khai</option>
+                  <option value="members">Gia đình (5 đời)</option>
+                  <option value="private">Riêng tư</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
                 <button
                   type="submit"
-                  disabled={attachSaving}
-                  className="px-4 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                  disabled={albumSaving}
+                  className="min-h-[38px] px-4 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
                 >
-                  {attachSaving ? 'Đang lưu...' : 'Lưu tư liệu'}
+                  {albumSaving ? 'Đang tạo...' : 'Lưu Album'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateAlbum(false)}
+                  className="min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs cursor-pointer"
+                >
+                  Hủy
                 </button>
               </div>
             </form>
           )}
 
-          {visualMedia.length > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-              {visualMedia.map((item) => {
-                const video = isVideoMedia(item);
+          {/* Personal Album Strip + Media Type Filter */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => setSelectedAlbumId('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
+                  selectedAlbumId === 'all'
+                    ? 'bg-emerald-900 text-white'
+                    : 'bg-[#FAF8F4] border border-[#E6E1D6] text-stone-700 hover:bg-stone-100'
+                }`}
+              >
+                Tất cả ({memberMedia.length})
+              </button>
+              {memberAlbums.map((alb) => {
+                const cnt = memberMedia.filter((m) => m.albumId === alb.id).length;
+                const active = selectedAlbumId === alb.id;
                 return (
-                  <button
+                  <div key={alb.id} className="inline-flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAlbumId(alb.id)}
+                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'bg-emerald-900 text-white'
+                          : 'bg-[#FAF8F4] border border-[#E6E1D6] text-stone-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      <FolderOpen className="w-3 h-3 opacity-80" aria-hidden="true" />
+                      <span>
+                        {alb.title} ({cnt})
+                      </span>
+                    </button>
+                    {canSelfManage && onDeleteAlbum && active && (
+                      confirmDeleteAlbumId === alb.id ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onDeleteAlbum(alb.id);
+                            setSelectedAlbumId('all');
+                            setConfirmDeleteAlbumId(null);
+                            setMediaFeedback(`Đã xóa Album "${alb.title}".`);
+                          }}
+                          className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer"
+                        >
+                          Xóa
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`Xóa album ${alb.title}`}
+                          onClick={() => setConfirmDeleteAlbumId(alb.id)}
+                          className="p-1.5 rounded border border-rose-200 text-rose-700 hover:bg-rose-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="inline-flex rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] p-0.5 text-xs font-medium">
+              {(
+                [
+                  { id: 'all', label: 'Tất cả' },
+                  { id: 'image', label: 'Ảnh' },
+                  { id: 'video', label: 'Video' },
+                  { id: 'document', label: 'Tài liệu' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setMediaFilterType(t.id)}
+                  className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                    mediaFilterType === t.id ? 'bg-white text-emerald-900 shadow-xs' : 'text-stone-600'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Personal Media Grid */}
+          {filteredMemberMedia.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#DFD8CA] bg-[#FAF8F4] p-10 text-center space-y-2">
+              <ImageIcon className="w-8 h-8 text-stone-400 mx-auto" aria-hidden="true" />
+              <p className="text-sm font-medium text-stone-700">
+                Chưa có tư liệu nào trong mục này.
+              </p>
+              {canSelfManage && onQuickAttachMedia && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMedia(null);
+                    setMediaModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Tải ảnh / Thêm tư liệu đầu tiên</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredMemberMedia.map((item) => {
+                const doc = isDocumentMedia(item);
+                const video = isVideoMedia(item);
+                const thumb = getMediaThumbnailUrl(item);
+                const pinCount = parseFaceTags(item.faceTagsJson).length;
+                const alb = memberAlbums.find((a) => a.id === item.albumId);
+
+                return (
+                  <article
                     key={item.id}
-                    type="button"
-                    onClick={() => onOpenGalleryForMember(member.id)}
-                    className="group text-left rounded-xl overflow-hidden border border-[#E6E1D6] bg-[#FAF8F4] hover:border-emerald-900/40 transition-colors cursor-pointer"
+                    className="bg-white border border-[#E6E1D6] rounded-xl overflow-hidden flex flex-col hover:border-emerald-900/50 transition-colors"
                   >
-                    <div className="relative aspect-[4/3] bg-stone-200 overflow-hidden">
-                      <img
-                        src={getMediaThumbnailUrl(item) ?? undefined}
-                        alt={item.title}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLightboxId(item.id);
+                        setSlideshowPlaying(false);
+                        setPinEditMode(false);
+                        setPendingPinCoord(null);
+                      }}
+                      className="relative aspect-4/3 bg-stone-900 overflow-hidden group cursor-pointer"
+                    >
+                      {doc ? (
+                        <div className="w-full h-full flex flex-col items-center justify-center p-4 bg-[#FAF6ED] text-amber-900">
+                          <FileText className="w-8 h-8 mb-1.5" aria-hidden="true" />
+                          <span className="text-xs font-semibold">
+                            {formatDocCategoryLabel(item.docCategory)}
+                          </span>
+                        </div>
+                      ) : thumb ? (
+                        <img
+                          src={thumb}
+                          alt={item.title}
+                          loading="lazy"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-stone-900 text-amber-300">
+                          <Film className="w-8 h-8" aria-hidden="true" />
+                        </div>
+                      )}
+
                       {video && (
-                        <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-stone-950/75 text-white text-[10px] font-semibold inline-flex items-center gap-1">
-                          <Film className="w-3 h-3" aria-hidden="true" />
-                          Video
+                        <span className="absolute inset-0 flex items-center justify-center bg-stone-950/25">
+                          <span className="w-11 h-11 rounded-full bg-amber-900/95 text-white flex items-center justify-center shadow-lg">
+                            <Play className="w-5 h-5 fill-current ml-0.5" aria-hidden="true" />
+                          </span>
                         </span>
                       )}
+
+                      {!video && !doc && pinCount > 0 && (
+                        <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-stone-950/75 text-white text-[11px] font-medium inline-flex items-center gap-1">
+                          <MapPin className="w-3 h-3 text-amber-300" aria-hidden="true" />
+                          <span>{pinCount} người</span>
+                        </span>
+                      )}
+
+                      {item.yearTaken && (
+                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-stone-950/75 text-white text-[11px] font-mono">
+                          {item.yearTaken}
+                        </span>
+                      )}
+                    </button>
+
+                    <div className="p-3.5 flex-1 flex flex-col justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
+                                item.visibility === 'private'
+                                  ? 'bg-rose-50 text-rose-800 border border-rose-200'
+                                  : item.visibility === 'members'
+                                    ? 'bg-sky-50 text-sky-900 border border-sky-200'
+                                    : 'bg-stone-100 text-stone-600'
+                              }`}
+                            >
+                              {item.visibility === 'private' ? (
+                                <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                              ) : item.visibility === 'members' ? (
+                                <Users className="w-2.5 h-2.5" aria-hidden="true" />
+                              ) : (
+                                <Globe className="w-2.5 h-2.5" aria-hidden="true" />
+                              )}
+                              <span>{VISIBILITY_LABELS[item.visibility ?? 'public']}</span>
+                            </span>
+                            {alb && (
+                              <span className="text-[11px] font-medium text-amber-900 truncate">
+                                {alb.title}
+                              </span>
+                            )}
+                          </div>
+
+                          {canSelfManage && (
+                            <div className="flex items-center gap-1 shrink-0 no-print">
+                              {onQuickAttachMedia && (
+                                <button
+                                  type="button"
+                                  aria-label={`Sửa ${item.title}`}
+                                  onClick={() => {
+                                    setEditingMedia(item);
+                                    setMediaModalOpen(true);
+                                  }}
+                                  className="p-1 rounded text-stone-500 hover:text-emerald-900 hover:bg-stone-100 cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {onDeleteMedia && (
+                                confirmDeleteMediaId === item.id ? (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await onDeleteMedia(item.id);
+                                      setConfirmDeleteMediaId(null);
+                                      setMediaFeedback(`Đã xóa "${item.title}".`);
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer"
+                                  >
+                                    Xóa
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    aria-label={`Xóa ${item.title}`}
+                                    onClick={() => setConfirmDeleteMediaId(item.id)}
+                                    className="p-1 rounded text-stone-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <p className="font-serif text-sm font-semibold text-stone-900 line-clamp-1">
+                          {item.title}
+                        </p>
+                        {item.caption && (
+                          <p className="text-xs text-stone-600 line-clamp-2">{item.caption}</p>
+                        )}
+                      </div>
                     </div>
-                    <div className="p-2.5">
-                      <p className="text-xs font-semibold text-stone-900 truncate">{item.title}</p>
-                      <p className="text-[11px] text-stone-500 mt-0.5">
-                        {item.yearTaken ? `Năm ${item.yearTaken}` : 'Tư liệu dòng họ'}
-                      </p>
-                    </div>
-                  </button>
+                  </article>
                 );
               })}
             </div>
           )}
-
-          {documentMedia.length > 0 && (
-            <div className="space-y-2 pt-3 border-t border-[#EFECE4]">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-                Tài liệu &amp; Văn bản đính kèm ({documentMedia.length})
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {documentMedia.map((docItem) => (
-                  <a
-                    key={docItem.id}
-                    href={docItem.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center gap-3 p-3 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] hover:bg-white hover:border-emerald-900/40 transition-colors"
-                  >
-                    <FileText className="w-5 h-5 text-emerald-900 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-stone-900 truncate">{docItem.title}</p>
-                      <p className="text-[11px] text-stone-500 truncate">
-                        {formatDocCategoryLabel(docItem.docCategory)}
-                        {docItem.yearTaken ? ` · ${docItem.yearTaken}` : ''}
-                      </p>
-                    </div>
-                    <ExternalLink className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
-                  </a>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {memberMedia.length === 0 && (
-            <div className="py-10 text-center space-y-2">
-              <ImageIcon className="w-8 h-8 text-stone-300 mx-auto" aria-hidden="true" />
-              <p className="text-sm text-stone-500">Chưa có ảnh hoặc tài liệu nào gắn với hồ sơ này.</p>
-            </div>
-          )}
         </section>
       )}
 
-      {/* TAB 5: QUẢN LÝ HỒ SƠ (4-Tier Self-Edit / Manager / Admin / Verification Flow) */}
-      {wallTab === 'manage' && (
-        <section
-          data-testid="profile-manage-panel"
-          className="bg-white border border-[#E6E1D6] rounded-2xl p-6 space-y-6"
+      {/* ================================================================= */}
+      {/* COMPREHENSIVE EDIT PROFILE MODAL (ALL PUBLIC + GAS PII FIELDS)    */}
+      {/* ================================================================= */}
+      {showEditModal && canSelfManage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Chỉnh sửa hồ sơ ${member.fullName}`}
+          className="fixed inset-0 z-70 bg-stone-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 no-print"
         >
-          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EFECE4] pb-4">
-            <div>
-              <h2 className="font-serif text-xl font-semibold text-stone-900">
-                Quản lý Hồ sơ &amp; Quyền cập nhật
-              </h2>
-              <p className="text-xs text-stone-600 mt-0.5">
-                Vai trò hiện tại của bạn:{' '}
-                <strong className="text-emerald-950">{formatRoleTierLabel(roleTier)}</strong>
-                {isOwnVerifiedProfile ? ' · Chính chủ hồ sơ này' : ''}
-              </p>
-            </div>
-
-            {canEditDirectly && (
-              <div className="flex flex-wrap items-center gap-2">
-                {onAddNewMember && (
-                  <button
-                    type="button"
-                    onClick={onAddNewMember}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-900/30 bg-emerald-50 text-emerald-950 text-xs font-semibold hover:bg-emerald-100 cursor-pointer"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Thêm thành viên mới</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onEditMember(member)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
-                >
-                  <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Mở trình sửa Gia phả đầy đủ</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {!isSignedIn ? (
-            <div className="rounded-xl border border-emerald-900/20 bg-emerald-950/[0.03] p-5 space-y-3">
-              <p className="font-serif text-lg font-semibold text-stone-900">
-                Đăng nhập để quản lý hồ sơ cá nhân của bạn
-              </p>
-              <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
-                Thành viên dòng họ sau khi đăng nhập bằng Gmail và được Ban Quản trị/Quản lý xác minh chính chủ có thể tự cập nhật ảnh bìa, ảnh đại diện, tiểu sử, quá trình công tác và thông tin liên hệ của mình ngay trên trang này.
-              </p>
-              {onSignIn && (
-                <button
-                  type="button"
-                  onClick={() => void onSignIn()}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-900 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 cursor-pointer"
-                >
-                  <LogIn className="w-4 h-4" aria-hidden="true" />
-                  <span>Đăng nhập bằng tài khoản Google</span>
-                </button>
-              )}
-            </div>
-          ) : !canSelfManage ? (
-            <div className="rounded-xl border border-amber-900/25 bg-amber-50/60 p-5 space-y-3">
-              <p className="font-serif text-lg font-semibold text-stone-900">
-                {myMemberId
-                  ? 'Bạn đang xem hồ sơ của thành viên khác'
-                  : 'Tài khoản của bạn chưa được xác minh chính chủ'}
-              </p>
-              <p className="text-xs sm:text-sm text-stone-700 leading-relaxed">
-                {myMemberId
-                  ? 'Với vai trò Người dùng, bạn có toàn quyền chỉnh sửa trang hồ sơ chính chủ của mình. Đối với hồ sơ của người thân khác, bạn có thể gửi Đề xuất hiệu đính ở mục Giới thiệu để Ban Quản lý duyệt.'
-                  : 'Hãy gửi yêu cầu xác minh chính chủ gắn tài khoản Gmail với hồ sơ của bạn trong dòng họ. Sau khi Quản lý hoặc Admin duyệt, bạn sẽ mở khóa quyền tự quản lý trang hồ sơ cá nhân.'}
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                {myMemberId ? (
-                  <button
-                    type="button"
-                    onClick={() => onSelectProfile(myMemberId)}
-                    className="px-4 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
-                  >
-                    Chuyển tới Hồ sơ của tôi
-                  </button>
-                ) : (
-                  onOpenVerification && (
-                    <button
-                      type="button"
-                      onClick={onOpenVerification}
-                      className="px-4 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
-                    >
-                      Gửi yêu cầu xác minh chính chủ
-                    </button>
-                  )
-                )}
-              </div>
-            </div>
-          ) : (
-            <form onSubmit={handleSelfSave} className="space-y-4">
-              {selfNotice && (
-                <p
-                  role="status"
-                  className="text-xs font-medium text-emerald-950 bg-emerald-50 border border-emerald-900/20 rounded-lg px-3.5 py-2.5"
-                >
-                  {selfNotice}
+          <div className="bg-white border border-[#DFD8CA] rounded-2xl w-full max-w-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#EFECE4] bg-[#FAF8F4] flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-serif text-xl font-semibold text-stone-900">
+                  Chỉnh sửa thông tin tổng thể · {member.fullName}
+                </h3>
+                <p className="text-xs text-stone-500">
+                  Mã hồ sơ: <span className="font-mono">{member.id}</span> · Cập nhật cả thông tin công khai và liên hệ riêng tư
                 </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEditModal(false)}
+                aria-label="Đóng cửa sổ sửa hồ sơ"
+                className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-stone-600 hover:bg-stone-200/70 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              id="profile-comprehensive-edit-form"
+              onSubmit={handleSaveProfileModal}
+              className="flex-1 overflow-y-auto p-5 space-y-5"
+            >
+              {modalNotice && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-900">
+                  {modalNotice}
+                </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-stone-700">Tên tự / Tên khác</span>
+              {/* Avatar & Cover Picker (Upload / Kho ảnh — NO raw URL paste!) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-[#EFECE4] bg-[#FAF8F4] p-3.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <MemberAvatar
+                      member={{ ...member, photoUrl: draftPhotoUrl || undefined }}
+                      size="md"
+                    />
+                    <div>
+                      <p className="text-xs font-semibold text-stone-900">Ảnh đại diện</p>
+                      <p className="text-[11px] text-stone-500">Tải từ máy hoặc Kho ảnh</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPhotoPickerState({ open: true, target: 'avatar', mode: 'modalDraft' })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                  >
+                    Đổi ảnh
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <img
+                      src={draftCoverUrl || coverImage}
+                      alt="Ảnh bìa"
+                      className="w-16 h-11 rounded-lg object-cover border border-[#D8D1C4]"
+                    />
+                    <div>
+                      <p className="text-xs font-semibold text-stone-900">Ảnh bìa gia đình</p>
+                      <p className="text-[11px] text-stone-500">Tải từ máy hoặc Kho ảnh</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPhotoPickerState({ open: true, target: 'cover', mode: 'modalDraft' })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                  >
+                    Đổi bìa
+                  </button>
+                </div>
+              </div>
+
+              {/* Public Identity Fields */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <label className="sm:col-span-2 space-y-1">
+                  <span className="font-medium text-stone-700">Họ và tên *</span>
+                  <input
+                    type="text"
+                    required
+                    value={draftFullName}
+                    onChange={(e) => setDraftFullName(e.target.value)}
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-stone-700">Tên húy / Tên tự</span>
                   <input
                     type="text"
                     value={draftOtherName}
                     onChange={(e) => setDraftOtherName(e.target.value)}
-                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FCFBF8] text-xs text-stone-900"
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                   />
                 </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-stone-700">Ngày sinh đầy đủ</span>
+
+                <label className="space-y-1">
+                  <span className="font-medium text-stone-700">Giới tính</span>
+                  <select
+                    value={draftGender}
+                    onChange={(e) => setDraftGender(e.target.value as 'male' | 'female')}
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                  >
+                    <option value="male">Nam</option>
+                    <option value="female">Nữ</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-stone-700">Đời thứ</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={40}
+                    value={draftGeneration}
+                    onChange={(e) => setDraftGeneration(e.target.value)}
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-stone-700">Chi nhánh</span>
+                  <input
+                    type="text"
+                    value={draftBranch}
+                    onChange={(e) => setDraftBranch(e.target.value)}
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="font-medium text-stone-700">Ngày sinh (dd/mm/yyyy)</span>
                   <input
                     type="text"
                     value={draftBirthDate}
                     onChange={(e) => setDraftBirthDate(e.target.value)}
-                    placeholder="dd/mm/yyyy"
-                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FCFBF8] text-xs text-stone-900"
+                    placeholder="VD: 15/08/1986"
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                   />
                 </label>
-                <div className="space-y-1">
-                  <span className="text-xs font-medium text-stone-700">
-                    Ảnh đại diện (Tải từ máy, Kho ảnh hoặc Link)
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={draftPhotoUrl.startsWith('data:') ? '(Ảnh nén đã chọn từ thiết bị)' : draftPhotoUrl}
-                      onChange={(e) => setDraftPhotoUrl(e.target.value)}
-                      placeholder="https://... hoặc nhấn Chọn ảnh"
-                      className="flex-1 min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FCFBF8] text-xs text-stone-900"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPhotoPickerState({ open: true, target: 'avatar', mode: 'draft' })
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 min-h-[38px] rounded-lg border border-emerald-900/30 bg-emerald-50 text-emerald-950 text-xs font-semibold hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Chọn / Tải</span>
-                    </button>
-                  </div>
-                </div>
-                <div className="space-y-1">
-                  <span className="text-xs font-medium text-stone-700">
-                    Ảnh bìa tường hồ sơ (Tải từ máy, Kho ảnh hoặc Link)
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={draftCoverUrl.startsWith('data:') ? '(Ảnh bìa nén đã chọn từ thiết bị)' : draftCoverUrl}
-                      onChange={(e) => setDraftCoverUrl(e.target.value)}
-                      placeholder="https://... hoặc nhấn Chọn ảnh"
-                      className="flex-1 min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FCFBF8] text-xs text-stone-900"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPhotoPickerState({ open: true, target: 'cover', mode: 'draft' })
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 min-h-[38px] rounded-lg border border-emerald-900/30 bg-emerald-50 text-emerald-950 text-xs font-semibold hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Chọn / Tải</span>
-                    </button>
-                  </div>
-                </div>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-stone-700">Quê quán</span>
+                <label className="space-y-1">
+                  <span className="font-medium text-stone-700">Năm sinh</span>
                   <input
-                    type="text"
-                    value={draftHometown}
-                    onChange={(e) => setDraftHometown(e.target.value)}
-                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FCFBF8] text-xs text-stone-900"
+                    type="number"
+                    value={draftBirthYear}
+                    onChange={(e) => setDraftBirthYear(e.target.value)}
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm tabular-nums"
                   />
                 </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-stone-700">Nơi sinh</span>
+                <label className="space-y-1">
+                  <span className="font-medium text-stone-700">Con thứ mấy</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={draftBirthOrder}
+                    onChange={(e) => setDraftBirthOrder(e.target.value)}
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm tabular-nums"
+                  />
+                </label>
+
+                <div className="sm:col-span-3 flex items-center gap-4 py-1">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draftIsLiving}
+                      onChange={(e) => setDraftIsLiving(e.target.checked)}
+                      className="rounded border-[#D8D1C4]"
+                    />
+                    <span className="font-medium text-stone-800">Thành viên hiện đang còn sống</span>
+                  </label>
+                </div>
+
+                {!draftIsLiving && (
+                  <>
+                    <label className="space-y-1">
+                      <span className="font-medium text-stone-700">Năm mất</span>
+                      <input
+                        type="number"
+                        value={draftDeathYear}
+                        onChange={(e) => setDraftDeathYear(e.target.value)}
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-medium text-stone-700">Ngày giỗ Âm lịch (dd/mm)</span>
+                      <input
+                        type="text"
+                        value={draftLunarMemorial}
+                        onChange={(e) => setDraftLunarMemorial(e.target.value)}
+                        placeholder="VD: 15/07"
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-medium text-stone-700">Nơi an táng</span>
+                      <input
+                        type="text"
+                        value={draftBurialPlace}
+                        onChange={(e) => setDraftBurialPlace(e.target.value)}
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                      />
+                    </label>
+                  </>
+                )}
+
+                <label className="space-y-1">
+                  <span className="font-medium text-stone-700">Nơi sinh</span>
                   <input
                     type="text"
                     value={draftBirthPlace}
                     onChange={(e) => setDraftBirthPlace(e.target.value)}
-                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FCFBF8] text-xs text-stone-900"
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                   />
                 </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-stone-700">Tỉnh / Thành phố cư trú</span>
+                <label className="space-y-1">
+                  <span className="font-medium text-stone-700">Quê quán</span>
+                  <input
+                    type="text"
+                    value={draftHometown}
+                    onChange={(e) => setDraftHometown(e.target.value)}
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-stone-700">Tỉnh / Thành phố</span>
                   <input
                     type="text"
                     value={draftProvince}
                     onChange={(e) => setDraftProvince(e.target.value)}
-                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FCFBF8] text-xs text-stone-900"
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                   />
                 </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-stone-700">Nghề nghiệp / Vai trò</span>
+
+                <label className="sm:col-span-3 space-y-1">
+                  <span className="font-medium text-stone-700">Nghề nghiệp / Học vấn</span>
                   <input
                     type="text"
                     value={draftOccupation}
                     onChange={(e) => setDraftOccupation(e.target.value)}
-                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FCFBF8] text-xs text-stone-900"
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                  />
+                </label>
+                <label className="sm:col-span-3 space-y-1">
+                  <span className="font-medium text-stone-700">Tiểu sử / Ghi chú công khai</span>
+                  <textarea
+                    rows={3}
+                    value={draftBio}
+                    onChange={(e) => setDraftBio(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-[#D8D1C4] text-sm"
+                  />
+                </label>
+                <label className="sm:col-span-3 space-y-1">
+                  <span className="font-medium text-stone-700">Quá trình công tác / Thành tích</span>
+                  <textarea
+                    rows={2}
+                    value={draftCareer}
+                    onChange={(e) => setDraftCareer(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-[#D8D1C4] text-sm"
                   />
                 </label>
               </div>
 
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-stone-700">Quá trình công tác</span>
-                <textarea
-                  rows={2}
-                  value={draftCareer}
-                  onChange={(e) => setDraftCareer(e.target.value)}
-                  className="w-full p-3 rounded-lg border border-[#D8D1C4] bg-[#FCFBF8] text-xs text-stone-900"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-stone-700">Tiểu sử &amp; Giới thiệu bản thân</span>
-                <textarea
-                  rows={3}
-                  value={draftBio}
-                  onChange={(e) => setDraftBio(e.target.value)}
-                  className="w-full p-3 rounded-lg border border-[#D8D1C4] bg-[#FCFBF8] text-xs text-stone-900"
-                />
-              </label>
-
-              {/* Private PII Self-Edit Section */}
-              <div className="rounded-xl border border-[#DFD8CA] bg-[#FAF8F4] p-4 space-y-3">
-                <p className="text-xs font-semibold text-stone-800 flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5 text-amber-900" aria-hidden="true" />
-                  <span>Thông tin liên hệ bảo mật (chỉ Chính chủ &amp; Ban Quản lý/Admin thấy)</span>
+              {/* Private PII Fields */}
+              <div className="rounded-xl border border-emerald-900/20 bg-emerald-50/40 p-4 space-y-3 text-xs">
+                <p className="font-semibold text-emerald-950 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Thông tin liên hệ riêng tư (Bảo mật nội bộ)</span>
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-medium text-stone-600">Số điện thoại</span>
+                  <label className="space-y-1">
+                    <span className="font-medium text-stone-700">Số điện thoại / Zalo</span>
                     <input
                       type="tel"
                       value={draftPhone}
                       onChange={(e) => setDraftPhone(e.target.value)}
-                      placeholder="09xx xxx xxx"
-                      className="w-full min-h-[36px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
                     />
                   </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-medium text-stone-600">Gmail / Email liên hệ</span>
+                  <label className="space-y-1">
+                    <span className="font-medium text-stone-700">Email</span>
                     <input
                       type="email"
                       value={draftEmail}
                       onChange={(e) => setDraftEmail(e.target.value)}
-                      placeholder="ten@gmail.com"
-                      className="w-full min-h-[36px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
                     />
                   </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-medium text-stone-600">Số CCCD</span>
+                  <label className="space-y-1">
+                    <span className="font-medium text-stone-700">Số CCCD / CMND</span>
                     <input
                       type="text"
                       value={draftCccd}
                       onChange={(e) => setDraftCccd(e.target.value)}
-                      className="w-full min-h-[36px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
                     />
                   </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-medium text-stone-600">Địa chỉ chi tiết</span>
+                  <label className="space-y-1">
+                    <span className="font-medium text-stone-700">Địa chỉ chi tiết</span>
                     <input
                       type="text"
                       value={draftAddress}
                       onChange={(e) => setDraftAddress(e.target.value)}
-                      className="w-full min-h-[36px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                    />
+                  </label>
+                  <label className="sm:col-span-2 space-y-1">
+                    <span className="font-medium text-stone-700">Ghi chú nội bộ</span>
+                    <input
+                      type="text"
+                      value={draftInternalNotes}
+                      onChange={(e) => setDraftInternalNotes(e.target.value)}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
                     />
                   </label>
                 </div>
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-medium text-stone-600">Ghi chú nội bộ</span>
-                  <input
-                    type="text"
-                    value={draftInternalNotes}
-                    onChange={(e) => setDraftInternalNotes(e.target.value)}
-                    className="w-full min-h-[36px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
-                  />
-                </label>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                <button
-                  type="submit"
-                  disabled={selfSaving}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-900 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
-                >
-                  <Save className="w-4 h-4" aria-hidden="true" />
-                  <span>{selfSaving ? 'Đang lưu...' : 'Lưu thay đổi hồ sơ'}</span>
-                </button>
-
-                {canEditDirectly && onDeleteMember && (
-                  <div>
-                    {!confirmSoftDelete ? (
+              {/* Danger Zone: Soft Delete (for Editors within scope / Manager / Admin) */}
+              {canEditDirectly && onDeleteMember && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-rose-900">
+                    Xóa mềm hồ sơ này khỏi danh sách hiển thị (vẫn có thể khôi phục từ Nhật ký / Admin).
+                  </span>
+                  {!confirmSoftDelete ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmSoftDelete(true)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-rose-300 bg-white text-rose-700 font-semibold hover:bg-rose-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Xóa hồ sơ</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setConfirmSoftDelete(true)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-200 text-rose-800 text-xs font-medium hover:bg-rose-50 cursor-pointer"
+                        disabled={deleting}
+                        onClick={() => void handleConfirmSoftDelete()}
+                        className="px-3 py-1.5 rounded-lg bg-rose-700 text-white font-semibold cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Xóa mềm hồ sơ (Thùng rác)</span>
+                        {deleting ? 'Đang xóa...' : 'Xác nhận xóa mềm'}
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmSoftDelete(false)}
+                        className="px-2 py-1 text-stone-600 hover:underline cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </form>
+
+            <div className="px-5 py-3.5 border-t border-[#EFECE4] bg-[#FAF8F4] flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowEditModal(false)}
+                className="px-4 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                form="profile-comprehensive-edit-form"
+                disabled={modalSaving}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{modalSaving ? 'Đang lưu...' : 'Lưu thay đổi hồ sơ'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2-Step Personal Media Add/Edit Modal (WITH Personal Albums!) */}
+      {mediaModalOpen && onQuickAttachMedia && (
+        <MediaUploadModal
+          editingItem={editingMedia}
+          ownerMemberId={member.id}
+          showAlbumField={true}
+          albums={memberAlbums}
+          defaultAlbumId={selectedAlbumId !== 'all' ? selectedAlbumId : ''}
+          allMedia={allMedia ?? memberMedia}
+          members={members}
+          storageConfig={storageConfig}
+          canManage={canEditDirectly}
+          verifiedMemberId={myMemberId}
+          onSaveMedia={onQuickAttachMedia}
+          onClose={() => {
+            setMediaModalOpen(false);
+            setEditingMedia(null);
+          }}
+          onSavedFeedback={(msg) => setMediaFeedback(msg)}
+        />
+      )}
+
+      {/* Personal Kho ảnh Lightbox with Liveshow & Face-Tagging */}
+      {lightboxItem && lightboxPlayback && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxItem.title}
+          className="fixed inset-0 z-70 bg-stone-950/90 flex items-center justify-center p-2.5 sm:p-5 no-print"
+        >
+          <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-[#E6E1D6]">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-stone-500 tabular-nums">
+                  {lightboxIndex + 1} / {filteredMemberMedia.length}
+                  {lightboxItem.yearTaken ? ` · Năm ${lightboxItem.yearTaken}` : ''}
+                  {slideshowPlaying ? ' · Đang trình chiếu Liveshow' : ''}
+                </p>
+                <h3 className="font-serif text-base sm:text-lg font-semibold text-stone-900 truncate">
+                  {lightboxItem.title}
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {filteredMemberMedia.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPinEditMode(false);
+                      setSlideshowPlaying((p) => !p);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                      slideshowPlaying
+                        ? 'bg-emerald-900 text-white'
+                        : 'border border-[#D8D1C4] bg-[#FAF8F4] text-stone-800'
+                    }`}
+                  >
+                    {slideshowPlaying ? (
+                      <Pause className="w-3.5 h-3.5" aria-hidden="true" />
                     ) : (
-                      <div className="inline-flex items-center gap-2 bg-rose-50 border border-rose-200 rounded-lg px-3 py-1.5 text-xs">
-                        <span className="text-rose-900 font-medium">Chuyển vào thùng rác?</span>
+                      <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {slideshowPlaying ? 'Dừng' : 'Liveshow'}
+                    </span>
+                  </button>
+                )}
+                {!lightboxPlayback.isVideo && !isDocumentMedia(lightboxItem) && lightboxPins.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowFaceTags((p) => !p)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium cursor-pointer"
+                  >
+                    {showFaceTags ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span className="hidden sm:inline">{lightboxPins.length}</span>
+                  </button>
+                )}
+                {canSelfManage && !lightboxPlayback.isVideo && !isDocumentMedia(lightboxItem) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSlideshowPlaying(false);
+                      setPinEditMode((p) => !p);
+                      setPendingPinCoord(null);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                      pinEditMode
+                        ? 'bg-amber-900 text-white'
+                        : 'border border-[#D8D1C4] bg-white text-stone-800'
+                    }`}
+                  >
+                    <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{pinEditMode ? 'Xong' : 'Gắn người'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLightboxId(null);
+                    setSlideshowPlaying(false);
+                    setPinEditMode(false);
+                  }}
+                  aria-label="Đóng xem phóng to"
+                  className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-stone-600 hover:bg-stone-100 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="relative bg-stone-950 flex items-center justify-center min-h-[260px] max-h-[58vh] overflow-hidden">
+              {filteredMemberMedia.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Ảnh trước"
+                    onClick={() => {
+                      const prevIdx =
+                        (lightboxIndex - 1 + filteredMemberMedia.length) %
+                        filteredMemberMedia.length;
+                      setLightboxId(filteredMemberMedia[prevIdx].id);
+                      setPendingPinCoord(null);
+                    }}
+                    className="absolute left-2 z-20 w-10 h-10 rounded-full bg-stone-950/70 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Ảnh tiếp theo"
+                    onClick={() => {
+                      const nextIdx = (lightboxIndex + 1) % filteredMemberMedia.length;
+                      setLightboxId(filteredMemberMedia[nextIdx].id);
+                      setPendingPinCoord(null);
+                    }}
+                    className="absolute right-2 z-20 w-10 h-10 rounded-full bg-stone-950/70 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                </>
+              )}
+
+              {isDocumentMedia(lightboxItem) ? (
+                (() => {
+                  const previewEmbed = getDocumentPreviewUrl(lightboxItem.url);
+                  const safeDocUrl = sanitizeExternalUrl(lightboxItem.url);
+                  return previewEmbed ? (
+                    <iframe
+                      src={previewEmbed}
+                      title={lightboxItem.title}
+                      className="w-full h-[54vh] border-0 bg-white"
+                    />
+                  ) : (
+                    <div className="p-8 text-center text-white space-y-3">
+                      <FileText className="w-10 h-10 text-amber-300 mx-auto" />
+                      <p className="text-sm">{detectDocumentFormat(lightboxItem.url)}</p>
+                      {safeDocUrl && (
+                        <a
+                          href={safeDocUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-800 text-white text-xs"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Mở tài liệu gốc
+                        </a>
+                      )}
+                    </div>
+                  );
+                })()
+              ) : lightboxPlayback.isVideo ? (
+                lightboxPlayback.kind === 'youtube' || lightboxPlayback.kind === 'drive' ? (
+                  <iframe
+                    src={lightboxPlayback.embedUrl}
+                    title={lightboxItem.title}
+                    allowFullScreen
+                    className="w-full aspect-video max-h-[58vh] border-0"
+                  />
+                ) : lightboxPlayback.kind === 'html5' && lightboxPlayback.directUrl ? (
+                  <video src={lightboxPlayback.directUrl} controls className="max-h-[58vh] w-full" />
+                ) : (
+                  <div className="p-8 text-center text-white">
+                    <a
+                      href={lightboxPlayback.watchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-4 py-2 rounded-lg bg-amber-800 text-white text-xs"
+                    >
+                      Mở nguồn Video
+                    </a>
+                  </div>
+                )
+              ) : (
+                <div
+                  onClick={handleImageClickForPin}
+                  className={`relative inline-block max-h-[58vh] ${
+                    pinEditMode ? 'cursor-crosshair' : ''
+                  }`}
+                >
+                  <img
+                    src={lightboxItem.url}
+                    alt={lightboxItem.title}
+                    className="max-h-[58vh] w-auto object-contain select-none"
+                  />
+                  {showFaceTags &&
+                    lightboxPins.map((pin) => {
+                      const matched = getMemberById(members, pin.id);
+                      return (
+                        <div
+                          key={pin.id}
+                          style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
+                          className="absolute -translate-x-1/2 -translate-y-1/2 z-10"
+                        >
+                          <div className="flex items-center gap-1 px-2 py-0.5 rounded bg-stone-950/85 border border-amber-300/70 text-white text-[11px] font-medium whitespace-nowrap shadow-md">
+                            {matched ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setLightboxId(null);
+                                  onSelectProfile(matched.id);
+                                }}
+                                className="hover:underline cursor-pointer"
+                              >
+                                {matched.fullName}
+                              </button>
+                            ) : (
+                              <span>{pin.name}</span>
+                            )}
+                            {pinEditMode && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleRemovePin(pin.id);
+                                }}
+                                className="text-red-300 cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  {pendingPinCoord && (
+                    <div
+                      style={{ left: `${pendingPinCoord.x}%`, top: `${pendingPinCoord.y}%` }}
+                      className="absolute -translate-x-1/2 -translate-y-1/2 z-20 w-4 h-4 rounded-full bg-amber-400 border-2 border-white shadow-lg"
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+
+            {canSelfManage && pinEditMode && !lightboxPlayback.isVideo && (
+              <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 space-y-2 text-xs">
+                {pendingPinCoord ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-amber-950">Gắn nhãn tại điểm đã chạm:</span>
+                      <div className="inline-flex rounded-lg border border-amber-300 bg-white p-0.5">
                         <button
                           type="button"
-                          disabled={deleting}
-                          onClick={handleConfirmSoftDelete}
-                          className="px-2.5 py-1 rounded bg-rose-700 text-white font-semibold hover:bg-rose-800 cursor-pointer"
+                          onClick={() => setPinMode('member')}
+                          className={`px-2 py-0.5 rounded text-[11px] cursor-pointer ${
+                            pinMode === 'member' ? 'bg-emerald-900 text-white' : 'text-stone-700'
+                          }`}
                         >
-                          {deleting ? 'Đang xóa...' : 'Xác nhận'}
+                          Trong gia phả
                         </button>
                         <button
                           type="button"
-                          onClick={() => setConfirmSoftDelete(false)}
-                          className="px-2 py-1 text-stone-600 hover:underline cursor-pointer"
+                          onClick={() => setPinMode('custom')}
+                          className={`px-2 py-0.5 rounded text-[11px] cursor-pointer ${
+                            pinMode === 'custom' ? 'bg-emerald-900 text-white' : 'text-stone-700'
+                          }`}
                         >
-                          Hủy
+                          Tên tự do
+                        </button>
+                      </div>
+                    </div>
+                    {pinMode === 'member' ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="search"
+                          value={pinMemberSearch}
+                          onChange={(e) => {
+                            setPinMemberSearch(e.target.value);
+                            const q = normalizeVietnamese(e.target.value.trim());
+                            const first = members.find(
+                              (m) =>
+                                !m.isDeleted &&
+                                normalizeVietnamese(`${m.fullName} ${m.id}`).includes(q)
+                            );
+                            if (first) setPinMemberPickId(first.id);
+                          }}
+                          placeholder="Tìm tên..."
+                          className="min-h-[32px] w-40 px-2.5 rounded border border-[#D8D1C4] bg-white"
+                        />
+                        <select
+                          value={pinMemberPickId}
+                          onChange={(e) => setPinMemberPickId(e.target.value)}
+                          className="min-h-[32px] flex-1 px-2.5 rounded border border-[#D8D1C4] bg-white"
+                        >
+                          {pinMemberSuggestions.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              Đời {m.generation} · {m.fullName}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => void handleConfirmAddPin()}
+                          className="px-3 py-1.5 rounded bg-emerald-900 text-white font-semibold cursor-pointer"
+                        >
+                          Lưu ghim
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={pinCustomName}
+                          onChange={(e) => setPinCustomName(e.target.value)}
+                          placeholder="Nhập tên người..."
+                          className="min-h-[32px] flex-1 px-2.5 rounded border border-[#D8D1C4] bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleConfirmAddPin()}
+                          disabled={!pinCustomName.trim()}
+                          className="px-3 py-1.5 rounded bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                        >
+                          Gắn tên
                         </button>
                       </div>
                     )}
-                  </div>
+                  </>
+                ) : (
+                  <span className="text-amber-950">
+                    Chạm trực tiếp vào khuôn mặt trên ảnh để gắn người trong gia phả hoặc tên tự do.
+                  </span>
                 )}
               </div>
-            </form>
-          )}
-        </section>
+            )}
+
+            <div className="p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="space-y-1 min-w-0">
+                {lightboxItem.caption && (
+                  <p className="text-sm text-stone-700">{lightboxItem.caption}</p>
+                )}
+                <p className="text-stone-500">
+                  Quyền xem: <strong>{VISIBILITY_LABELS[lightboxItem.visibility ?? 'public']}</strong>
+                </p>
+              </div>
+              {canSelfManage && canUseAsProfileImage(lightboxItem) && onQuickChangePhoto && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onQuickChangePhoto(member.id, 'avatar', lightboxItem.url, false);
+                      setMediaFeedback('Đã đặt làm Ảnh đại diện hồ sơ.');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] font-medium cursor-pointer"
+                  >
+                    <UserCheck className="w-3.5 h-3.5 text-emerald-900" />
+                    <span>Đặt ảnh đại diện</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onQuickChangePhoto(member.id, 'cover', lightboxItem.url, false);
+                      setMediaFeedback('Đã đặt làm Ảnh bìa hồ sơ.');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] font-medium cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-900" />
+                    <span>Đặt ảnh bìa</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
-      {/* Unified Photo Picker Modal (Device Upload + Clan Library + Smart Drive/R2 Link) */}
-      <PhotoPickerModal
-        open={photoPickerState.open}
-        target={photoPickerState.target}
-        memberId={member.id}
-        memberName={member.fullName}
-        currentUrl={
-          photoPickerState.target === 'avatar'
-            ? photoPickerState.mode === 'draft'
-              ? draftPhotoUrl
-              : member.photoUrl
-            : photoPickerState.mode === 'draft'
-              ? draftCoverUrl
-              : member.familyCoverUrl
-        }
-        allMedia={allMedia ?? memberMedia}
-        storageConfig={storageConfig}
-        canSaveToGallery={photoPickerState.mode === 'instant' && Boolean(onQuickAttachMedia || onQuickChangePhoto)}
-        onSelectUrl={handlePhotoSelectedFromPicker}
-        onClose={() => setPhotoPickerState((prev) => ({ ...prev, open: false }))}
-      />
+      {/* Photo Picker Modal for Avatar & Cover (Upload / Kho ảnh only) */}
+      {photoPickerState.open && (
+        <PhotoPickerModal
+          open={photoPickerState.open}
+          target={photoPickerState.target}
+          memberId={member.id}
+          memberName={member.fullName}
+          currentUrl={
+            photoPickerState.target === 'avatar' ? member.photoUrl : member.familyCoverUrl
+          }
+          allMedia={allMedia ?? memberMedia}
+          storageConfig={storageConfig}
+          onSelectUrl={handlePhotoSelectedFromPicker}
+          onClose={() => setPhotoPickerState((prev) => ({ ...prev, open: false }))}
+        />
+      )}
     </div>
   );
 };

@@ -541,27 +541,54 @@ function normalizeMemberRow(
   // Automatically isolate sensitive PII columns into MemberPrivatePii
   const phone =
     clampString(
-      String(pickField(row, ['phone', 'SoDienThoai', 'DienThoai', 'SoDT', 'SDT', 'SĐT']) ?? ''),
+      String(
+        pickField(row, [
+          'phone',
+          'SoDienThoai',
+          'DienThoai',
+          'SoDT',
+          'SDT',
+          'SĐT',
+          'DienThoaiLienHe',
+          'Phone',
+          'Tel',
+          'Mobile',
+          'Zalo',
+          'SoZalo',
+        ]) ?? ''
+      ),
       LIMITS.phoneMax
     ) || undefined;
   const email =
     clampString(
-      String(pickField(row, ['email', 'Gmail', 'Email']) ?? ''),
+      String(pickField(row, ['email', 'Gmail', 'Email', 'EmailLienHe', 'ThuDienTu']) ?? ''),
       LIMITS.emailMax
     ) || undefined;
   const cccd =
     clampString(
-      String(pickField(row, ['cccd', 'CCCD', 'CMND', 'CCCD_CMND']) ?? ''),
+      String(
+        pickField(row, ['cccd', 'CCCD', 'CMND', 'CCCD_CMND', 'SoCCCD', 'SoCMND', 'CanCuoc']) ?? ''
+      ),
       LIMITS.cccdMax
     ) || undefined;
   const detailedAddress =
     clampString(
-      String(pickField(row, ['detailedAddress', 'DiaChiChiTiet', 'DiaChi']) ?? ''),
+      String(
+        pickField(row, [
+          'detailedAddress',
+          'DiaChiChiTiet',
+          'DiaChi',
+          'DiaChiHienTai',
+          'NoiOHienTai',
+          'ChoOHienTai',
+          'DiaChiThuongTru',
+        ]) ?? ''
+      ),
       LIMITS.addressMax
     ) || undefined;
   const internalNotes =
     clampString(
-      String(pickField(row, ['internalNotes', 'GhiChuNoiBo']) ?? ''),
+      String(pickField(row, ['internalNotes', 'GhiChuNoiBo', 'GhiChuRieng']) ?? ''),
       LIMITS.internalNotesMax
     ) || undefined;
 

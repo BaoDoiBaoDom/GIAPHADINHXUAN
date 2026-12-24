@@ -1,12 +1,14 @@
 import type {
   ActiveTab,
   AdminRegistryRecord,
+  ChronicleChapter,
   HomeBannerTone,
   HomeCustomizationConfig,
   HomeEventPreset,
   HomeFeaturedImage,
   LegacyRoleCode,
   ManagerRegistryRecord,
+  Marriage,
   MediaVisibility,
   Member,
   MemberPrivatePii,
@@ -151,13 +153,20 @@ export function sanitizeLegacyGasUrl(raw?: string | null): string {
 }
 
 /**
- * Sanitizes an image URL for Home Studio: allows safe local relative paths (`/images/...`, `/src/assets/...`)
- * or strict `https://` URLs. Blocks `javascript:`, `data:text/html`, etc.
+ * Sanitizes an image URL for Home Studio: allows safe local relative paths (`/images/...`, `/src/assets/...`),
+ * compressed inline `data:image/...` uploads (≤ 220KB), or strict `https://` URLs.
+ * Blocks `javascript:`, `data:text/html`, `svg+xml`, etc.
  */
 export function sanitizeSafeImageUrl(raw?: string | null): string {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('/images/') || trimmed.startsWith('/src/assets/')) {
+    return trimmed;
+  }
+  if (
+    /^data:image\/(webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/.test(trimmed) &&
+    trimmed.length <= 220000
+  ) {
     return trimmed;
   }
   try {
@@ -167,6 +176,119 @@ export function sanitizeSafeImageUrl(raw?: string | null): string {
   } catch {
     return '';
   }
+}
+
+export interface ChronicleQuoteItem {
+  text: string;
+  source: string;
+  chapterId?: string;
+}
+
+export const CHRONICLE_QUOTES_LIBRARY: ChronicleQuoteItem[] = [
+  {
+    text: 'Cây có gốc mới nở cành xanh ngọn, nước có nguồn mới bể rộng sông sâu — Người ta sinh ra ở đời, nhớ công ơn tổ tiên là đạo lý muôn thuở.',
+    source: 'Lời tựa Tộc phả Đinh Xuân',
+  },
+  {
+    text: 'Chim có tổ, người có tông; như cây có cội, như sông có nguồn. Giữ gìn gia phả là giữ gìn mạch sống thiêng liêng nối liền muôn đời.',
+    source: 'Gia huấn dòng họ Đinh Xuân',
+  },
+  {
+    text: 'Một giọt máu đào hơn ao nước lã — Con cháu dù đi bốn phương trời vẫn chung một cội nguồn, một mái nhà thờ tổ.',
+    source: 'Tộc ước Đinh Xuân',
+  },
+  {
+    text: 'Tiên tổ tích đức lưu phương, hậu duệ hiếu học sáng danh — Mỗi thế hệ viết tiếp một trang sử vẻ vang cho dòng tộc.',
+    source: 'Khuyến học dòng họ Đinh Xuân',
+  },
+  {
+    text: 'Kính trên nhường dưới, thuận hòa trong họ ngoài làng; khi hoạn nạn có nhau, lúc vinh hiển cùng sẻ chia.',
+    source: 'Gia quy Đinh Xuân',
+  },
+  {
+    text: 'Ghi chép thế thứ rõ ràng để đời sau biết ai là ông bà, chú bác, anh em; dầu trải trăm năm không lạc cội nguồn.',
+    source: 'Phàm lệ lập phả',
+  },
+  {
+    text: 'Mỗi nén hương ngày giỗ tổ là một lời tri ân sâu nặng gửi về tiền nhân đã khai khẩn, gây dựng cơ nghiệp.',
+    source: 'Nghi lễ giỗ tổ',
+  },
+  {
+    text: 'Đọc sử tộc để hiểu gian nan thuở lập nghiệp của cha ông, từ đó thêm trân trọng hiện tại và vun đắp tương lai.',
+    source: 'Biên niên Sử tộc Đinh Xuân',
+  },
+  {
+    text: 'Phúc đức tại mẫu, gia đạo tại tâm — Giữ nếp nhà thuận hòa, hiếu lễ là tài sản quý giá nhất truyền lại cho đời sau.',
+    source: 'Gia phong Đinh Xuân',
+  },
+  {
+    text: 'Trăm nhánh sum suê đều từ một gốc, nghìn dòng tuôn chảy vẫn về một nguồn — Nhớ ngày giỗ tổ, giữ trọn tình thân.',
+    source: 'Lễ hội truyền thống dòng họ',
+  },
+  {
+    text: 'Sách sử chép chuyện nước, tộc phả ghi chuyện nhà — Mỗi bức ảnh, mỗi dòng tiểu sử hôm nay là báu vật cho cháu con trăm năm sau.',
+    source: 'Ban Biên soạn Tộc phả Đinh Xuân',
+  },
+  {
+    text: 'Uống nước nhớ nguồn, ăn quả nhớ kẻ trồng cây — Tự hào truyền thống Đinh Xuân, cùng nhau dựng xây thế hệ tương lai vững mạnh.',
+    source: 'Khẩu hiệu truyền thống dòng họ',
+  },
+];
+
+/**
+ * Builds a deduplicated pool of quotes combining curated ancestral proverbs
+ * with real excerpts & summaries from the clan's Chronicle chapters (`LichSu`).
+ */
+export function buildChronicleQuotePool(
+  chapters: ChronicleChapter[],
+  motto?: string
+): ChronicleQuoteItem[] {
+  const pool: ChronicleQuoteItem[] = [];
+  const seen = new Set<string>();
+
+  const pushQuote = (text: string, source: string, chapterId?: string) => {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (clean.length < 24 || clean.length > 260) return;
+    const key = clean.toLowerCase().slice(0, 60);
+    if (seen.has(key)) return;
+    seen.add(key);
+    pool.push({ text: clean, source, chapterId });
+  };
+
+  const sorted = [...chapters]
+    .filter((c) => c.visibility !== 'private')
+    .sort((a, b) => a.order - b.order);
+
+  for (const ch of sorted) {
+    if (ch.summary) {
+      pushQuote(ch.summary, `${ch.title}${ch.period ? ` (${ch.period})` : ''}`, ch.id);
+    }
+    // Extract meaningful standalone paragraphs/sentences from chapter content (skip markdown images/tables/headers)
+    const lines = String(ch.content ?? '')
+      .split(/\n+/)
+      .map((l) => l.replace(/^[#>*\-\s]+/, '').replace(/\*\*/g, '').replace(/_/g, '').trim())
+      .filter((l) => l && !l.startsWith('![') && !l.startsWith('|') && !l.startsWith('[cover:'));
+    for (const line of lines.slice(0, 4)) {
+      if (line.length >= 45 && line.length <= 230) {
+        pushQuote(line, ch.title, ch.id);
+      } else if (line.length > 230) {
+        const firstSentence = line.split(/(?<=[.!?])\s+/)[0] ?? '';
+        if (firstSentence.length >= 40 && firstSentence.length <= 230) {
+          pushQuote(firstSentence, ch.title, ch.id);
+        }
+      }
+    }
+  }
+
+  for (const item of CHRONICLE_QUOTES_LIBRARY) {
+    pushQuote(item.text, item.source);
+  }
+
+  if (motto && motto.trim().length >= 16) {
+    pushQuote(motto.trim(), 'Khẩu hiệu Dòng họ');
+  }
+
+  return pool.length > 0 ? pool : CHRONICLE_QUOTES_LIBRARY;
 }
 
 export const DEFAULT_HOME_CUSTOMIZATION: HomeCustomizationConfig = {
@@ -210,6 +332,7 @@ const ALLOWED_HIDEABLE_TABS: ActiveTab[] = [
   'stats',
   'gallery',
   'chronicle',
+  'timeline',
 ];
 
 export function parseHomeCustomization(
@@ -363,22 +486,196 @@ export function makeRoleBindingDocId(email: string): string {
 }
 
 /**
- * 4-tier RBAC media visibility evaluator (matches Legacy GAS KhoAnh / Album rules).
- * - public: everyone (including guest) can view
- * - members: signed-in users (verified_member, manager, admin, or any signed-in user) can view
- * - private: only manager, admin, or the owning verified member (item.memberId === verifiedMemberId) can view
+ * Computes the deterministic 5-generation family scope centered on `anchorMemberId`:
+ * - Ancestors up to 2 generations above (cha/mẹ [-1], ông/bà nội & ngoại [-2])
+ * - Descendants of those ancestors down to 2 generations below anchor (+2: con [+1], cháu [+2],
+ *   anh/chị/em ruột [0], cô/chú/bác/cậu/dì [-1], anh/chị/em họ cùng ông bà [0], con của anh chị em [+1])
+ * - All spouses (via `marriages` and `spouseIds`) of everyone within the 5-generation scope.
+ */
+export function computeFiveGenScopeIds(
+  anchorMemberId: string | undefined,
+  members: Member[],
+  marriages: Marriage[] = []
+): Set<string> {
+  const scope = new Set<string>();
+  if (!anchorMemberId) return scope;
+
+  const active = members.filter((m) => !m.isDeleted);
+  const byId = new Map(active.map((m) => [m.id, m]));
+  if (!byId.has(anchorMemberId)) return scope;
+
+  // Children index
+  const childrenMap = new Map<string, string[]>();
+  const addChild = (parentId: string | undefined, childId: string) => {
+    if (!parentId || !byId.has(parentId)) return;
+    const list = childrenMap.get(parentId) ?? [];
+    if (!list.includes(childId)) list.push(childId);
+    childrenMap.set(parentId, list);
+  };
+  for (const m of active) {
+    addChild(m.fatherId, m.id);
+    addChild(m.motherId, m.id);
+  }
+
+  // Spouse index (bidirectional across marriages & spouseIds)
+  const spouseMap = new Map<string, Set<string>>();
+  const addSpousePair = (a?: string, b?: string) => {
+    if (!a || !b || a === b || !byId.has(a) || !byId.has(b)) return;
+    if (!spouseMap.has(a)) spouseMap.set(a, new Set());
+    if (!spouseMap.has(b)) spouseMap.set(b, new Set());
+    spouseMap.get(a)!.add(b);
+    spouseMap.get(b)!.add(a);
+  };
+  for (const mr of marriages) {
+    addSpousePair(mr.husbandId, mr.wifeId);
+  }
+  for (const m of active) {
+    for (const sid of m.spouseIds ?? []) {
+      addSpousePair(m.id, sid);
+    }
+  }
+
+  // 1. Collect anchor + up to 2 ancestor levels (offset 0, -1, -2)
+  const ancestorSeeds = new Map<string, number>(); // memberId -> relative gen offset (-2..0)
+  const upQueue: Array<{ id: string; offset: number }> = [{ id: anchorMemberId, offset: 0 }];
+  ancestorSeeds.set(anchorMemberId, 0);
+
+  while (upQueue.length > 0) {
+    const cur = upQueue.shift()!;
+    if (cur.offset <= -2) continue;
+    const m = byId.get(cur.id);
+    if (!m) continue;
+    for (const pid of [m.fatherId, m.motherId]) {
+      if (pid && byId.has(pid)) {
+        const nextOffset = cur.offset - 1;
+        const prevOffset = ancestorSeeds.get(pid);
+        if (prevOffset === undefined || nextOffset > prevOffset) {
+          ancestorSeeds.set(pid, nextOffset);
+          upQueue.push({ id: pid, offset: nextOffset });
+        }
+      }
+    }
+  }
+
+  // Also allow walking via anchor's direct spouses' parents/children (so married-in spouse can edit in-law 5-gen family too)
+  for (const spId of spouseMap.get(anchorMemberId) ?? []) {
+    if (!ancestorSeeds.has(spId)) {
+      ancestorSeeds.set(spId, 0);
+      const sp = byId.get(spId);
+      if (sp) {
+        for (const pid of [sp.fatherId, sp.motherId]) {
+          if (pid && byId.has(pid) && !ancestorSeeds.has(pid)) {
+            ancestorSeeds.set(pid, -1);
+            const p = byId.get(pid);
+            if (p) {
+              for (const gpid of [p.fatherId, p.motherId]) {
+                if (gpid && byId.has(gpid) && !ancestorSeeds.has(gpid)) {
+                  ancestorSeeds.set(gpid, -2);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 2. From every ancestor seed, walk downward while offset <= +2
+  const downVisited = new Map<string, number>();
+  const downQueue: Array<{ id: string; offset: number }> = [];
+  for (const [id, offset] of ancestorSeeds.entries()) {
+    downVisited.set(id, offset);
+    downQueue.push({ id, offset });
+    scope.add(id);
+  }
+
+  while (downQueue.length > 0) {
+    const cur = downQueue.shift()!;
+    if (cur.offset >= 2) continue;
+    const kids = childrenMap.get(cur.id) ?? [];
+    for (const kidId of kids) {
+      const nextOffset = cur.offset + 1;
+      const prev = downVisited.get(kidId);
+      if (prev === undefined || nextOffset < prev) {
+        downVisited.set(kidId, nextOffset);
+        scope.add(kidId);
+        downQueue.push({ id: kidId, offset: nextOffset });
+      }
+    }
+  }
+
+  // 3. Include spouses of every blood relative within the 5-generation scope
+  const bloodSnapshot = [...scope];
+  for (const id of bloodSnapshot) {
+    for (const spId of spouseMap.get(id) ?? []) {
+      scope.add(spId);
+    }
+  }
+
+  return scope;
+}
+
+/**
+ * Evaluates whether the current user can directly add/edit/link/unlink a member record:
+ * - Admin & Manager: full access to all members
+ * - Verified Member (`verified_member`): editable within their 5-generation family scope (ông bà, cha mẹ, anh chị em, vợ chồng, con, cháu)
+ * - Guest: read-only
+ */
+export function canEditMemberRecord(params: {
+  roleTier: UserRoleTier;
+  verifiedMemberId?: string;
+  targetMemberId?: string;
+  fiveGenScopeIds?: ReadonlySet<string>;
+}): boolean {
+  const { roleTier, verifiedMemberId, targetMemberId, fiveGenScopeIds } = params;
+  if (roleTier === 'admin' || roleTier === 'manager') return true;
+  if (roleTier !== 'verified_member' || !verifiedMemberId) return false;
+  if (!targetMemberId) return true; // creating a relative anchored in user's 5-gen scope
+  if (targetMemberId === verifiedMemberId) return true;
+  return Boolean(fiveGenScopeIds?.has(targetMemberId));
+}
+
+/**
+ * 4-tier RBAC media visibility evaluator (GAS KhoAnh / Album 3-level visibility):
+ * - public: Công khai (hiển thị trên Thư viện Ảnh chung, mọi người đều xem được)
+ * - members: Gia đình (phạm vi 5 đời: ông bà, cha mẹ, anh chị em, con, cháu của chủ ảnh + Quản lý/Admin)
+ * - private: Riêng tư (chỉ chủ hồ sơ + Quản lý/Admin)
  */
 export function canViewMediaItem(params: {
   visibility?: MediaVisibility;
   itemMemberId?: string;
+  itemTaggedMemberIds?: string[];
   roleTier: UserRoleTier;
   isSignedIn: boolean;
   verifiedMemberId?: string;
+  fiveGenScopeIds?: ReadonlySet<string>;
 }): boolean {
-  const { visibility = 'public', itemMemberId, roleTier, isSignedIn, verifiedMemberId } = params;
+  const {
+    visibility = 'public',
+    itemMemberId,
+    itemTaggedMemberIds = [],
+    roleTier,
+    isSignedIn,
+    verifiedMemberId,
+    fiveGenScopeIds,
+  } = params;
   if (roleTier === 'admin' || roleTier === 'manager') return true;
   if (visibility === 'public') return true;
   if (visibility === 'members') {
+    if (!isSignedIn && roleTier !== 'verified_member') return false;
+    // When 5-gen scope is provided and media belongs to a member, enforce 5-generation family scope!
+    if (fiveGenScopeIds && verifiedMemberId) {
+      if (!itemMemberId && itemTaggedMemberIds.length === 0) {
+        return true; // general clan internal media
+      }
+      if (itemMemberId && (itemMemberId === verifiedMemberId || fiveGenScopeIds.has(itemMemberId))) {
+        return true;
+      }
+      if (itemTaggedMemberIds.some((mid) => mid === verifiedMemberId || fiveGenScopeIds.has(mid))) {
+        return true;
+      }
+      return false;
+    }
     return isSignedIn || roleTier === 'verified_member';
   }
   // private

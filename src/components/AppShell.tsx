@@ -66,8 +66,9 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   relationship: 'Tra cứu xưng hô',
   stats: 'Thống kê & Biên niên',
   events: 'Lịch giỗ & Mộ phần',
-  gallery: 'Thư viện Ảnh & Tài liệu',
-  chronicle: 'Lịch sử & Dòng thời gian',
+  gallery: 'Thư viện Ảnh & Video',
+  chronicle: 'Lịch sử & Sử tộc',
+  timeline: 'Dòng thời gian & Lịch năm',
 };
 
 const ROLE_PILL_STYLE: Record<UserRoleTier, string> = {
@@ -152,7 +153,8 @@ export const AppShell: React.FC<AppShellProps> = ({
     [
       { id: 'events' as ActiveTab, label: 'Lịch giỗ & Mộ phần', icon: Calendar },
       { id: 'gallery' as ActiveTab, label: 'Thư viện Ảnh & Video', icon: ImageIcon },
-      { id: 'chronicle' as ActiveTab, label: 'Lịch sử & Dòng thời gian', icon: BookOpen },
+      { id: 'chronicle' as ActiveTab, label: 'Lịch sử & Sử tộc', icon: BookOpen },
+      { id: 'timeline' as ActiveTab, label: 'Dòng thời gian & Lịch năm', icon: Clock },
     ]
   ).filter((item) => !hiddenSet.has(item.id));
 
@@ -160,6 +162,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     activeTab === 'events' ||
     activeTab === 'gallery' ||
     activeTab === 'chronicle' ||
+    activeTab === 'timeline' ||
     activeTab === 'stats' ||
     activeTab === 'relationship';
 
@@ -223,7 +226,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <p className="font-serif text-[16px] font-semibold text-emerald-950 leading-none truncate">
                   {clanName}
                 </p>
-                <p className="text-[11px] text-stone-400 mt-0.5 truncate">Phiên bản v5.2</p>
+                <p className="text-[11px] text-stone-400 mt-0.5 truncate">Phiên bản v5.3</p>
               </div>
             )}
           </button>
@@ -411,7 +414,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 title="Dòng thời gian · Lịch năm & Biên niên sử dòng họ"
                 aria-label="Dòng thời gian, Lịch năm và Biên niên sử"
                 className={`min-h-[36px] min-w-[36px] rounded-full border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                  activeTab === 'chronicle'
+                  activeTab === 'timeline'
                     ? 'border-emerald-900/35 bg-emerald-950/[0.08] text-emerald-950'
                     : 'border-transparent hover:bg-white hover:border-[#E7E2D8] text-stone-600 hover:text-emerald-950'
                 }`}
@@ -748,7 +751,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                 { id: 'relationship' as ActiveTab, label: 'Tra cứu Xưng hô', icon: UserCheck },
                 { id: 'events' as ActiveTab, label: 'Lịch giỗ & Mộ phần', icon: Calendar },
                 { id: 'gallery' as ActiveTab, label: 'Thư viện Ảnh & Video', icon: ImageIcon },
-                { id: 'chronicle' as ActiveTab, label: 'Lịch sử & Dòng thời gian', icon: BookOpen },
+                { id: 'chronicle' as ActiveTab, label: 'Lịch sử & Sử tộc', icon: BookOpen },
+                { id: 'timeline' as ActiveTab, label: 'Dòng thời gian & Lịch năm', icon: Clock },
                 { id: 'stats' as ActiveTab, label: 'Thống kê dòng họ', icon: BarChart3 },
               ]
                 .filter((item) => !hiddenSet.has(item.id))

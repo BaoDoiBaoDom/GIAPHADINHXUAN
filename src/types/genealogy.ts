@@ -60,7 +60,8 @@ export type ActiveTab =
   | 'stats'
   | 'events'
   | 'gallery'
-  | 'chronicle';
+  | 'chronicle'
+  | 'timeline';
 
 export type DirectorySubTab = 'dinhxuan' | 'inlaws' | 'living' | 'all' | 'isolated';
 

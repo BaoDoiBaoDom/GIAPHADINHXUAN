@@ -132,7 +132,9 @@ import {
   HOME_CUSTOMIZATION_STORAGE_KEY,
   LEGACY_GAS_URL_SETTING_KEY,
   buildAuthorizedMemberEmailMap,
+  canEditMemberRecord,
   canViewMediaItem,
+  computeFiveGenScopeIds,
   isBootstrapAdminEmail,
   normalizeEmail,
   normalizeRoleTo4Tier,
@@ -165,8 +167,10 @@ import {
 import {
   buildNewRelativeDraft,
   planLinkParentChild,
+  planLinkSibling,
   planLinkSpouseMarriage,
   planUnlinkParentChild,
+  planUnlinkSibling,
   planUnlinkSpouseMarriage,
   planUpdateSpouseMarriage,
   type RelationPlanResult,
@@ -552,6 +556,15 @@ export default function App() {
           undefined;
         setVerifiedMemberId(resolvedVerifiedId);
         setOwnPhone(accountProfile.phone || binding?.phone || '');
+        if (resolvedVerifiedId) {
+          fetchMemberPrivatePii(resolvedVerifiedId)
+            .then((ownPii) => {
+              if (ownPii) {
+                setPrivatePiiMap((prev) => ({ ...prev, [resolvedVerifiedId]: ownPii }));
+              }
+            })
+            .catch(() => {});
+        }
 
         // Fetch media & albums according to 4-tier RBAC scope (includes internal/own media for signed-in users)
         const [scopedAlbums, scopedMedia] = await Promise.all([
@@ -589,6 +602,40 @@ export default function App() {
 
   const activeMembers = useMemo(() => getActiveMembers(members), [members]);
   const activeMedia = useMemo(() => media.filter((m) => !m.isDeleted), [media]);
+
+  const fiveGenScopeIds = useMemo(
+    () => computeFiveGenScopeIds(effectiveVerifiedMemberId, activeMembers, marriages),
+    [effectiveVerifiedMemberId, activeMembers, marriages]
+  );
+
+  // Auto-sync selected IDs whenever dataset changes (prevents stale seed IDs after GAS import)
+  useEffect(() => {
+    if (activeMembers.length === 0) return;
+    const idSet = new Set(activeMembers.map((m) => m.id));
+    const fallbackFirst = activeMembers[0].id;
+    const fallbackSecond = activeMembers[1]?.id ?? fallbackFirst;
+    if (!idSet.has(selectedProfileId)) {
+      setSelectedProfileId(
+        effectiveVerifiedMemberId && idSet.has(effectiveVerifiedMemberId)
+          ? effectiveVerifiedMemberId
+          : fallbackFirst
+      );
+    }
+    if (!idSet.has(treeFocusId)) {
+      setTreeFocusId(fallbackFirst);
+    }
+    if (!idSet.has(kinshipAId)) {
+      setKinshipAId(
+        effectiveVerifiedMemberId && idSet.has(effectiveVerifiedMemberId)
+          ? effectiveVerifiedMemberId
+          : fallbackFirst
+      );
+    }
+    if (!idSet.has(kinshipBId)) {
+      const alt = activeMembers.find((m) => m.id !== kinshipAId)?.id ?? fallbackSecond;
+      setKinshipBId(alt);
+    }
+  }, [activeMembers, effectiveVerifiedMemberId, selectedProfileId, treeFocusId, kinshipAId, kinshipBId]);
 
   const effectiveTagMap = useMemo(
     () => buildEffectiveTagMap(activeMembers, tags, tagAssignments, marriages),
@@ -731,12 +778,14 @@ export default function App() {
         canViewMediaItem({
           visibility: item.visibility,
           itemMemberId: item.memberId,
+          itemTaggedMemberIds: item.taggedMemberIds,
           roleTier,
           isSignedIn: Boolean(user),
           verifiedMemberId: effectiveVerifiedMemberId,
+          fiveGenScopeIds,
         })
     );
-  }, [media, activeProfile, roleTier, user, effectiveVerifiedMemberId]);
+  }, [media, activeProfile, roleTier, user, effectiveVerifiedMemberId, fiveGenScopeIds]);
 
   const handleLoadPrivatePii = useCallback(
     async (memberId: string) => {
@@ -1257,9 +1306,41 @@ export default function App() {
       });
     })();
 
+    const hasPiiValues = Boolean(
+      pii &&
+        (pii.phone?.trim() ||
+          pii.email?.trim() ||
+          pii.cccd?.trim() ||
+          pii.detailedAddress?.trim() ||
+          pii.internalNotes?.trim())
+    );
+    const canWritePiiForTarget =
+      canManage || (roleTier === 'verified_member' && effectiveVerifiedMemberId === normalizedMember.id);
+    const effectivePiiToWrite =
+      pii && canWritePiiForTarget && (hasPiiValues || normalizedMember.id in prevPiiMap)
+        ? pii
+        : undefined;
+
+    const canCloudWriteMember =
+      canManage ||
+      (roleTier === 'verified_member' &&
+        (canEditMemberRecord({
+          roleTier,
+          verifiedMemberId: effectiveVerifiedMemberId,
+          targetMemberId: normalizedMember.id,
+          fiveGenScopeIds,
+        }) ||
+          Boolean(
+            activeAttachDraft?.attachAsParentOfId &&
+              fiveGenScopeIds.has(activeAttachDraft.attachAsParentOfId)
+          ) ||
+          Boolean(normalizedMember.fatherId && fiveGenScopeIds.has(normalizedMember.fatherId)) ||
+          Boolean(normalizedMember.motherId && fiveGenScopeIds.has(normalizedMember.motherId)) ||
+          normalizedMember.spouseIds.some((sid) => fiveGenScopeIds.has(sid))));
+
     setMembers(nextMembers);
-    if (pii) {
-      setPrivatePiiMap((prev) => ({ ...prev, [normalizedMember.id]: pii }));
+    if (effectivePiiToWrite) {
+      setPrivatePiiMap((prev) => ({ ...prev, [normalizedMember.id]: effectivePiiToWrite }));
     }
     if (effectiveNewMarriage || removeSet.size > 0) {
       setMarriages((prev) => {
@@ -1269,9 +1350,9 @@ export default function App() {
     }
     setSelectedProfileId(normalizedMember.id);
 
-    if (user && canManage) {
+    if (user && canCloudWriteMember) {
       try {
-        await saveMemberToFirestore(normalizedMember, user.uid, pii, {
+        await saveMemberToFirestore(normalizedMember, user.uid, effectivePiiToWrite, {
           expectedVersion: previous?.version,
         });
         for (const partner of changedPartners) {
@@ -1314,6 +1395,12 @@ export default function App() {
   const handleDeleteMember = async (memberId: string) => {
     const existing = members.find((m) => m.id === memberId);
     if (!existing) return;
+    const canCloudDelete = canEditMemberRecord({
+      roleTier,
+      verifiedMemberId: effectiveVerifiedMemberId,
+      targetMemberId: memberId,
+      fiveGenScopeIds,
+    });
     const trashed: Member = {
       ...existing,
       isDeleted: true,
@@ -1326,8 +1413,8 @@ export default function App() {
       const remaining = activeMembers.find((m) => m.id !== memberId);
       if (remaining) setSelectedProfileId(remaining.id);
     }
-    if (user && canManage) {
-      await saveMemberToFirestore(trashed, user.uid);
+    if (user && canCloudDelete) {
+      await saveMemberToFirestore(trashed, user.uid, undefined, { forceOverwrite: true });
     }
     await recordAudit({
       action: 'XOA_MEM',
@@ -1340,25 +1427,50 @@ export default function App() {
     });
   };
 
-  // Self-service profile update for verified members (and inline wall edits for Managers/Admins)
+  // Self-service profile update for verified members (own profile + 5-generation family scope) & Managers/Admins
   const handleSelfUpdateProfile = async (updated: Member, pii?: MemberPrivatePii) => {
     if (canManage) {
       await handleSaveMember(updated, pii);
       return;
     }
+    const canEditFiveGen = canEditMemberRecord({
+      roleTier,
+      verifiedMemberId: effectiveVerifiedMemberId,
+      targetMemberId: updated.id,
+      fiveGenScopeIds,
+    });
+    if (!canEditFiveGen) return;
+
     const prevMembers = members;
     const prevPiiMap = privatePiiMap;
+    const isSelf = effectiveVerifiedMemberId === updated.id;
+    const hasPiiValues = Boolean(
+      pii &&
+        (pii.phone?.trim() ||
+          pii.email?.trim() ||
+          pii.cccd?.trim() ||
+          pii.detailedAddress?.trim() ||
+          pii.internalNotes?.trim())
+    );
+    const effectiveOwnPii =
+      isSelf && pii && (hasPiiValues || updated.id in prevPiiMap) ? pii : undefined;
+
     setMembers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-    if (pii) {
-      setPrivatePiiMap((prev) => ({ ...prev, [updated.id]: pii }));
+    if (effectiveOwnPii) {
+      setPrivatePiiMap((prev) => ({ ...prev, [updated.id]: effectiveOwnPii }));
     }
-    if (user && effectiveVerifiedMemberId === updated.id) {
+    if (user) {
       try {
-        await saveOwnProfileToFirestore(updated, user.uid, pii);
+        if (isSelf) {
+          await saveOwnProfileToFirestore(updated, user.uid, effectiveOwnPii);
+        } else {
+          await saveMemberToFirestore(updated, user.uid, undefined, { forceOverwrite: true });
+        }
+        setCloudSynced(true);
       } catch (err) {
         setMembers(prevMembers);
         setPrivatePiiMap(prevPiiMap);
-        reportCloudError('Lưu hồ sơ cá nhân thất bại', err);
+        reportCloudError('Lưu hồ sơ thất bại', err);
         throw err;
       }
     }
@@ -1740,14 +1852,19 @@ export default function App() {
       }
       return [...prev, album];
     });
-    if (user && canManage) {
+    const isOwnAlbum = Boolean(effectiveVerifiedMemberId && album.memberId === effectiveVerifiedMemberId);
+    if (user && (canManage || isOwnAlbum)) {
       await saveAlbumToFirestore(album, user.uid);
     }
   };
 
   const handleDeleteAlbum = async (albumId: string) => {
+    const existing = albums.find((a) => a.id === albumId);
     setAlbums((prev) => prev.filter((a) => a.id !== albumId));
-    if (user && canManage) {
+    const isOwnAlbum = Boolean(
+      effectiveVerifiedMemberId && existing?.memberId === effectiveVerifiedMemberId
+    );
+    if (user && (canManage || isOwnAlbum)) {
       await deleteAlbumFromFirestore(albumId);
     }
   };
@@ -2044,7 +2161,13 @@ export default function App() {
       });
     }
 
-    if (user && canManage) {
+    const canCloudWriteRelation =
+      canManage ||
+      (roleTier === 'verified_member' &&
+        (plan.updatedMembers.length === 0 ||
+          plan.updatedMembers.some((m) => fiveGenScopeIds.has(m.id))));
+
+    if (user && canCloudWriteRelation) {
       try {
         for (const m of plan.updatedMembers) {
           await saveMemberToFirestore(m, user.uid, undefined, { forceOverwrite: true });
@@ -2138,6 +2261,16 @@ export default function App() {
     fallbackPair?: { memberAId: string; memberBId: string }
   ) => {
     const plan = planUnlinkSpouseMarriage(marriageId, members, marriages, fallbackPair);
+    return applyRelationPlan(plan);
+  };
+
+  const handleLinkSibling = async (anchorMemberId: string, siblingMemberId: string) => {
+    const plan = planLinkSibling(anchorMemberId, siblingMemberId, members);
+    return applyRelationPlan(plan);
+  };
+
+  const handleUnlinkSibling = async (anchorMemberId: string, siblingMemberId: string) => {
+    const plan = planUnlinkSibling(anchorMemberId, siblingMemberId, members);
     return applyRelationPlan(plan);
   };
 
@@ -2390,6 +2523,9 @@ export default function App() {
           members={activeMembers}
           marriages={marriages}
           events={events}
+          chronicles={chronicles}
+          allMedia={activeMedia}
+          storageConfig={mediaStorageConfig}
           lineageMap={lineageMap}
           clanStatsSummary={clanStatsSummary}
           verifiedMemberId={effectiveVerifiedMemberId}
@@ -2439,9 +2575,15 @@ export default function App() {
           memberTags={effectiveTagMap.get(activeProfile.id) ?? []}
           memberMedia={activeProfileMedia}
           allMedia={activeMedia}
+          albums={albums}
           storageConfig={mediaStorageConfig}
           events={events}
-          canEditDirectly={canManage}
+          canEditDirectly={canEditMemberRecord({
+            roleTier,
+            verifiedMemberId: effectiveVerifiedMemberId,
+            targetMemberId: activeProfile.id,
+            fiveGenScopeIds,
+          })}
           canViewPrivatePii={
             canManage ||
             (roleTier === 'verified_member' && effectiveVerifiedMemberId === activeProfile.id)
@@ -2453,6 +2595,9 @@ export default function App() {
           viewCount={profileViews[activeProfile.id] ?? 1}
           onLoadPrivatePii={handleLoadPrivatePii}
           onQuickAttachMedia={handleSaveMedia}
+          onDeleteMedia={handleDeleteMedia}
+          onSaveAlbum={handleSaveAlbum}
+          onDeleteAlbum={handleDeleteAlbum}
           onQuickChangePhoto={handleQuickChangePhoto}
           onSelfUpdateProfile={handleSelfUpdateProfile}
           onDeleteMember={handleDeleteMember}
@@ -2466,6 +2611,8 @@ export default function App() {
           onLinkSpouse={handleLinkSpouse}
           onUpdateMarriage={handleUpdateMarriage}
           onUnlinkSpouse={handleUnlinkSpouse}
+          onLinkSibling={handleLinkSibling}
+          onUnlinkSibling={handleUnlinkSibling}
           onSignIn={handleSignIn}
           onOpenVerification={() =>
             setAdminModalState({ open: true, tab: 'account', editingMember: null })
@@ -2479,6 +2626,7 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           onEditMember={(m) => {
+            void handleLoadPrivatePii(m.id);
             setPendingRelativeDraft(null);
             setAdminModalState({ open: true, tab: 'member', editingMember: m });
           }}
@@ -2505,6 +2653,7 @@ export default function App() {
           members={activeMembers}
           marriages={marriages}
           lineageMap={lineageMap}
+          myMemberId={effectiveVerifiedMemberId}
           personAId={kinshipAId}
           personBId={kinshipBId}
           onChangeA={setKinshipAId}
@@ -2561,6 +2710,7 @@ export default function App() {
           roleTier={roleTier}
           isSignedIn={Boolean(user)}
           verifiedMemberId={effectiveVerifiedMemberId}
+          fiveGenScopeIds={fiveGenScopeIds}
           storageConfig={mediaStorageConfig}
           onSelectProfile={openQuickProfile}
           onSaveAlbum={handleSaveAlbum}
@@ -2580,14 +2730,38 @@ export default function App() {
 
       {activeTab === 'chronicle' && (
         <ChronicleModal
-          key={`chronicle-hub-${chronicleInitialView}`}
+          key="chronicle-only"
           asPage
+          mode="chronicle"
+          initialView="chronicle"
           chapters={chronicles}
           members={activeMembers}
           marriages={marriages}
           events={events}
           lineageMap={lineageMap}
-          initialView={chronicleInitialView}
+          allMedia={activeMedia}
+          storageConfig={mediaStorageConfig}
+          onQuickSaveMedia={handleSaveMedia}
+          canManage={canManage}
+          onSelectProfile={openQuickProfile}
+          onSaveChapter={handleSaveChapter}
+          onDeleteChapter={handleDeleteChapter}
+        />
+      )}
+
+      {activeTab === 'timeline' && (
+        <ChronicleModal
+          key={`timeline-only-${chronicleInitialView}`}
+          asPage
+          mode="timeline"
+          initialView={chronicleInitialView === 'yearly' ? 'yearly' : 'timeline'}
+          chapters={chronicles}
+          members={activeMembers}
+          marriages={marriages}
+          events={events}
+          lineageMap={lineageMap}
+          allMedia={activeMedia}
+          storageConfig={mediaStorageConfig}
           canManage={canManage}
           onSelectProfile={openQuickProfile}
           onSaveChapter={handleSaveChapter}
@@ -2630,12 +2804,12 @@ export default function App() {
         }}
         onOpenTimeline={() => {
           setChronicleInitialView('timeline');
-          setActiveTab('chronicle');
+          setActiveTab('timeline');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onOpenYearlyCalendar={() => {
           setChronicleInitialView('yearly');
-          setActiveTab('chronicle');
+          setActiveTab('timeline');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onOpenBurials={() => {
@@ -2657,10 +2831,25 @@ export default function App() {
         marriages={marriages}
         lineageMap={lineageMap}
         myMemberId={effectiveVerifiedMemberId}
+        canEdit={
+          quickProfileId
+            ? canEditMemberRecord({
+                roleTier,
+                verifiedMemberId: effectiveVerifiedMemberId,
+                targetMemberId: quickProfileId,
+                fiveGenScopeIds,
+              })
+            : false
+        }
         onSelectQuickMember={openQuickProfile}
         onOpenFullProfile={openProfile}
         onOpenTree={openTree}
         onOpenKinshipWith={openKinshipWith}
+        onEditMember={(m) => {
+          void handleLoadPrivatePii(m.id);
+          setPendingRelativeDraft(null);
+          setAdminModalState({ open: true, tab: 'member', editingMember: m });
+        }}
         onClose={() => setQuickProfileId(null)}
       />
 

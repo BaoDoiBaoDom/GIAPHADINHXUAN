@@ -568,9 +568,9 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       setPendingRemovedMarriageIds([]);
       setMarriageYear('');
       setStatusMessage(
-        canManage
-          ? `Đã lưu hồ sơ ${candidate.fullName} (và vùng PII bảo mật tách riêng) lên Cloud Firestore.`
-          : `Đã lưu hồ sơ ${candidate.fullName} trên trình duyệt hiện tại (đăng nhập tài khoản Quản lý/Quản trị để đồng bộ Cloud).`
+        canManage || effectiveRoleTier === 'verified_member'
+          ? `Đã lưu hồ sơ ${candidate.fullName} và đồng bộ Cloud Firestore.`
+          : `Đã lưu hồ sơ ${candidate.fullName} trên trình duyệt hiện tại (đăng nhập tài khoản đã xác thực hoặc Quản lý để đồng bộ Cloud).`
       );
       if (!editingMember) {
         onClearRelativeDraft?.();
@@ -691,10 +691,10 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
               id="admin-modal-title"
               className="font-serif text-xl sm:text-2xl font-semibold text-stone-900"
             >
-              Quản trị &amp; Đồng bộ Dữ liệu (v5.1)
+              Quản trị &amp; Đồng bộ Dữ liệu (v5.3)
             </h2>
             <p className="text-xs text-stone-500">
-              Phân quyền 4 cấp (Khách · Người dùng · Quản lý · Quản trị) · Đồng bộ Firestore chuẩn Schema v4.2/v5.1 · Tách riêng vùng PII bảo mật
+              Phân quyền 4 cấp · Vùng chỉnh sửa 5 đời · Đồng bộ Firestore chuẩn Schema v4.2/v5.3 · Tách riêng vùng PII bảo mật
             </p>
           </div>
           <button
@@ -1776,86 +1776,82 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                     </div>
                   )}
                   <div className="sm:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    <div className="space-y-1">
-                      <label htmlFor="m-avatar" className="block text-xs font-medium text-stone-700">
-                        Ảnh đại diện (Avatar_URL — hỗ trợ tải từ máy, kho ảnh hoặc link Drive)
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          id="m-avatar"
-                          type="text"
-                          value={photoUrl}
-                          onChange={(e) => setPhotoUrl(e.target.value)}
-                          placeholder="https://... hoặc chọn từ máy / kho ảnh"
-                          className="flex-1 min-w-0 min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setPhotoPickerTarget('avatar')}
-                          className="shrink-0 inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-[#EFECE4] cursor-pointer"
-                        >
-                          <Camera className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                          <span>Chọn / Tải</span>
-                        </button>
-                      </div>
-                      {photoUrl && (
-                        <div className="flex items-center gap-2 pt-1">
+                    <div className="space-y-1.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-3">
+                      <span className="block text-xs font-medium text-stone-700">
+                        Ảnh đại diện (Tải từ máy hoặc chọn trong Kho ảnh)
+                      </span>
+                      <div className="flex items-center gap-3">
+                        {photoUrl ? (
                           <img
                             src={sanitizeImageOrMediaUrl(normalizeMediaLinkInput(photoUrl, 'image').url)}
                             alt="Xem trước ảnh đại diện"
-                            className="w-9 h-9 rounded-full object-cover border border-[#D8D1C4]"
+                            className="w-12 h-12 rounded-full object-cover border border-[#D8D1C4] shrink-0"
                           />
+                        ) : (
+                          <div className="w-12 h-12 rounded-full border border-dashed border-[#D8D1C4] bg-white flex items-center justify-center text-stone-400 shrink-0">
+                            <Camera className="w-5 h-5" aria-hidden="true" />
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setPhotoUrl('')}
-                            className="text-[11px] text-rose-700 hover:underline cursor-pointer"
+                            onClick={() => setPhotoPickerTarget('avatar')}
+                            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-emerald-900/25 bg-white text-xs font-medium text-emerald-950 hover:bg-emerald-50 cursor-pointer"
                           >
-                            Gỡ ảnh đại diện
+                            <Camera className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                            <span>{photoUrl ? 'Đổi ảnh đại diện' : 'Chọn kho / Tải ảnh'}</span>
                           </button>
+                          {photoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setPhotoUrl('')}
+                              className="min-h-[36px] px-2.5 rounded-lg text-xs text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            >
+                              Gỡ ảnh
+                            </button>
+                          )}
                         </div>
-                      )}
+                      </div>
                     </div>
 
-                    <div className="space-y-1">
-                      <label htmlFor="m-cover" className="block text-xs font-medium text-stone-700">
-                        Ảnh bìa tường hồ sơ (FamilyCover_URL)
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          id="m-cover"
-                          type="text"
-                          value={familyCoverUrl}
-                          onChange={(e) => setFamilyCoverUrl(e.target.value)}
-                          placeholder="https://... hoặc chọn từ máy / kho ảnh"
-                          className="flex-1 min-w-0 min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setPhotoPickerTarget('cover')}
-                          className="shrink-0 inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-[#EFECE4] cursor-pointer"
-                        >
-                          <ImageIcon className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                          <span>Chọn / Tải</span>
-                        </button>
-                      </div>
-                      {familyCoverUrl && (
-                        <div className="flex items-center gap-2 pt-1">
+                    <div className="space-y-1.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-3">
+                      <span className="block text-xs font-medium text-stone-700">
+                        Ảnh bìa tường hồ sơ (Tải từ máy hoặc chọn trong Kho ảnh)
+                      </span>
+                      <div className="flex items-center gap-3">
+                        {familyCoverUrl ? (
                           <img
                             src={sanitizeImageOrMediaUrl(
                               normalizeMediaLinkInput(familyCoverUrl, 'image').url
                             )}
                             alt="Xem trước ảnh bìa"
-                            className="w-16 h-9 rounded object-cover border border-[#D8D1C4]"
+                            className="w-20 h-12 rounded-lg object-cover border border-[#D8D1C4] shrink-0"
                           />
+                        ) : (
+                          <div className="w-20 h-12 rounded-lg border border-dashed border-[#D8D1C4] bg-white flex items-center justify-center text-stone-400 shrink-0">
+                            <ImageIcon className="w-5 h-5" aria-hidden="true" />
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setFamilyCoverUrl('')}
-                            className="text-[11px] text-rose-700 hover:underline cursor-pointer"
+                            onClick={() => setPhotoPickerTarget('cover')}
+                            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-emerald-900/25 bg-white text-xs font-medium text-emerald-950 hover:bg-emerald-50 cursor-pointer"
                           >
-                            Gỡ ảnh bìa
+                            <ImageIcon className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                            <span>{familyCoverUrl ? 'Đổi ảnh bìa' : 'Chọn kho / Tải ảnh'}</span>
                           </button>
+                          {familyCoverUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setFamilyCoverUrl('')}
+                              className="min-h-[36px] px-2.5 rounded-lg text-xs text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            >
+                              Gỡ ảnh bìa
+                            </button>
+                          )}
                         </div>
-                      )}
+                      </div>
                     </div>
                   </div>
                   <div className="sm:col-span-2 space-y-1">

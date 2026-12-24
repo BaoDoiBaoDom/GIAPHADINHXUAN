@@ -1,19 +1,27 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp,
+  Bold,
   BookOpen,
   Calendar,
+  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
   Clock,
   Copy,
+  Eye,
+  Heading2,
   Heart,
+  Image as ImageIcon,
+  List,
   MapPin,
   Pencil,
   Plus,
+  Quote,
   Search,
   Sparkles,
+  Table2,
   Trash2,
   UserRound,
   X,
@@ -23,11 +31,20 @@ import type {
   ClanEvent,
   LineageInfo,
   Marriage,
+  MediaItem,
   Member,
 } from '../types/genealogy';
+import {
+  composeChronicleContentWithCover,
+  extractChronicleCoverAndBody,
+  paginateChronicleBlocks,
+  parseChronicleBlocks,
+  type ChronicleBlock,
+} from '../utils/chronicleTools';
 import { normalizeVietnamese } from '../utils/genealogy';
 import {
   buildYearlyCalendarMonths,
+  type MediaStorageConfig,
   type YearlyCalendarEntryKind,
 } from '../utils/mediaTools';
 import {
@@ -38,21 +55,27 @@ import {
 import { parseChronicleRichSegments } from '../utils/phase4Tools';
 import { buildClanTimeline, type TimelineEntryKind } from '../utils/phase5Tools';
 import { sanitizeId } from '../utils/validation';
+import { PhotoPickerModal } from './PhotoPickerModal';
 
 export type TimelineHubView = 'timeline' | 'yearly' | 'chronicle';
+export type ChroniclePageMode = 'chronicle' | 'timeline' | 'hub';
 
 interface ChronicleModalProps {
   chapters: ChronicleChapter[];
   members?: Member[];
   marriages?: Marriage[];
   events?: ClanEvent[];
+  allMedia?: MediaItem[];
+  storageConfig?: MediaStorageConfig;
   lineageMap?: Record<string, LineageInfo>;
+  mode?: ChroniclePageMode;
   initialView?: TimelineHubView;
   canManage?: boolean;
   asPage?: boolean;
   onSelectProfile?: (memberId: string) => void;
   onSaveChapter?: (chapter: ChronicleChapter) => Promise<void>;
   onDeleteChapter?: (chapterId: string) => Promise<void>;
+  onQuickSaveMedia?: (item: MediaItem) => Promise<void>;
   onClose?: () => void;
 }
 
@@ -98,21 +121,35 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   members = [],
   marriages = [],
   events = [],
+  allMedia = [],
+  storageConfig,
   lineageMap = {},
+  mode = 'hub',
   initialView = 'timeline',
   canManage = false,
   asPage = false,
   onSelectProfile,
   onSaveChapter,
   onDeleteChapter,
+  onQuickSaveMedia,
   onClose = () => {},
 }) => {
-  const [activeView, setActiveView] = useState<TimelineHubView>(initialView);
+  const defaultView: TimelineHubView =
+    mode === 'chronicle' ? 'chronicle' : mode === 'timeline' ? (initialView === 'yearly' ? 'yearly' : 'timeline') : initialView;
+  const [activeView, setActiveView] = useState<TimelineHubView>(defaultView);
   const [selectedId, setSelectedId] = useState(chapters[0]?.id ?? '');
   const [sectionFilter, setSectionFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>('md');
+  const [fontFamily, setFontFamily] = useState<'serif' | 'sans'>('serif');
+  const [chapterPageIdx, setChapterPageIdx] = useState(0);
   const [copiedZalo, setCopiedZalo] = useState(false);
+
+  // Rich editor illustration picker & live preview state
+  const [draftCoverRef, setDraftCoverRef] = useState('');
+  const [editorPreview, setEditorPreview] = useState(false);
+  const [imagePickerTarget, setImagePickerTarget] = useState<null | 'cover' | 'inline'>(null);
+  const contentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Timeline (Biên niên sử) state
   const [tlKind, setTlKind] = useState<'all' | TimelineEntryKind>('all');
@@ -141,8 +178,8 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
-    setActiveView(initialView);
-  }, [initialView]);
+    setActiveView(defaultView);
+  }, [defaultView]);
 
   const sections = useMemo(() => {
     const unique = [...new Set(chapters.map((c) => c.section).filter(Boolean))] as string[];
@@ -169,6 +206,187 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   const activeChapter = visibleChapters[activeIndex] ?? chapters[0];
   const proseSize =
     fontSize === 'sm' ? 'text-sm' : fontSize === 'lg' ? 'text-lg' : 'text-base';
+  const proseFontClass = fontFamily === 'serif' ? 'font-serif' : 'font-sans';
+
+  useEffect(() => {
+    setChapterPageIdx(0);
+  }, [activeChapter?.id]);
+
+  const activeCoverAndBody = useMemo(
+    () =>
+      activeChapter
+        ? extractChronicleCoverAndBody(activeChapter.content, allMedia)
+        : { coverRef: '', coverUrl: '', body: '' },
+    [activeChapter, allMedia]
+  );
+
+  const activeBlocks = useMemo(
+    () => parseChronicleBlocks(activeCoverAndBody.body, allMedia),
+    [activeCoverAndBody.body, allMedia]
+  );
+
+  const activePages = useMemo(
+    () => paginateChronicleBlocks(activeBlocks, 1150),
+    [activeBlocks]
+  );
+
+  const safePageIdx = Math.min(chapterPageIdx, Math.max(0, activePages.length - 1));
+  const currentPageBlocks = activePages[safePageIdx] ?? [];
+
+  const draftPreviewBlocks = useMemo(
+    () => parseChronicleBlocks(draftContent, allMedia),
+    [draftContent, allMedia]
+  );
+
+  const draftCoverResolvedUrl = useMemo(
+    () =>
+      draftCoverRef
+        ? extractChronicleCoverAndBody(`[cover:${draftCoverRef}]`, allMedia).coverUrl
+        : '',
+    [draftCoverRef, allMedia]
+  );
+
+  const renderInlineRich = (text: string) =>
+    parseChronicleRichSegments(text).map((seg, sIdx) => {
+      if (seg.type === 'bold') {
+        return (
+          <strong key={sIdx} className="font-semibold text-stone-950">
+            {seg.text}
+          </strong>
+        );
+      }
+      if (seg.type === 'member' && seg.memberId && onSelectProfile) {
+        return (
+          <button
+            key={sIdx}
+            type="button"
+            onClick={() => {
+              onSelectProfile(seg.memberId!);
+              if (!asPage) onClose();
+            }}
+            className="font-medium text-emerald-900 underline decoration-emerald-800/40 hover:decoration-emerald-900 cursor-pointer"
+          >
+            {seg.text}
+          </button>
+        );
+      }
+      return <React.Fragment key={sIdx}>{seg.text}</React.Fragment>;
+    });
+
+  const renderChronicleBlocks = (blocks: ChronicleBlock[], enableDropCap: boolean) => {
+    let seenFirstParagraph = false;
+    return blocks.map((block, idx) => {
+      if (block.type === 'heading') {
+        const HeadingTag = block.level === 2 ? 'h4' : 'h5';
+        return (
+          <HeadingTag
+            key={idx}
+            className={`font-serif font-semibold text-emerald-950 pt-2 border-b border-[#EFECE4] pb-1.5 ${
+              block.level === 2 ? 'text-xl sm:text-2xl' : 'text-lg'
+            }`}
+          >
+            {renderInlineRich(block.text)}
+          </HeadingTag>
+        );
+      }
+      if (block.type === 'quote') {
+        return (
+          <blockquote
+            key={idx}
+            className="border-l-3 border-emerald-900 bg-[#F9F7F2] px-4 py-3 rounded-r-xl italic text-stone-700"
+          >
+            {renderInlineRich(block.text)}
+          </blockquote>
+        );
+      }
+      if (block.type === 'list') {
+        return (
+          <ul key={idx} className="list-disc pl-5 space-y-1.5 text-stone-800">
+            {block.items.map((item, i) => (
+              <li key={i} className="leading-relaxed">
+                {renderInlineRich(item)}
+              </li>
+            ))}
+          </ul>
+        );
+      }
+      if (block.type === 'table') {
+        return (
+          <div
+            key={idx}
+            className="overflow-x-auto rounded-xl border border-[#DFD8CA] bg-white my-3"
+          >
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="bg-[#F4F0E8] border-b border-[#DFD8CA]">
+                  {block.headers.map((head, hIdx) => (
+                    <th
+                      key={hIdx}
+                      className="px-3.5 py-2.5 font-semibold text-stone-900 whitespace-nowrap"
+                    >
+                      {renderInlineRich(head)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EFECE4]">
+                {block.rows.map((row, rIdx) => (
+                  <tr key={rIdx} className="hover:bg-[#FAF8F4]/70">
+                    {row.map((cell, cIdx) => (
+                      <td key={cIdx} className="px-3.5 py-2.5 text-stone-800 align-top">
+                        {renderInlineRich(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      }
+      if (block.type === 'image') {
+        return (
+          <figure
+            key={idx}
+            className="my-4 rounded-xl overflow-hidden border border-[#E6E1D6] bg-white"
+          >
+            {block.url ? (
+              <img
+                src={block.url}
+                alt={block.alt || 'Hình ảnh minh họa Sử tộc'}
+                referrerPolicy="no-referrer"
+                className="w-full max-h-[420px] object-cover bg-stone-100"
+              />
+            ) : (
+              <div className="py-10 text-center text-xs text-stone-500 bg-[#FAF8F4]">
+                Hình minh họa chưa tải được ({block.alt || 'ảnh sử tộc'})
+              </div>
+            )}
+            {block.alt && (
+              <figcaption className="px-4 py-2 text-xs italic text-stone-600 bg-[#FAF8F4] border-t border-[#EFECE4] text-center">
+                {block.alt}
+              </figcaption>
+            )}
+          </figure>
+        );
+      }
+
+      const isDropCap = enableDropCap && !seenFirstParagraph;
+      seenFirstParagraph = true;
+      return (
+        <p
+          key={idx}
+          className={
+            isDropCap
+              ? 'first-letter:font-serif first-letter:text-4xl first-letter:font-semibold first-letter:float-left first-letter:mr-2.5 first-letter:leading-none first-letter:text-emerald-900'
+              : ''
+          }
+        >
+          {renderInlineRich(block.text)}
+        </p>
+      );
+    });
+  };
 
   // GAS-style chronological timeline entries grouped by decade
   const timelineEntries = useMemo(() => {
@@ -220,7 +438,9 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
     setDraftTitle('');
     setDraftPeriod('');
     setDraftSummary('');
+    setDraftCoverRef('');
     setDraftContent('');
+    setEditorPreview(false);
     setFormErrors({});
     setActiveView('chronicle');
     setEditorMode('create');
@@ -228,22 +448,82 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   };
 
   const openEditForm = (ch: ChronicleChapter) => {
+    const extracted = extractChronicleCoverAndBody(ch.content, allMedia);
     setDraftId(ch.id);
     setDraftSection(ch.section ?? 'LICH_SU');
     setDraftOrder(String(ch.order));
     setDraftTitle(ch.title);
     setDraftPeriod(ch.period ?? '');
     setDraftSummary(ch.summary ?? '');
-    setDraftContent(ch.content);
+    setDraftCoverRef(extracted.coverRef);
+    setDraftContent(extracted.body);
+    setEditorPreview(false);
     setFormErrors({});
     setActiveView('chronicle');
     setEditorMode('edit');
     setStatusMsg(null);
   };
 
+  const insertSnippetAtCursor = (snippet: string, wrapSelection?: [string, string]) => {
+    const el = contentTextareaRef.current;
+    if (!el) {
+      setDraftContent((prev) => (prev ? `${prev}\n\n${snippet}` : snippet));
+      return;
+    }
+    const start = el.selectionStart ?? draftContent.length;
+    const end = el.selectionEnd ?? draftContent.length;
+    const selected = draftContent.slice(start, end);
+    const inserted = wrapSelection
+      ? `${wrapSelection[0]}${selected || snippet}${wrapSelection[1]}`
+      : snippet;
+    const next = draftContent.slice(0, start) + inserted + draftContent.slice(end);
+    setDraftContent(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + inserted.length;
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const handlePickedChronicleImage = async (
+    url: string,
+    _alsoSave?: boolean,
+    pickedMediaId?: string
+  ) => {
+    let refToken = url;
+    // If user picked an existing media item, store compact `media:<id>` token
+    if (pickedMediaId) {
+      refToken = `media:${pickedMediaId}`;
+    } else if (url.startsWith('data:image/') && onQuickSaveMedia) {
+      // Save uploaded illustration into Kho ảnh so chronicle text stays compact (<6KB) on Firestore!
+      const newMediaId = sanitizeId(`LSIMG_${Date.now().toString(36).toUpperCase()}`);
+      await onQuickSaveMedia({
+        id: newMediaId,
+        url,
+        thumbUrl: url,
+        title: `Minh họa Sử tộc — ${draftTitle.trim() || 'Chương mới'}`,
+        mediaType: 'image',
+        photoType: 'TuLieu',
+        source: 'url',
+        order: allMedia.length + 1,
+        taggedMemberIds: [],
+        visibility: 'public',
+      });
+      refToken = `media:${newMediaId}`;
+    }
+
+    if (imagePickerTarget === 'cover') {
+      setDraftCoverRef(refToken);
+    } else if (imagePickerTarget === 'inline') {
+      insertSnippetAtCursor(`\n\n![Hình ảnh minh họa](${refToken})\n\n`);
+    }
+  };
+
   const handleSubmitChapter = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onSaveChapter) return;
+
+    const fullContent = composeChronicleContentWithCover(draftCoverRef, draftContent.trim());
 
     const candidate: ChronicleChapter = {
       id:
@@ -255,7 +535,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
       title: draftTitle.trim(),
       period: draftPeriod.trim() || undefined,
       summary: draftSummary.trim() || undefined,
-      content: draftContent.trim(),
+      content: fullContent,
       updatedLabel: `Cập nhật ${new Date().toLocaleDateString('vi-VN')}`,
       visibility: 'public',
     };
@@ -270,6 +550,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
     try {
       await onSaveChapter(candidate);
       setSelectedId(candidate.id);
+      setChapterPageIdx(0);
       setEditorMode('none');
       setStatusMsg(
         editorMode === 'edit'
@@ -311,7 +592,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
             : 'w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl bg-[#FAF8F4] border border-[#E7E2D8] shadow-2xl overflow-hidden'
         }
       >
-        {/* Header + 3-Tab GAS Timeline Switcher */}
+        {/* Header + Mode-Aware Tab Switcher */}
         <div className="px-4 sm:px-6 pt-4 pb-3 bg-white border-b border-[#EFECE4] space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
@@ -319,11 +600,18 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                 id="chronicle-modal-title"
                 className="font-serif text-xl sm:text-2xl font-semibold text-stone-900 truncate"
               >
-                Dòng thời gian · Lịch năm &amp; Biên niên sử
+                {mode === 'chronicle'
+                  ? 'Lịch sử & Sử tộc Dòng họ'
+                  : mode === 'timeline'
+                    ? 'Dòng thời gian · Lịch năm & Biên niên sử'
+                    : 'Dòng thời gian · Lịch năm & Sử tộc'}
               </h2>
               <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
-                {timelineEntries.length} dấu mốc biên niên · {totalYearlyEntries} sự kiện lịch năm ·{' '}
-                {chapters.length} chương Sử tộc
+                {mode === 'chronicle'
+                  ? `${chapters.length} chương Sử tộc · Tộc ước & Tư liệu lưu truyền`
+                  : mode === 'timeline'
+                    ? `${timelineEntries.length} dấu mốc biên niên · ${totalYearlyEntries} sự kiện lịch năm 12 tháng`
+                    : `${timelineEntries.length} dấu mốc biên niên · ${totalYearlyEntries} sự kiện lịch năm · ${chapters.length} chương Sử tộc`}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -344,7 +632,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  aria-label="Đóng Dòng thời gian & Sử tộc"
+                  aria-label="Đóng cửa sổ"
                   className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 cursor-pointer"
                 >
                   <X className="w-5 h-5" />
@@ -353,56 +641,62 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
             </div>
           </div>
 
-          {/* Segmented Hub Tabs: Biên niên sử | Lịch năm 12 tháng | Sử tộc & Tộc ước */}
-          <div
-            role="tablist"
-            aria-label="Chế độ xem Dòng thời gian"
-            className="inline-flex items-center p-1 rounded-xl bg-[#F3EFE6] border border-[#E7E2D8] gap-1 overflow-x-auto max-w-full"
-          >
-            {(
-              [
-                {
-                  id: 'timeline' as TimelineHubView,
-                  label: 'Biên niên & Dòng thời gian',
-                  icon: Clock,
-                },
-                {
-                  id: 'yearly' as TimelineHubView,
-                  label: 'Lịch năm (12 Tháng)',
-                  icon: Calendar,
-                },
-                {
-                  id: 'chronicle' as TimelineHubView,
-                  label: 'Sử tộc & Tộc ước',
-                  icon: BookOpen,
-                },
-              ]
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = activeView === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  data-testid={`timeline-hub-tab-${tab.id}`}
-                  onClick={() => {
-                    setActiveView(tab.id);
-                    setEditorMode('none');
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white text-emerald-950 shadow-xs font-semibold'
-                      : 'text-stone-600 hover:text-stone-900'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
+          {/* Only render tab switcher when mode has multiple sub-views */}
+          {mode !== 'chronicle' && (
+            <div
+              role="tablist"
+              aria-label="Chế độ xem Dòng thời gian"
+              className="inline-flex items-center p-1 rounded-xl bg-[#F3EFE6] border border-[#E7E2D8] gap-1 overflow-x-auto max-w-full"
+            >
+              {(
+                [
+                  {
+                    id: 'timeline' as TimelineHubView,
+                    label: 'Biên niên & Dòng thời gian',
+                    icon: Clock,
+                  },
+                  {
+                    id: 'yearly' as TimelineHubView,
+                    label: 'Lịch năm (12 Tháng)',
+                    icon: Calendar,
+                  },
+                  ...(mode === 'hub'
+                    ? [
+                        {
+                          id: 'chronicle' as TimelineHubView,
+                          label: 'Sử tộc & Tộc ước',
+                          icon: BookOpen,
+                        },
+                      ]
+                    : []),
+                ]
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = activeView === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={`timeline-hub-tab-${tab.id}`}
+                    onClick={() => {
+                      setActiveView(tab.id);
+                      setEditorMode('none');
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-white text-emerald-950 shadow-xs font-semibold'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* ================================================================= */}
@@ -814,29 +1108,57 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                 )}
               </div>
 
-              <div
-                className="hidden sm:flex items-center p-0.5 rounded-lg bg-[#EFECE4] border border-[#E7E2D8]"
-                role="group"
-                aria-label="Cỡ chữ đọc lịch sử"
-              >
-                {(
-                  [
-                    { id: 'sm', label: 'Nhỏ' },
-                    { id: 'md', label: 'Vừa' },
-                    { id: 'lg', label: 'Lớn' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setFontSize(opt.id)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                      fontSize === opt.id ? 'bg-white text-emerald-900 shadow-xs' : 'text-stone-600'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="flex items-center p-0.5 rounded-lg bg-[#EFECE4] border border-[#E7E2D8]"
+                  role="group"
+                  aria-label="Kiểu chữ đọc Sử tộc"
+                >
+                  {(
+                    [
+                      { id: 'serif', label: 'Cổ điển' },
+                      { id: 'sans', label: 'Hiện đại' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setFontFamily(opt.id)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                        fontFamily === opt.id
+                          ? 'bg-white text-emerald-900 shadow-xs'
+                          : 'text-stone-600'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div
+                  className="flex items-center p-0.5 rounded-lg bg-[#EFECE4] border border-[#E7E2D8]"
+                  role="group"
+                  aria-label="Cỡ chữ đọc lịch sử"
+                >
+                  {(
+                    [
+                      { id: 'sm', label: 'A-' },
+                      { id: 'md', label: 'A' },
+                      { id: 'lg', label: 'A+' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setFontSize(opt.id)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                        fontSize === opt.id ? 'bg-white text-emerald-900 shadow-xs' : 'text-stone-600'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -854,20 +1176,34 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                 onSubmit={handleSubmitChapter}
                 className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 bg-[#FAF8F4]"
               >
-                <div className="bg-white border border-[#E6E1D6] rounded-xl p-5 space-y-4 max-w-3xl mx-auto">
-                  <div className="flex items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
+                <div className="bg-white border border-[#E6E1D6] rounded-xl p-5 space-y-4 max-w-4xl mx-auto">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
                     <h3 className="font-serif text-lg font-semibold text-stone-900">
                       {editorMode === 'edit'
-                        ? 'Chỉnh sửa chương mục lịch sử'
-                        : 'Thêm mục lịch sử dòng họ mới'}
+                        ? 'Chỉnh sửa chương mục Sử tộc'
+                        : 'Soạn chương mục Sử tộc mới'}
                     </h3>
-                    <button
-                      type="button"
-                      onClick={() => setEditorMode('none')}
-                      className="text-xs font-medium text-stone-600 hover:underline cursor-pointer"
-                    >
-                      Quay lại đọc
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditorPreview((prev) => !prev)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                          editorPreview
+                            ? 'bg-emerald-900 text-white border-emerald-900'
+                            : 'bg-[#FAF8F4] text-stone-700 border-[#D8D1C4] hover:bg-white'
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{editorPreview ? 'Quay lại soạn thảo' : 'Xem trước trang đọc'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditorMode('none')}
+                        className="text-xs font-medium text-stone-600 hover:underline cursor-pointer px-2"
+                      >
+                        Đóng
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -939,6 +1275,46 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Cover Illustration Selector (Upload / Kho ảnh — no raw URL paste) */}
+                  <div className="rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={draftCoverResolvedUrl || CHRONICLE_IMG}
+                        alt="Ảnh bìa chương Sử tộc"
+                        className="w-20 h-12 rounded-lg object-cover border border-[#D8D1C4] shrink-0 bg-stone-200"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-stone-900">
+                          Ảnh minh họa đầu chương
+                        </p>
+                        <p className="text-[11px] text-stone-500">
+                          {draftCoverRef
+                            ? 'Đã gắn ảnh minh họa riêng cho chương này'
+                            : 'Đang dùng ảnh tư liệu giấy dó mặc định'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setImagePickerTarget('cover')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#D8D1C4] text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                        <span>Chọn kho / Tải ảnh bìa</span>
+                      </button>
+                      {draftCoverRef && (
+                        <button
+                          type="button"
+                          onClick={() => setDraftCoverRef('')}
+                          className="px-2.5 py-1.5 rounded-lg text-xs text-rose-700 hover:bg-rose-50 cursor-pointer"
+                        >
+                          Dùng mặc định
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
                   <div className="space-y-1">
                     <label htmlFor="ch-summary" className="block text-xs font-medium text-stone-700">
                       Tóm lược đầu chương
@@ -953,18 +1329,107 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                     />
                   </div>
 
-                  <div className="space-y-1">
-                    <label htmlFor="ch-content" className="block text-xs font-medium text-stone-700">
-                      Nội dung biên niên (tách đoạn bằng dòng trống) *
-                    </label>
-                    <textarea
-                      id="ch-content"
-                      rows={8}
-                      value={draftContent}
-                      onChange={(e) => setDraftContent(e.target.value)}
-                      placeholder="Nhập nội dung lịch sử, tộc ước, tư liệu dòng họ..."
-                      className="w-full p-3 rounded-lg border border-[#D8D1C4] text-sm leading-relaxed"
-                    />
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label htmlFor="ch-content" className="block text-xs font-medium text-stone-700">
+                        Nội dung biên niên (hỗ trợ tiêu đề, bảng cột, trích dẫn, ảnh minh họa) *
+                      </label>
+                      <span className="text-[11px] text-stone-500 tabular-nums">
+                        {draftContent.length} ký tự
+                      </span>
+                    </div>
+
+                    {/* Rich Formatting Toolbar */}
+                    {!editorPreview && (
+                      <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-lg bg-[#FAF8F4] border border-[#E6E1D6]">
+                        <button
+                          type="button"
+                          onClick={() => insertSnippetAtCursor('\n\n## Tiêu đề mục nhỏ\n\n')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-[#DFD8CA] text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                        >
+                          <Heading2 className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                          <span>Tiêu đề</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => insertSnippetAtCursor('văn bản nhấn mạnh', ['**', '**'])}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-[#DFD8CA] text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                        >
+                          <Bold className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                          <span>In đậm</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            insertSnippetAtCursor('\n\n> Trích dẫn lời răn dạy của tiền nhân...\n\n')
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-[#DFD8CA] text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                        >
+                          <Quote className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                          <span>Trích dẫn</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            insertSnippetAtCursor('\n\n- Ý thứ nhất\n- Ý thứ hai\n\n')
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-[#DFD8CA] text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                        >
+                          <List className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                          <span>Danh sách</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            insertSnippetAtCursor(
+                              '\n\n| Thời kỳ | Sự kiện tiêu biểu | Ghi chú |\n| --- | --- | --- |\n| Thế kỷ XIX | Khởi lập từ đường | Chi trưởng |\n\n'
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-[#DFD8CA] text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                        >
+                          <Table2 className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                          <span>Chèn bảng cột</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setImagePickerTarget('inline')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Chèn ảnh minh họa</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {editorPreview ? (
+                      <div
+                        className={`rounded-xl border border-[#DFD8CA] bg-[#FAF8F4] p-5 space-y-4 min-h-[240px] leading-relaxed text-stone-800 ${proseFontClass} ${proseSize}`}
+                      >
+                        <h4 className="font-serif text-2xl font-semibold text-stone-900">
+                          {draftTitle || 'Tiêu đề chương'}
+                        </h4>
+                        {draftSummary && (
+                          <p className="text-sm italic text-stone-600 border-y border-[#E6E1D6] py-2.5">
+                            {draftSummary}
+                          </p>
+                        )}
+                        {draftPreviewBlocks.length === 0 ? (
+                          <p className="text-xs italic text-stone-400">Chưa có nội dung.</p>
+                        ) : (
+                          renderChronicleBlocks(draftPreviewBlocks, true)
+                        )}
+                      </div>
+                    ) : (
+                      <textarea
+                        ref={contentTextareaRef}
+                        id="ch-content"
+                        rows={11}
+                        value={draftContent}
+                        onChange={(e) => setDraftContent(e.target.value)}
+                        placeholder="Nhập nội dung lịch sử, tộc ước, bảng cột (| Cột 1 | Cột 2 |), hoặc nhấn nút trên thanh công cụ để chèn ảnh minh họa..."
+                        className="w-full p-3.5 rounded-lg border border-[#D8D1C4] text-sm leading-relaxed font-mono"
+                      />
+                    )}
                     {formErrors.content && (
                       <p className="text-xs text-red-700">{formErrors.content}</p>
                     )}
@@ -1008,6 +1473,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                         type="button"
                         onClick={() => {
                           setSelectedId(ch.id);
+                          setChapterPageIdx(0);
                           setConfirmDeleteId(null);
                         }}
                         className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer ${
@@ -1029,15 +1495,19 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                 <article className="md:col-span-8 p-5 sm:p-8 space-y-6">
                   <div className="rounded-xl overflow-hidden border border-[#E6E1D6] aspect-16/7 bg-stone-200">
                     <img
-                      src={CHRONICLE_IMG}
-                      alt="Tư liệu gia phả cổ giấy dó và ấn triện dòng họ Đinh Xuân"
+                      src={activeCoverAndBody.coverUrl || CHRONICLE_IMG}
+                      alt={
+                        activeChapter
+                          ? `Minh họa chương ${activeChapter.title}`
+                          : 'Tư liệu gia phả cổ giấy dó và ấn triện dòng họ Đinh Xuân'
+                      }
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
                   </div>
 
                   {activeChapter && (
-                    <div className="space-y-4 max-w-prose">
+                    <div className="space-y-4 max-w-3xl">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-xs font-medium text-amber-900">
                           {[
@@ -1046,6 +1516,9 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                               : null,
                             activeChapter.period,
                             activeChapter.updatedLabel,
+                            activePages.length > 1
+                              ? `Trang ${safePageIdx + 1}/${activePages.length}`
+                              : null,
                           ]
                             .filter(Boolean)
                             .join(' · ')}
@@ -1070,9 +1543,10 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                               type="button"
                               onClick={() => openEditForm(activeChapter)}
                               aria-label={`Sửa chương ${activeChapter.title}`}
-                              className="p-1.5 rounded-lg border border-[#D8D1C4] bg-white text-stone-700 hover:bg-stone-50 cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
                             >
-                              <Pencil className="w-3.5 h-3.5" />
+                              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span className="hidden sm:inline">Sửa</span>
                             </button>
                           )}
 
@@ -1106,58 +1580,73 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                       <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-stone-900">
                         {activeChapter.title}
                       </h3>
-                      {activeChapter.summary && (
+                      {activeChapter.summary && safePageIdx === 0 && (
                         <p className="text-sm italic text-stone-600 border-y border-[#E6E1D6] py-3">
                           {activeChapter.summary}
                         </p>
                       )}
-                      <div className={`space-y-4 text-stone-800 leading-relaxed ${proseSize}`}>
-                        {activeChapter.content.split(/\n\n+/).map((para, idx) => (
-                          <p
-                            key={idx}
-                            className={
-                              idx === 0
-                                ? 'first-letter:font-serif first-letter:text-4xl first-letter:font-semibold first-letter:float-left first-letter:mr-2.5 first-letter:leading-none first-letter:text-emerald-900'
-                                : ''
-                            }
-                          >
-                            {parseChronicleRichSegments(para).map((seg, sIdx) => {
-                              if (seg.type === 'bold') {
-                                return (
-                                  <strong key={sIdx} className="font-semibold text-stone-950">
-                                    {seg.text}
-                                  </strong>
-                                );
-                              }
-                              if (seg.type === 'member' && seg.memberId && onSelectProfile) {
-                                return (
-                                  <button
-                                    key={sIdx}
-                                    type="button"
-                                    onClick={() => {
-                                      onSelectProfile(seg.memberId!);
-                                      if (!asPage) onClose();
-                                    }}
-                                    className="font-medium text-emerald-900 underline decoration-emerald-800/40 hover:decoration-emerald-900 cursor-pointer"
-                                  >
-                                    {seg.text}
-                                  </button>
-                                );
-                              }
-                              return <React.Fragment key={sIdx}>{seg.text}</React.Fragment>;
-                            })}
-                          </p>
-                        ))}
+
+                      <div
+                        className={`space-y-4 text-stone-800 leading-relaxed ${proseFontClass} ${proseSize}`}
+                      >
+                        {renderChronicleBlocks(currentPageBlocks, safePageIdx === 0)}
                       </div>
 
+                      {/* Block-Boundary Page Pagination inside Chapter */}
+                      {activePages.length > 1 && (
+                        <div className="pt-4 mt-4 border-t border-[#EFECE4] flex flex-wrap items-center justify-between gap-2 bg-[#FAF8F4] px-3.5 py-2.5 rounded-xl border">
+                          <button
+                            type="button"
+                            disabled={safePageIdx <= 0}
+                            onClick={() => setChapterPageIdx((p) => Math.max(0, p - 1))}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Trang trước</span>
+                          </button>
+
+                          <div className="flex items-center gap-1">
+                            {activePages.map((_, pIdx) => (
+                              <button
+                                key={pIdx}
+                                type="button"
+                                onClick={() => setChapterPageIdx(pIdx)}
+                                className={`min-w-[30px] h-[30px] rounded-lg text-xs font-mono font-medium cursor-pointer ${
+                                  pIdx === safePageIdx
+                                    ? 'bg-emerald-900 text-white'
+                                    : 'bg-white border border-[#DFD8CA] text-stone-700 hover:bg-stone-50'
+                                }`}
+                              >
+                                {pIdx + 1}
+                              </button>
+                            ))}
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={safePageIdx >= activePages.length - 1}
+                            onClick={() =>
+                              setChapterPageIdx((p) => Math.min(activePages.length - 1, p + 1))
+                            }
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
+                          >
+                            <span>Trang sau</span>
+                            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
+
                       {visibleChapters.length > 1 && (
-                        <div className="pt-6 mt-6 border-t border-[#E6E1D6] flex items-center justify-between gap-3">
+                        <div className="pt-5 mt-5 border-t border-[#E6E1D6] flex items-center justify-between gap-3">
                           <button
                             type="button"
                             disabled={activeIndex <= 0}
                             onClick={() => {
                               const prev = visibleChapters[activeIndex - 1];
-                              if (prev) setSelectedId(prev.id);
+                              if (prev) {
+                                setSelectedId(prev.id);
+                                setChapterPageIdx(0);
+                              }
                             }}
                             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
                           >
@@ -1165,14 +1654,17 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                             <span>Chương trước</span>
                           </button>
                           <span className="text-xs text-stone-500 tabular-nums">
-                            Mục {activeIndex + 1} / {visibleChapters.length}
+                            Chương {activeIndex + 1} / {visibleChapters.length}
                           </span>
                           <button
                             type="button"
                             disabled={activeIndex >= visibleChapters.length - 1}
                             onClick={() => {
                               const next = visibleChapters[activeIndex + 1];
-                              if (next) setSelectedId(next.id);
+                              if (next) {
+                                setSelectedId(next.id);
+                                setChapterPageIdx(0);
+                              }
                             }}
                             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
                           >
@@ -1189,6 +1681,22 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
           </>
         )}
       </div>
+
+      {imagePickerTarget && (
+        <PhotoPickerModal
+          open={Boolean(imagePickerTarget)}
+          target="illustration"
+          memberName={
+            imagePickerTarget === 'cover'
+              ? 'Ảnh minh họa đầu chương Sử tộc'
+              : 'Ảnh minh họa nội dung Sử tộc'
+          }
+          allMedia={allMedia}
+          storageConfig={storageConfig}
+          onSelectUrl={handlePickedChronicleImage}
+          onClose={() => setImagePickerTarget(null)}
+        />
+      )}
     </div>
   );
 };

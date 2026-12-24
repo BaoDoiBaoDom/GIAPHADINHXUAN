@@ -5,6 +5,7 @@ import {
   Bell,
   BookOpen,
   Calendar,
+  Camera,
   Check,
   CloudUpload,
   EyeOff,
@@ -14,6 +15,7 @@ import {
   MapPin,
   Megaphone,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -24,12 +26,14 @@ import {
 } from 'lucide-react';
 import type {
   ActiveTab,
+  ChronicleChapter,
   ClanEvent,
   ClanStatsSummary,
   HomeCustomizationConfig,
   HomeEventPreset,
   LineageInfo,
   Marriage,
+  MediaItem,
   Member,
   MemberPrivatePii,
 } from '../types/genealogy';
@@ -37,12 +41,15 @@ import { formatLunarShort, type AlertItem } from '../utils/alerts';
 import { getMemberById, normalizeVietnamese } from '../utils/genealogy';
 import { analyzeKinshipV6 } from '../utils/kinship';
 import { matchMemberSmartSearch } from '../utils/lineage';
+import type { MediaStorageConfig } from '../utils/mediaTools';
 import {
+  buildChronicleQuotePool,
   HOME_BACKGROUND_PRESETS,
   HOME_EVENT_PRESETS,
   sanitizeSafeImageUrl,
 } from '../utils/rbacTools';
 import { MemberAvatar } from './MemberAvatar';
+import { PhotoPickerModal } from './PhotoPickerModal';
 
 function formatMemberYears(member: Member): string {
   if (member.birthYear) {
@@ -57,6 +64,9 @@ interface SearchHomeViewProps {
   members: Member[];
   marriages: Marriage[];
   events: ClanEvent[];
+  chronicles?: ChronicleChapter[];
+  allMedia?: MediaItem[];
+  storageConfig?: MediaStorageConfig;
   lineageMap: Record<string, LineageInfo>;
   clanStatsSummary?: ClanStatsSummary;
   verifiedMemberId?: string;
@@ -89,13 +99,17 @@ const TOGGLEABLE_FEATURES: Array<{ id: ActiveTab; label: string }> = [
   { id: 'stats', label: 'Thống kê & Biên niên' },
   { id: 'events', label: 'Lịch giỗ & Mộ phần' },
   { id: 'gallery', label: 'Thư viện Ảnh & Video' },
-  { id: 'chronicle', label: 'Lịch sử & Dòng thời gian' },
+  { id: 'chronicle', label: 'Lịch sử & Sử tộc' },
+  { id: 'timeline', label: 'Dòng thời gian & Lịch năm' },
 ];
 
 export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
   members,
   marriages,
   events,
+  chronicles = [],
+  allMedia = [],
+  storageConfig,
   lineageMap,
   clanStatsSummary,
   verifiedMemberId,
@@ -124,9 +138,28 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
   const [studioTab, setStudioTab] = useState<StudioTab>('event');
   const [draftClanName, setDraftClanName] = useState(clanName);
   const [draftMotto, setDraftMotto] = useState(motto);
-  const [newFeaturedUrl, setNewFeaturedUrl] = useState('');
+  const [studioPickerTarget, setStudioPickerTarget] = useState<
+    null | 'doodle' | 'background' | 'featured'
+  >(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [savingCloud, setSavingCloud] = useState(false);
+
+  // Build rotating chronicle quote pool and pick a fresh quote on every Home mount
+  const quotePool = useMemo(
+    () => buildChronicleQuotePool(chronicles, motto),
+    [chronicles, motto]
+  );
+  const [quoteIdx, setQuoteIdx] = useState<number>(() => Math.floor(Math.random() * 100));
+  const activeQuote = quotePool.length > 0
+    ? quotePool[quoteIdx % quotePool.length]
+    : { text: chronicleQuote || motto, source: 'Tộc ước & Sử tộc' };
+
+  // Close Home Studio automatically if user loses Manager/Admin privilege
+  useEffect(() => {
+    if (!canSaveGlobal && customizeOpen) {
+      setCustomizeOpen(false);
+    }
+  }, [canSaveGlobal, customizeOpen]);
 
   useEffect(() => {
     setDraftClanName(clanName);
@@ -318,24 +351,36 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
     });
   };
 
-  const handleAddFeaturedImage = () => {
-    const safe = sanitizeSafeImageUrl(newFeaturedUrl);
+  const handleApplyPickedStudioImage = (url: string) => {
+    const safe = sanitizeSafeImageUrl(url);
     if (!safe) {
-      setSaveNotice('Vui lòng nhập đường dẫn ảnh hợp lệ (bắt đầu bằng https:// hoặc /images/...).');
+      setSaveNotice('Ảnh được chọn chưa hợp lệ.');
       return;
     }
-    const existing = homeConfig.featuredImages ?? [];
-    if (existing.some((item) => item.url === safe)) {
-      setNewFeaturedUrl('');
-      return;
+    if (studioPickerTarget === 'doodle') {
+      onChangeHomeConfig({
+        ...homeConfig,
+        eventPreset: 'custom',
+        eventDoodleUrl: safe,
+      });
+      setSaveNotice('Đã cập nhật ảnh sự kiện Doodle cho Trang chủ.');
+    } else if (studioPickerTarget === 'background') {
+      onChangeHomeConfig({
+        ...homeConfig,
+        backgroundImageUrl: safe,
+      });
+      setSaveNotice('Đã cập nhật ảnh nền cho Trang chủ.');
+    } else if (studioPickerTarget === 'featured') {
+      const existing = homeConfig.featuredImages ?? [];
+      if (!existing.some((item) => item.url === safe)) {
+        onChangeHomeConfig({
+          ...homeConfig,
+          showFeaturedGallery: true,
+          featuredImages: [...existing, { url: safe }].slice(0, 6),
+        });
+        setSaveNotice('Đã thêm ảnh vào dải ảnh nổi bật Trang chủ.');
+      }
     }
-    onChangeHomeConfig({
-      ...homeConfig,
-      showFeaturedGallery: true,
-      featuredImages: [...existing, { url: safe }].slice(0, 6),
-    });
-    setNewFeaturedUrl('');
-    setSaveNotice('Đã thêm ảnh vào dải ảnh nổi bật Trang chủ.');
   };
 
   const handleRemoveFeaturedImage = (url: string) => {
@@ -406,26 +451,28 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             : 'min-h-[calc(100vh-11rem)] max-w-2xl mx-auto flex flex-col items-center justify-center py-5 sm:py-8 px-1'
         }`}
       >
-        {/* Top Utility Row: Home Customization Studio Trigger */}
-        <div className="w-full flex items-center justify-end gap-2 mb-2">
-          <button
-            type="button"
-            data-testid="home-customize-btn"
-            onClick={() => setCustomizeOpen((prev) => !prev)}
-            aria-expanded={customizeOpen}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
-              customizeOpen
-                ? 'bg-emerald-950 text-white border-emerald-950'
-                : 'bg-white/95 border-[#E7E2D8] text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Tùy chỉnh trang chủ</span>
-          </button>
-        </div>
+        {/* Top Utility Row: Home Customization Studio Trigger (Manager / Admin ONLY) */}
+        {canSaveGlobal && (
+          <div className="w-full flex items-center justify-end gap-2 mb-2">
+            <button
+              type="button"
+              data-testid="home-customize-btn"
+              onClick={() => setCustomizeOpen((prev) => !prev)}
+              aria-expanded={customizeOpen}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+                customizeOpen
+                  ? 'bg-emerald-950 text-white border-emerald-950'
+                  : 'bg-white/95 border-[#E7E2D8] text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Tùy chỉnh trang chủ</span>
+            </button>
+          </div>
+        )}
 
-        {/* RICH HOME CUSTOMIZATION STUDIO */}
-        {customizeOpen && (
+        {/* RICH HOME CUSTOMIZATION STUDIO (Manager / Admin ONLY) */}
+        {canSaveGlobal && customizeOpen && (
           <section
             data-testid="home-customize-panel"
             aria-label="Studio Tùy chỉnh Trang chủ"
@@ -524,25 +571,48 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                   })}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#EFECE4]">
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium text-stone-700">
-                      Đường dẫn ảnh sự kiện Doodle (HTTPS hoặc ảnh mẫu)
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#EFECE4] items-end">
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-medium text-stone-700 block">
+                      Ảnh sự kiện Doodle tùy chọn
                     </span>
-                    <input
-                      type="text"
-                      value={homeConfig.eventDoodleUrl ?? ''}
-                      onChange={(e) =>
-                        onChangeHomeConfig({
-                          ...homeConfig,
-                          eventPreset: 'custom',
-                          eventDoodleUrl: e.target.value,
-                        })
-                      }
-                      placeholder="https://... (để trống nếu dùng huy hiệu ĐX)"
-                      className="w-full min-h-[36px] px-3 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs text-stone-900"
-                    />
-                  </label>
+                    <div className="flex items-center gap-2.5">
+                      {safeDoodleUrl ? (
+                        <img
+                          src={safeDoodleUrl}
+                          alt="Xem trước ảnh sự kiện"
+                          className="w-16 h-10 rounded-lg object-cover border border-[#DCD6CA] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-16 h-10 rounded-lg border border-dashed border-[#DCD6CA] bg-[#FAF8F4] flex items-center justify-center text-[10px] text-stone-400 shrink-0">
+                          Huy hiệu
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setStudioPickerTarget('doodle')}
+                        className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Chọn kho / Tải ảnh</span>
+                      </button>
+                      {safeDoodleUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeHomeConfig({
+                              ...homeConfig,
+                              eventPreset: 'custom',
+                              eventDoodleUrl: '',
+                            })
+                          }
+                          className="px-2.5 min-h-[36px] rounded-lg border border-[#DCD6CA] text-xs text-stone-600 hover:text-rose-700 cursor-pointer"
+                        >
+                          Gỡ ảnh
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <label className="block space-y-1">
                     <span className="text-xs font-medium text-stone-700">
                       Chú thích bên dưới ảnh sự kiện
@@ -605,25 +675,32 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                  <label className="sm:col-span-8 block space-y-1">
-                    <span className="text-xs font-medium text-stone-700">
-                      Hoặc dán URL ảnh nền riêng (HTTPS)
-                    </span>
-                    <input
-                      type="text"
-                      value={homeConfig.backgroundImageUrl ?? ''}
-                      onChange={(e) =>
-                        onChangeHomeConfig({
-                          ...homeConfig,
-                          backgroundImageUrl: e.target.value,
-                        })
-                      }
-                      placeholder="https://..."
-                      className="w-full min-h-[36px] px-3 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs text-stone-900"
-                    />
-                  </label>
-                  <label className="sm:col-span-4 block space-y-1">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center pt-1">
+                  <div className="sm:col-span-7 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setStudioPickerTarget('background')}
+                      className="inline-flex items-center gap-1.5 px-3.5 min-h-[36px] rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Tải ảnh nền từ máy / Kho ảnh</span>
+                    </button>
+                    {safeBgUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeHomeConfig({
+                            ...homeConfig,
+                            backgroundImageUrl: '',
+                          })
+                        }
+                        className="px-3 min-h-[36px] rounded-lg border border-[#DCD6CA] text-xs text-stone-600 hover:text-rose-700 cursor-pointer"
+                      >
+                        Dùng nền giấy trơn
+                      </button>
+                    )}
+                  </div>
+                  <label className="sm:col-span-5 block space-y-1">
                     <span className="text-xs font-medium text-stone-700">
                       Độ mờ ảnh nền: {bgOpacity}%
                     </span>
@@ -649,34 +726,28 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                     <span className="text-xs font-semibold text-stone-800">
                       Dải ảnh nổi bật trên Trang chủ (tối đa 6 ảnh)
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleBlock('showFeaturedGallery')}
-                      className={`px-2.5 py-1 rounded-full border text-[11px] font-medium cursor-pointer ${
-                        homeConfig.showFeaturedGallery
-                          ? 'bg-emerald-900 text-white border-emerald-900'
-                          : 'bg-white text-stone-600 border-[#DCD6CA]'
-                      }`}
-                    >
-                      {homeConfig.showFeaturedGallery ? 'Đang hiển thị' : 'Đang ẩn'}
-                    </button>
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={newFeaturedUrl}
-                      onChange={(e) => setNewFeaturedUrl(e.target.value)}
-                      placeholder="Dán URL ảnh dòng họ (https://... hoặc /images/...)"
-                      className="flex-1 min-h-[36px] px-3 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs text-stone-900"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddFeaturedImage}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Thêm ảnh</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={(homeConfig.featuredImages?.length ?? 0) >= 6}
+                        onClick={() => setStudioPickerTarget('featured')}
+                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Chọn từ kho / Tải ảnh</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleBlock('showFeaturedGallery')}
+                        className={`px-2.5 py-1 rounded-full border text-[11px] font-medium cursor-pointer ${
+                          homeConfig.showFeaturedGallery
+                            ? 'bg-emerald-900 text-white border-emerald-900'
+                            : 'bg-white text-stone-600 border-[#DCD6CA]'
+                        }`}
+                      >
+                        {homeConfig.showFeaturedGallery ? 'Đang hiển thị' : 'Đang ẩn'}
+                      </button>
+                    </div>
                   </div>
                   {(homeConfig.featuredImages?.length ?? 0) > 0 && (
                     <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
@@ -1289,24 +1360,38 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             </section>
           )}
 
-        {/* Optional Chronicle Quote */}
+        {/* Rotating Chronicle Quote (refreshes every visit + 1-click next quote) */}
         {!isSearching && homeConfig.showChronicleQuote && (
           <section
-            aria-label="Trích dẫn Gia huấn"
-            className="w-full bg-[#F5F2EB] border border-[#E7E2D8] rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            aria-label="Trích dẫn Gia huấn và Sử tộc"
+            className="w-full bg-[#F5F2EB] border border-[#E7E2D8] rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
           >
-            <div className="space-y-1 min-w-0">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-900">
-                Tộc ước &amp; Sử tộc
-              </p>
+            <div className="space-y-1 min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-900">
+                  {activeQuote.source}
+                </p>
+                {quotePool.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setQuoteIdx((prev) => (prev + 1) % quotePool.length)}
+                    title="Đổi trích dẫn Sử tộc khác"
+                    aria-label="Đổi trích dẫn Sử tộc khác"
+                    className="p-1 rounded-full text-stone-400 hover:text-emerald-900 hover:bg-white/80 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
               <p className="font-serif italic text-sm sm:text-base text-stone-800 leading-relaxed">
-                “{chronicleQuote || motto}”
+                “{activeQuote.text}”
               </p>
             </div>
             <button
               type="button"
+              data-testid="home-read-chronicle-btn"
               onClick={() => onNavigateTab('chronicle')}
-              className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white border border-[#DCD6CA] text-xs font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 cursor-pointer"
+              className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white border border-[#DCD6CA] text-xs font-semibold text-emerald-950 hover:border-emerald-900/40 hover:bg-emerald-950/[0.04] cursor-pointer"
             >
               <BookOpen className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
               <span>Đọc Sử tộc</span>
@@ -1504,6 +1589,24 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Unified Photo Picker Modal for Home Studio (Device Upload or Kho ảnh — ZERO raw URL inputs) */}
+      <PhotoPickerModal
+        open={studioPickerTarget !== null}
+        target={studioPickerTarget === 'featured' ? 'illustration' : 'cover'}
+        currentUrl={
+          studioPickerTarget === 'doodle'
+            ? safeDoodleUrl
+            : studioPickerTarget === 'background'
+              ? safeBgUrl
+              : ''
+        }
+        allMedia={allMedia}
+        storageConfig={storageConfig}
+        canSaveToGallery={false}
+        onSelectUrl={(url) => handleApplyPickedStudioImage(url)}
+        onClose={() => setStudioPickerTarget(null)}
+      />
     </div>
   );
 };
