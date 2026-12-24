@@ -1,0 +1,1007 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUid(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'doi3.anmcatphcm@gmail.com' ||
+        request.auth.token.email == 'thaidx86@gmail.com'
+      );
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isManager() {
+      return isAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/managers/$(request.auth.uid))
+      );
+    }
+
+    function isLinkedMemberOwner(memberId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('verifiedMemberId', '') == memberId;
+    }
+
+    function isValidStringList(list, maxItems, maxItemSize) {
+      return list is list &&
+        list.size() <= maxItems &&
+        (list.size() == 0 || (list[0] is string && list[0].size() <= maxItemSize));
+    }
+
+    function isValidMediaUrl(val, allowEmpty) {
+      return val is string && (
+        (allowEmpty && val == '') ||
+        (val.size() >= 1 && val.size() <= 500 && val.matches('^(https?://|r2://|/images/).*')) ||
+        (val.size() >= 22 && val.size() <= 220000 && val.matches('^data:image/(webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$'))
+      );
+    }
+
+    // Pillar 2: Validation Blueprints (Schema v4.2)
+    function isValidMember(data, memberId) {
+      return data.keys().hasAll([
+          'id', 'fullName', 'gender', 'generation', 'branch',
+          'isLiving', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'fullName', 'otherName', 'gender', 'generation',
+          'generationOverride', 'surnameOverride', 'branch',
+          'birthOrder', 'birthDate', 'birthYear', 'deathDateSolar', 'deathYear',
+          'lunarMemorialDate', 'isLunarLeapDeath', 'isClanMemorial',
+          'isLiving', 'fatherId', 'motherId', 'fatherRelation', 'motherRelation',
+          'spouseIds', 'hometown', 'birthPlace', 'province', 'burialPlace',
+          'occupation', 'careerHistory', 'biography', 'photoUrl', 'familyCoverUrl',
+          'isDeleted', 'deletedAt', 'deletedBy', 'version', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == memberId &&
+        isValidId(data.id) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        (!('otherName' in data) || (data.otherName is string && data.otherName.size() <= 120)) &&
+        data.gender in ['male', 'female'] &&
+        data.generation is number && data.generation >= 1 && data.generation <= 30 &&
+        (!('generationOverride' in data) || (data.generationOverride is number && data.generationOverride >= 0 && data.generationOverride <= 30)) &&
+        (!('surnameOverride' in data) || (data.surnameOverride is string && data.surnameOverride.size() <= 80)) &&
+        data.branch is string && data.branch.size() >= 1 && data.branch.size() <= 80 &&
+        (!('birthOrder' in data) || (data.birthOrder is number && data.birthOrder >= 0 && data.birthOrder <= 50)) &&
+        (!('birthDate' in data) || (data.birthDate is string && data.birthDate.size() <= 40)) &&
+        (!('birthYear' in data) || (data.birthYear is number && data.birthYear >= 0 && data.birthYear <= 2100)) &&
+        (!('deathDateSolar' in data) || (data.deathDateSolar is string && data.deathDateSolar.size() <= 40)) &&
+        (!('deathYear' in data) || (data.deathYear is number && data.deathYear >= 0 && data.deathYear <= 2100)) &&
+        (!('lunarMemorialDate' in data) || (data.lunarMemorialDate is string && data.lunarMemorialDate.size() <= 40)) &&
+        (!('isLunarLeapDeath' in data) || data.isLunarLeapDeath is bool) &&
+        (!('isClanMemorial' in data) || data.isClanMemorial is bool) &&
+        data.isLiving is bool &&
+        (!('fatherId' in data) || (data.fatherId is string && data.fatherId.size() <= 64)) &&
+        (!('motherId' in data) || (data.motherId is string && data.motherId.size() <= 64)) &&
+        (!('fatherRelation' in data) || data.fatherRelation in ['ruot', 'nuoi', 'ke', 'rieng']) &&
+        (!('motherRelation' in data) || data.motherRelation in ['ruot', 'nuoi', 'ke', 'rieng']) &&
+        (!('spouseIds' in data) || isValidStringList(data.spouseIds, 6, 64)) &&
+        (!('hometown' in data) || (data.hometown is string && data.hometown.size() <= 160)) &&
+        (!('birthPlace' in data) || (data.birthPlace is string && data.birthPlace.size() <= 160)) &&
+        (!('province' in data) || (data.province is string && data.province.size() <= 80)) &&
+        (!('burialPlace' in data) || (data.burialPlace is string && data.burialPlace.size() <= 160)) &&
+        (!('occupation' in data) || (data.occupation is string && data.occupation.size() <= 120)) &&
+        (!('careerHistory' in data) || (data.careerHistory is string && data.careerHistory.size() <= 2000)) &&
+        (!('biography' in data) || (data.biography is string && data.biography.size() <= 2000)) &&
+        (!('photoUrl' in data) || isValidMediaUrl(data.photoUrl, true)) &&
+        (!('familyCoverUrl' in data) || isValidMediaUrl(data.familyCoverUrl, true)) &&
+        (!('isDeleted' in data) || data.isDeleted is bool) &&
+        (!('deletedAt' in data) || (data.deletedAt is string && data.deletedAt.size() <= 40)) &&
+        (!('deletedBy' in data) || (data.deletedBy is string && data.deletedBy.size() <= 128)) &&
+        (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 10000)) &&
+        data.visibility in ['public', 'private'] &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMemberPrivatePii(data, memberId) {
+      return data.keys().hasAll(['memberId', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'memberId', 'phone', 'email', 'cccd', 'detailedAddress', 'internalNotes',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.memberId == memberId &&
+        isValidId(data.memberId) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        (!('cccd' in data) || (data.cccd is string && data.cccd.size() <= 40)) &&
+        (!('detailedAddress' in data) || (data.detailedAddress is string && data.detailedAddress.size() <= 240)) &&
+        (!('internalNotes' in data) || (data.internalNotes is string && data.internalNotes.size() <= 2000)) &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMarriage(data, marriageId) {
+      return data.keys().hasAll([
+          'id', 'husbandId', 'wifeId', 'status', 'order',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'husbandId', 'wifeId', 'status', 'marriageYear', 'divorceYear',
+          'order', 'note', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == marriageId &&
+        isValidId(data.id) &&
+        isValidId(data.husbandId) &&
+        isValidId(data.wifeId) &&
+        data.status in ['married', 'first_wife', 'concubine', 'remarried', 'widowed', 'divorced', 'separated'] &&
+        (!('marriageYear' in data) || (data.marriageYear is number && data.marriageYear >= 0 && data.marriageYear <= 2100)) &&
+        (!('divorceYear' in data) || (data.divorceYear is number && data.divorceYear >= 0 && data.divorceYear <= 2100)) &&
+        data.order is number && data.order >= 1 && data.order <= 20 &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 400)) &&
+        data.visibility in ['public', 'private'] &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClanTag(data, tagId) {
+      return data.keys().hasAll([
+          'id', 'name', 'category', 'color', 'inheritance', 'autoAssign',
+          'order', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'category', 'color', 'inheritance', 'autoAssign',
+          'description', 'order', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == tagId &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.category in ['DONG_HO', 'CHI_NHANH', 'NHOM', 'KHAC'] &&
+        data.color is string && data.color.size() <= 24 &&
+        data.inheritance in ['khong', 'con', 'phu_he', 'hau_due', 'khong_sp', 'con_sp', 'phu_he_sp', 'hau_due_sp', 'hau_due_va_hon_phoi'] &&
+        data.autoAssign is bool &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 400)) &&
+        data.order is number && data.order >= 0 && data.order <= 200 &&
+        data.visibility in ['public', 'private'] &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTagAssignment(data, assignmentId) {
+      return data.keys().hasAll([
+          'id', 'memberId', 'tagId', 'exclude',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'memberId', 'tagId', 'exclude',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == assignmentId &&
+        isValidId(data.id) &&
+        isValidId(data.memberId) &&
+        isValidId(data.tagId) &&
+        data.exclude is bool &&
+        data.visibility in ['public', 'private'] &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAlbum(data, albumId) {
+      return data.keys().hasAll([
+          'id', 'title', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'memberId', 'title', 'description', 'coverMediaId',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == albumId &&
+        isValidId(data.id) &&
+        (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 64)) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        (!('coverMediaId' in data) || (data.coverMediaId is string && data.coverMediaId.size() <= 64)) &&
+        data.visibility in ['public', 'members', 'private'] &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMediaItem(data, mediaId) {
+      return data.keys().hasAll([
+          'id', 'url', 'title', 'mediaType', 'order',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'memberId', 'albumId', 'url', 'thumbUrl', 'title', 'caption',
+          'photoType', 'mediaType', 'docCategory', 'fileFormat', 'source', 'duration', 'yearTaken', 'order',
+          'taggedMemberIds', 'faceTagsJson', 'isDeleted', 'deletedAt', 'deletedBy',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == mediaId &&
+        isValidId(data.id) &&
+        (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 64)) &&
+        (!('albumId' in data) || (data.albumId is string && data.albumId.size() <= 64)) &&
+        isValidMediaUrl(data.url, false) &&
+        (!('thumbUrl' in data) || isValidMediaUrl(data.thumbUrl, true)) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        (!('caption' in data) || (data.caption is string && data.caption.size() <= 1000)) &&
+        (!('photoType' in data) || (data.photoType is string && data.photoType.size() <= 40)) &&
+        data.mediaType in ['image', 'video', 'document'] &&
+        (!('docCategory' in data) || (data.docCategory is string && data.docCategory.size() <= 60)) &&
+        (!('fileFormat' in data) || (data.fileFormat is string && data.fileFormat.size() <= 24)) &&
+        (!('source' in data) || data.source in ['drive', 'drive_video', 'r2', 'youtube', 'url']) &&
+        (!('duration' in data) || (data.duration is string && data.duration.size() <= 32)) &&
+        (!('yearTaken' in data) || (data.yearTaken is number && data.yearTaken >= 0 && data.yearTaken <= 2100)) &&
+        data.order is number && data.order >= 0 && data.order <= 5000 &&
+        (!('taggedMemberIds' in data) || isValidStringList(data.taggedMemberIds, 40, 64)) &&
+        (!('faceTagsJson' in data) || (data.faceTagsJson is string && data.faceTagsJson.size() <= 4000)) &&
+        (!('isDeleted' in data) || data.isDeleted is bool) &&
+        (!('deletedAt' in data) || (data.deletedAt is string && data.deletedAt.size() <= 40)) &&
+        (!('deletedBy' in data) || (data.deletedBy is string && data.deletedBy.size() <= 128)) &&
+        data.visibility in ['public', 'members', 'private'] &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data, eventId) {
+      return data.keys().hasAll([
+          'id', 'title', 'category', 'month', 'day',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'category', 'calendarType', 'lunarDate', 'solarDate',
+          'isLunarLeap', 'repeat', 'remindDaysBefore',
+          'month', 'day', 'location', 'description', 'relatedMemberId',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == eventId &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.category in ['CLAN_MEMORIAL', 'MEMORIAL', 'EVENT', 'BIRTHDAY'] &&
+        (!('calendarType' in data) || data.calendarType in ['lunar', 'solar']) &&
+        (!('lunarDate' in data) || (data.lunarDate is string && data.lunarDate.size() <= 40)) &&
+        (!('solarDate' in data) || (data.solarDate is string && data.solarDate.size() <= 40)) &&
+        (!('isLunarLeap' in data) || data.isLunarLeap is bool) &&
+        (!('repeat' in data) || data.repeat in ['HangNam', 'MotLan']) &&
+        (!('remindDaysBefore' in data) || (data.remindDaysBefore is number && data.remindDaysBefore >= 0 && data.remindDaysBefore <= 90)) &&
+        data.month is number && data.month >= 1 && data.month <= 12 &&
+        data.day is number && data.day >= 1 && data.day <= 31 &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 160)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+        (!('relatedMemberId' in data) || (data.relatedMemberId is string && data.relatedMemberId.size() <= 64)) &&
+        data.visibility in ['public', 'private'] &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChronicle(data, chapterId) {
+      return data.keys().hasAll([
+          'id', 'order', 'title', 'content',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'section', 'order', 'title', 'period', 'summary', 'content',
+          'updatedLabel', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == chapterId &&
+        isValidId(data.id) &&
+        (!('section' in data) || (data.section is string && data.section.size() <= 60)) &&
+        data.order is number && data.order >= 1 && data.order <= 200 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        (!('period' in data) || (data.period is string && data.period.size() <= 80)) &&
+        (!('summary' in data) || (data.summary is string && data.summary.size() <= 400)) &&
+        data.content is string && data.content.size() >= 10 && data.content.size() <= 6000 &&
+        (!('updatedLabel' in data) || (data.updatedLabel is string && data.updatedLabel.size() <= 120)) &&
+        data.visibility in ['public', 'private'] &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClanSetting(data, settingKey) {
+      return data.keys().hasAll([
+          'key', 'value', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'key', 'value', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.key == settingKey &&
+        isValidId(data.key) &&
+        data.value is string && data.value.size() <= 4000 &&
+        data.visibility in ['public', 'private'] &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEditRequest(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'requesterId', 'requesterName', 'memberId',
+          'memberName', 'note', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'requesterId', 'requesterName', 'memberId',
+          'memberName', 'note', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == requestId &&
+        isValidId(data.id) &&
+        data.requesterId is string && data.requesterId.size() >= 1 && data.requesterId.size() <= 128 &&
+        data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120 &&
+        isValidId(data.memberId) &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
+        data.note is string && data.note.size() >= 5 && data.note.size() <= 1000 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'linkedMemberId', 'verifiedMemberId', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        isValidUid(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('linkedMemberId' in data) || (data.linkedMemberId is string && data.linkedMemberId.size() <= 64)) &&
+        (!('verifiedMemberId' in data) || (data.verifiedMemberId is string && data.verifiedMemberId.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedAt']) &&
+        data.uid == adminId &&
+        isValidUid(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidManagerRecord(data, managerId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'grantedAt']) &&
+        data.uid == managerId &&
+        isValidUid(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('grantedBy' in data) || (data.grantedBy is string && data.grantedBy.size() <= 128)) &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'timestamp', 'actorUid', 'action', 'table', 'targetId', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'timestamp', 'actorUid', 'actorEmail', 'action', 'table',
+          'targetId', 'targetLabel', 'oldValueJson', 'newValueJson', 'note', 'createdAt'
+        ]) &&
+        data.id == logId &&
+        isValidId(data.id) &&
+        data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 40 &&
+        data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128 &&
+        (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 160)) &&
+        data.action in [
+          'THEM_MOI', 'CHINH_SUA', 'XOA_MEM', 'KHOI_PHUC', 'XOA_VINH_VIEN',
+          'GOP_HO_SO', 'CHUAN_HOA_MO_PHAN', 'NHAP_DU_LIEU', 'ROLLBACK', 'XAC_THUC_THANH_VIEN'
+        ] &&
+        data.table in [
+          'ThanhVien', 'HonNhan', 'KhoAnh', 'Album', 'The', 'GanThe',
+          'SuKien', 'LichSu', 'CauHinh', 'HeThong', 'TaiKhoan'
+        ] &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 64 &&
+        (!('targetLabel' in data) || (data.targetLabel is string && data.targetLabel.size() <= 160)) &&
+        (!('oldValueJson' in data) || (data.oldValueJson is string && data.oldValueJson.size() <= 12000)) &&
+        (!('newValueJson' in data) || (data.newValueJson is string && data.newValueJson.size() <= 12000)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidVerificationRequest(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'userDisplayName', 'memberId', 'memberName',
+          'note', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'userEmail', 'userDisplayName', 'memberId', 'memberName',
+          'note', 'status', 'reviewedBy', 'reviewNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == requestId &&
+        isValidId(data.id) &&
+        isValidUid(data.uid) &&
+        (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+        data.userDisplayName is string && data.userDisplayName.size() >= 1 && data.userDisplayName.size() <= 120 &&
+        isValidId(data.memberId) &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
+        data.note is string && data.note.size() >= 5 && data.note.size() <= 600 &&
+        data.status in ['pending', 'approved', 'rejected', 'revoked'] &&
+        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+        (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 400)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoleBinding(data, bindingId) {
+      return data.keys().hasAll([
+          'id', 'email', 'role', 'status', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'email', 'phone', 'displayName', 'role', 'memberId', 'branchScope',
+          'status', 'note', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == bindingId &&
+        isValidId(data.id) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+        data.role in ['admin', 'manager', 'editor', 'user', 'verified_member', 'guest', 'viewer'] &&
+        (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 64)) &&
+        (!('branchScope' in data) || (data.branchScope is string && data.branchScope.size() <= 80)) &&
+        data.status in ['active', 'revoked'] &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 400)) &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection: /members/{memberId}
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && (existing().visibility == 'public' || isManager());
+      allow list: if resource.data.visibility == 'public' || isManager();
+
+      allow create: if isVerified() &&
+        isValidId(memberId) &&
+        isValidMember(incoming(), memberId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isManager();
+
+      allow update: if isVerified() &&
+        isValidId(memberId) &&
+        isValidMember(incoming(), memberId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isManager() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'otherName', 'gender', 'generation',
+              'generationOverride', 'surnameOverride', 'branch',
+              'birthOrder', 'birthDate', 'birthYear', 'deathDateSolar', 'deathYear',
+              'lunarMemorialDate', 'isLunarLeapDeath', 'isClanMemorial',
+              'isLiving', 'fatherId', 'motherId', 'fatherRelation', 'motherRelation',
+              'spouseIds', 'hometown', 'birthPlace', 'province', 'burialPlace',
+              'occupation', 'careerHistory', 'biography', 'photoUrl', 'familyCoverUrl',
+              'isDeleted', 'deletedAt', 'deletedBy', 'version', 'visibility', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          (
+            isLinkedMemberOwner(memberId) &&
+            existing().isDeleted != true &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'otherName', 'birthDate', 'birthPlace', 'hometown', 'province',
+              'occupation', 'careerHistory', 'biography', 'photoUrl', 'familyCoverUrl',
+              'version', 'updatedBy', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(memberId) && isManager();
+    }
+
+    // Subcollection: /members/{memberId}/private/{docId} (Strict Zero-Trust PII Isolation)
+    match /members/{memberId}/private/{docId} {
+      allow get: if isVerified() && isValidId(memberId) && docId == 'pii' && (
+        isManager() || isLinkedMemberOwner(memberId)
+      );
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isValidId(memberId) &&
+        docId == 'pii' &&
+        isValidMemberPrivatePii(incoming(), memberId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isManager() || isLinkedMemberOwner(memberId));
+
+      allow update: if isVerified() &&
+        isValidId(memberId) &&
+        docId == 'pii' &&
+        isValidMemberPrivatePii(incoming(), memberId) &&
+        incoming().memberId == existing().memberId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isManager() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'phone', 'email', 'cccd', 'detailedAddress', 'internalNotes',
+              'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          (
+            isLinkedMemberOwner(memberId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'phone', 'email', 'cccd', 'detailedAddress',
+              'updatedBy', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(memberId) && docId == 'pii' && isManager();
+    }
+
+    // Collection: /marriages/{marriageId}
+    match /marriages/{marriageId} {
+      allow get: if isValidId(marriageId) && (existing().visibility == 'public' || isManager());
+      allow list: if resource.data.visibility == 'public' || isManager();
+
+      allow create: if isVerified() &&
+        isValidId(marriageId) &&
+        isValidMarriage(incoming(), marriageId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isManager();
+
+      allow update: if isVerified() &&
+        isValidId(marriageId) &&
+        isValidMarriage(incoming(), marriageId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isManager() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'husbandId', 'wifeId', 'status', 'marriageYear', 'divorceYear',
+          'order', 'note', 'visibility', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(marriageId) && isManager();
+    }
+
+    // Collection: /tags/{tagId}
+    match /tags/{tagId} {
+      allow get: if isValidId(tagId) && (existing().visibility == 'public' || isManager());
+      allow list: if resource.data.visibility == 'public' || isManager();
+
+      allow create: if isVerified() &&
+        isValidId(tagId) &&
+        isValidClanTag(incoming(), tagId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isManager();
+
+      allow update: if isVerified() &&
+        isValidId(tagId) &&
+        isValidClanTag(incoming(), tagId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isManager() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'color', 'inheritance', 'autoAssign',
+          'description', 'order', 'visibility', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(tagId) && isManager();
+    }
+
+    // Collection: /tagAssignments/{assignmentId}
+    match /tagAssignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && (existing().visibility == 'public' || isManager());
+      allow list: if resource.data.visibility == 'public' || isManager();
+
+      allow create: if isVerified() &&
+        isValidId(assignmentId) &&
+        isValidTagAssignment(incoming(), assignmentId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isManager();
+
+      allow update: if isVerified() &&
+        isValidId(assignmentId) &&
+        isValidTagAssignment(incoming(), assignmentId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isManager() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberId', 'tagId', 'exclude', 'visibility', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(assignmentId) && isManager();
+    }
+
+    // Collection: /albums/{albumId} (4-tier Media RBAC: public / members / private)
+    match /albums/{albumId} {
+      allow get: if isValidId(albumId) && (
+        existing().visibility == 'public' ||
+        (isSignedIn() && existing().visibility == 'members') ||
+        isManager() ||
+        ('memberId' in existing() && existing().memberId != '' && isLinkedMemberOwner(existing().memberId))
+      );
+      allow list: if resource.data.visibility == 'public' ||
+        (isSignedIn() && resource.data.visibility == 'members') ||
+        isManager();
+
+      allow create: if isVerified() &&
+        isValidId(albumId) &&
+        isValidAlbum(incoming(), albumId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isManager();
+
+      allow update: if isVerified() &&
+        isValidId(albumId) &&
+        isValidAlbum(incoming(), albumId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isManager() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberId', 'title', 'description', 'coverMediaId',
+          'visibility', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(albumId) && isManager();
+    }
+
+    // Collection: /media/{mediaId} (4-tier Media RBAC: public / members / private)
+    match /media/{mediaId} {
+      allow get: if isValidId(mediaId) && (
+        existing().visibility == 'public' ||
+        (isSignedIn() && existing().visibility == 'members') ||
+        isManager() ||
+        ('memberId' in existing() && existing().memberId != '' && isLinkedMemberOwner(existing().memberId))
+      );
+      allow list: if resource.data.visibility == 'public' ||
+        (isSignedIn() && resource.data.visibility == 'members') ||
+        isManager();
+
+      allow create: if isVerified() &&
+        isValidId(mediaId) &&
+        isValidMediaItem(incoming(), mediaId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isManager() ||
+          ('memberId' in incoming() && incoming().memberId != '' && isLinkedMemberOwner(incoming().memberId))
+        );
+
+      allow update: if isVerified() &&
+        isValidId(mediaId) &&
+        isValidMediaItem(incoming(), mediaId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isManager() ||
+          ('memberId' in existing() && existing().memberId != '' && isLinkedMemberOwner(existing().memberId) && incoming().memberId == existing().memberId)
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberId', 'albumId', 'url', 'thumbUrl', 'title', 'caption',
+          'photoType', 'mediaType', 'docCategory', 'fileFormat', 'source', 'duration', 'yearTaken', 'order',
+          'taggedMemberIds', 'faceTagsJson', 'isDeleted', 'deletedAt', 'deletedBy',
+          'visibility', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(mediaId) && isManager();
+    }
+
+    // Collection: /events/{eventId}
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && (existing().visibility == 'public' || isManager());
+      allow list: if resource.data.visibility == 'public' || isManager();
+
+      allow create: if isVerified() &&
+        isValidId(eventId) &&
+        isValidEvent(incoming(), eventId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isManager();
+
+      allow update: if isVerified() &&
+        isValidId(eventId) &&
+        isValidEvent(incoming(), eventId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isManager() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'calendarType', 'lunarDate', 'solarDate',
+          'isLunarLeap', 'repeat', 'remindDaysBefore', 'month', 'day',
+          'location', 'description', 'relatedMemberId', 'visibility',
+          'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(eventId) && isManager();
+    }
+
+    // Collection: /chronicles/{chapterId}
+    match /chronicles/{chapterId} {
+      allow get: if isValidId(chapterId) && (existing().visibility == 'public' || isManager());
+      allow list: if resource.data.visibility == 'public' || isManager();
+
+      allow create: if isVerified() &&
+        isValidId(chapterId) &&
+        isValidChronicle(incoming(), chapterId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isManager();
+
+      allow update: if isVerified() &&
+        isValidId(chapterId) &&
+        isValidChronicle(incoming(), chapterId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isManager() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'section', 'order', 'title', 'period', 'summary', 'content',
+          'updatedLabel', 'visibility', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(chapterId) && isManager();
+    }
+
+    // Collection: /settings/{settingKey}
+    match /settings/{settingKey} {
+      allow get: if isValidId(settingKey) && (existing().visibility == 'public' || isManager());
+      allow list: if resource.data.visibility == 'public' || isManager();
+
+      allow create: if isVerified() &&
+        isValidId(settingKey) &&
+        isValidClanSetting(incoming(), settingKey) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isManager();
+
+      allow update: if isVerified() &&
+        isValidId(settingKey) &&
+        isValidClanSetting(incoming(), settingKey) &&
+        incoming().key == existing().key &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isManager() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'value', 'visibility', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(settingKey) && isAdmin();
+    }
+
+    // Collection: /editRequests/{requestId}
+    match /editRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        existing().requesterId == request.auth.uid || isManager()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.requesterId == request.auth.uid || isManager()
+      );
+
+      allow create: if isVerified() &&
+        isValidId(requestId) &&
+        isValidEditRequest(incoming(), requestId) &&
+        incoming().requesterId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/members/$(incoming().memberId));
+
+      allow update: if isVerified() &&
+        isValidId(requestId) &&
+        isValidEditRequest(incoming(), requestId) &&
+        incoming().id == existing().id &&
+        incoming().requesterId == existing().requesterId &&
+        incoming().memberId == existing().memberId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isManager() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            existing().status == 'pending' &&
+            existing().requesterId == request.auth.uid &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(requestId) && (
+        isManager() || (existing().requesterId == request.auth.uid && existing().status == 'pending')
+      );
+    }
+
+    // Collection: /users/{userId} (Strict PII Isolation; Manager can assist verifying users)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidUid(userId) && (isOwner(userId) || isManager());
+      allow list: if isManager();
+
+      allow create: if isVerified() &&
+        isValidUid(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        (!('verifiedMemberId' in incoming()) || incoming().verifiedMemberId == '') &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidUid(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'linkedMemberId', 'updatedAt'])
+          ) ||
+          (
+            isManager() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'linkedMemberId', 'verifiedMemberId', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() && isValidUid(userId) && isAdmin();
+    }
+
+    // Collection: /admins/{adminId} (Bootstrap Admins exclusively grant/revoke Admin)
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidUid(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isBootstrapAdmin() &&
+        isValidUid(adminId) &&
+        isValidAdminRecord(incoming(), adminId) &&
+        incoming().grantedAt == request.time;
+
+      allow update: if false;
+      allow delete: if isBootstrapAdmin() && isValidUid(adminId);
+    }
+
+    // Collection: /managers/{managerId} (Admins exclusively grant/revoke Manager)
+    match /managers/{managerId} {
+      allow get: if isSignedIn() && isValidUid(managerId) && (isOwner(managerId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidUid(managerId) &&
+        isValidManagerRecord(incoming(), managerId) &&
+        incoming().grantedAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidUid(managerId);
+    }
+
+    // Collection: /auditLogs/{logId} (Immutable Audit Log — NhatKy v4.2)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isManager();
+      allow list: if isManager();
+
+      allow create: if isVerified() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming(), logId) &&
+        incoming().createdAt == request.time &&
+        isManager();
+
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(logId) && isAdmin();
+    }
+
+    // Collection: /verificationRequests/{requestId} (4-tier RBAC Identity Verification)
+    match /verificationRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        existing().uid == request.auth.uid || isManager()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid || isManager()
+      );
+
+      allow create: if isVerified() &&
+        isValidId(requestId) &&
+        isValidVerificationRequest(incoming(), requestId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        !('reviewedBy' in incoming()) &&
+        !('reviewNote' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/members/$(incoming().memberId));
+
+      allow update: if isVerified() &&
+        isValidId(requestId) &&
+        isValidVerificationRequest(incoming(), requestId) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().memberId == existing().memberId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isManager() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewNote', 'updatedAt'])
+          ) ||
+          (
+            existing().status == 'pending' &&
+            existing().uid == request.auth.uid &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(requestId) && (
+        isManager() || (existing().uid == request.auth.uid && existing().status == 'pending')
+      );
+    }
+
+    // Collection: /roleBindings/{bindingId} (Legacy PhanQuyen / TaiKhoan Gmail+Phone RBAC registry — Admin writes only)
+    match /roleBindings/{bindingId} {
+      allow get: if isValidId(bindingId) && (
+        isManager() ||
+        (isVerified() && existing().email == request.auth.token.email.lower())
+      );
+      allow list: if isManager() || (
+        isVerified() && resource.data.email == request.auth.token.email.lower()
+      );
+
+      allow create: if isVerified() &&
+        isValidId(bindingId) &&
+        isValidRoleBinding(incoming(), bindingId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerified() &&
+        isValidId(bindingId) &&
+        isValidRoleBinding(incoming(), bindingId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'phone', 'displayName', 'role', 'memberId', 'branchScope',
+          'status', 'note', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(bindingId) && isAdmin();
+    }
+  }
+}

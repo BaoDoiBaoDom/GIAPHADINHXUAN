@@ -1,0 +1,6 @@
+{
+  "name": "Đinh Xuân Tộc Phả",
+  "description": "Cổng thông tin gia phả số dòng họ Đinh Xuân — tra cứu hồ sơ thành viên, cây gia phả 5 đời, xưng hô, lịch giỗ và thống kê dòng họ hỗ trợ Web & PWA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,477 @@
+{
+  "entities": {
+    "Member": {
+      "title": "Member",
+      "description": "Public genealogy member record (Schema v4.2 ThanhVien, excluding isolated PII).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "otherName": { "type": "string", "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["male", "female"] },
+        "generation": { "type": "number" },
+        "generationOverride": { "type": "number" },
+        "surnameOverride": { "type": "string", "maxLength": 80 },
+        "branch": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "birthOrder": { "type": "number" },
+        "birthDate": { "type": "string", "maxLength": 40 },
+        "birthYear": { "type": "number" },
+        "deathDateSolar": { "type": "string", "maxLength": 40 },
+        "deathYear": { "type": "number" },
+        "lunarMemorialDate": { "type": "string", "maxLength": 40 },
+        "isLunarLeapDeath": { "type": "boolean" },
+        "isClanMemorial": { "type": "boolean" },
+        "isLiving": { "type": "boolean" },
+        "fatherId": { "type": "string", "maxLength": 64 },
+        "motherId": { "type": "string", "maxLength": 64 },
+        "fatherRelation": { "type": "string", "enum": ["ruot", "nuoi", "ke", "rieng"] },
+        "motherRelation": { "type": "string", "enum": ["ruot", "nuoi", "ke", "rieng"] },
+        "spouseIds": { "type": "array" },
+        "hometown": { "type": "string", "maxLength": 160 },
+        "birthPlace": { "type": "string", "maxLength": 160 },
+        "province": { "type": "string", "maxLength": 80 },
+        "burialPlace": { "type": "string", "maxLength": 160 },
+        "occupation": { "type": "string", "maxLength": 120 },
+        "careerHistory": { "type": "string", "maxLength": 2000 },
+        "biography": { "type": "string", "maxLength": 2000 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "familyCoverUrl": { "type": "string", "maxLength": 500 },
+        "isDeleted": { "type": "boolean" },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "deletedBy": { "type": "string", "maxLength": 128 },
+        "version": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "fullName", "gender", "generation", "branch",
+        "isLiving", "visibility", "updatedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "MemberPrivatePii": {
+      "title": "MemberPrivatePii",
+      "description": "Strictly isolated PII (phone, email, CCCD, detailed address, internal notes) stored in /members/{memberId}/private/pii.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "cccd": { "type": "string", "maxLength": 40 },
+        "detailedAddress": { "type": "string", "maxLength": 240 },
+        "internalNotes": { "type": "string", "maxLength": 2000 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "Marriage": {
+      "title": "Marriage",
+      "description": "Multi-marriage record mirroring Sheet HonNhan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "husbandId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "wifeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["married", "first_wife", "concubine", "remarried", "widowed", "divorced", "separated"] },
+        "marriageYear": { "type": "number" },
+        "divorceYear": { "type": "number" },
+        "order": { "type": "number" },
+        "note": { "type": "string", "maxLength": 400 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "husbandId", "wifeId", "status", "order",
+        "visibility", "updatedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "ClanTag": {
+      "title": "ClanTag",
+      "description": "Inherited clan tag or branch classification mirroring Sheet The.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["DONG_HO", "CHI_NHANH", "NHOM", "KHAC"] },
+        "color": { "type": "string", "maxLength": 24 },
+        "inheritance": { "type": "string", "enum": ["khong", "con", "phu_he", "hau_due", "khong_sp", "con_sp", "phu_he_sp", "hau_due_sp", "hau_due_va_hon_phoi"] },
+        "autoAssign": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 400 },
+        "order": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "name", "category", "color", "inheritance", "autoAssign",
+        "order", "visibility", "updatedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "TagAssignment": {
+      "title": "TagAssignment",
+      "description": "Tag assignment with optional inheritance exclusion mirroring Sheet GanThe.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "tagId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "exclude": { "type": "boolean" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "memberId", "tagId", "exclude",
+        "visibility", "updatedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "Album": {
+      "title": "Album",
+      "description": "Photo/video album mirroring Sheet Album.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberId": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "coverMediaId": { "type": "string", "maxLength": 64 },
+        "visibility": { "type": "string", "enum": ["public", "members", "private"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "title", "visibility", "updatedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "MediaItem": {
+      "title": "MediaItem",
+      "description": "Photo, video, or archival document record mirroring Sheet KhoAnh with 4-tier visibility.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberId": { "type": "string", "maxLength": 64 },
+        "albumId": { "type": "string", "maxLength": 64 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "thumbUrl": { "type": "string", "maxLength": 500 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "caption": { "type": "string", "maxLength": 1000 },
+        "photoType": { "type": "string", "maxLength": 40 },
+        "mediaType": { "type": "string", "enum": ["image", "video", "document"] },
+        "docCategory": { "type": "string", "maxLength": 60 },
+        "fileFormat": { "type": "string", "maxLength": 24 },
+        "source": { "type": "string", "enum": ["drive", "drive_video", "r2", "youtube", "url"] },
+        "duration": { "type": "string", "maxLength": 32 },
+        "yearTaken": { "type": "number" },
+        "order": { "type": "number" },
+        "taggedMemberIds": { "type": "array" },
+        "faceTagsJson": { "type": "string", "maxLength": 4000 },
+        "isDeleted": { "type": "boolean" },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "deletedBy": { "type": "string", "maxLength": 128 },
+        "visibility": { "type": "string", "enum": ["public", "members", "private"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "url", "title", "mediaType", "order",
+        "visibility", "updatedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "ClanEvent": {
+      "title": "ClanEvent",
+      "description": "Clan memorial day, festival, or family milestone event mirroring Sheet SuKien.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["CLAN_MEMORIAL", "MEMORIAL", "EVENT", "BIRTHDAY"] },
+        "calendarType": { "type": "string", "enum": ["lunar", "solar"] },
+        "lunarDate": { "type": "string", "maxLength": 40 },
+        "solarDate": { "type": "string", "maxLength": 40 },
+        "isLunarLeap": { "type": "boolean" },
+        "repeat": { "type": "string", "enum": ["HangNam", "MotLan"] },
+        "remindDaysBefore": { "type": "number" },
+        "month": { "type": "number" },
+        "day": { "type": "number" },
+        "location": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "relatedMemberId": { "type": "string", "maxLength": 64 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "title", "category", "month", "day",
+        "visibility", "updatedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "ChronicleChapter": {
+      "title": "ChronicleChapter",
+      "description": "Historical chapter mirroring Sheet LichSu.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "section": { "type": "string", "maxLength": 60 },
+        "order": { "type": "number" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "period": { "type": "string", "maxLength": 80 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "content": { "type": "string", "minLength": 10, "maxLength": 6000 },
+        "updatedLabel": { "type": "string", "maxLength": 120 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "order", "title", "content",
+        "visibility", "updatedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "ClanSetting": {
+      "title": "ClanSetting",
+      "description": "System key-value setting mirroring Sheet CauHinh.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "value": { "type": "string", "maxLength": 4000 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "value", "visibility", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "EditRequest": {
+      "title": "EditRequest",
+      "description": "A member-submitted genealogy update request awaiting clan admin review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "note": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "requesterId", "requesterName", "memberId",
+        "memberName", "note", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile storing personal contact info isolated by UID. linkedMemberId is user-selectable viewer focus; verifiedMemberId is manager/admin-verified for private PII & self-profile editing.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "linkedMemberId": { "type": "string", "maxLength": 64 },
+        "verifiedMemberId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Registry of clan administrators authorized to manage system roles and permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "ManagerRecord": {
+      "title": "ManagerRecord",
+      "description": "Registry of clan managers (4-tier RBAC) authorized to edit genealogy records and approve user verifications.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable admin audit log entry mirroring Sheet NhatKy for history inspection and member rollback.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "action": {
+          "type": "string",
+          "enum": [
+            "THEM_MOI",
+            "CHINH_SUA",
+            "XOA_MEM",
+            "KHOI_PHUC",
+            "XOA_VINH_VIEN",
+            "GOP_HO_SO",
+            "CHUAN_HOA_MO_PHAN",
+            "NHAP_DU_LIEU",
+            "ROLLBACK",
+            "XAC_THUC_THANH_VIEN"
+          ]
+        },
+        "table": {
+          "type": "string",
+          "enum": [
+            "ThanhVien",
+            "HonNhan",
+            "KhoAnh",
+            "Album",
+            "The",
+            "GanThe",
+            "SuKien",
+            "LichSu",
+            "CauHinh",
+            "HeThong",
+            "TaiKhoan"
+          ]
+        },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "targetLabel": { "type": "string", "maxLength": 160 },
+        "oldValueJson": { "type": "string", "maxLength": 12000 },
+        "newValueJson": { "type": "string", "maxLength": 12000 },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "timestamp", "actorUid", "action", "table", "targetId", "createdAt"]
+    },
+    "VerificationRequest": {
+      "title": "VerificationRequest",
+      "description": "3-tier RBAC identity verification request linking a signed-in Google account to a member profile for admin approval.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 160 },
+        "userDisplayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "note": { "type": "string", "minLength": 5, "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "revoked"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "uid", "userDisplayName", "memberId", "memberName",
+        "note", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "RoleBinding": {
+      "title": "RoleBinding",
+      "description": "Legacy-compatible Gmail & phone account identity & 4-tier permission binding (PhanQuyen / TaiKhoan) managed by Clan Admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "manager", "editor", "user", "verified_member", "guest", "viewer"] },
+        "memberId": { "type": "string", "maxLength": 64 },
+        "branchScope": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "note": { "type": "string", "maxLength": 400 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "role", "status", "updatedBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Public genealogy member profiles (ThanhVien v4.2)."
+    },
+    "/members/{memberId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/MemberPrivatePii" },
+      "description": "Strictly isolated PII subcollection (phone, email, CCCD, detailedAddress, internalNotes)."
+    },
+    "/marriages/{marriageId}": {
+      "schema": { "$ref": "#/entities/Marriage" },
+      "description": "Multi-marriage records (HonNhan v4.2)."
+    },
+    "/tags/{tagId}": {
+      "schema": { "$ref": "#/entities/ClanTag" },
+      "description": "Inherited clan tags and branches (The v4.2)."
+    },
+    "/tagAssignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/TagAssignment" },
+      "description": "Member tag assignments and exclusions (GanThe v4.2)."
+    },
+    "/albums/{albumId}": {
+      "schema": { "$ref": "#/entities/Album" },
+      "description": "Clan photo & video albums (Album v4.2)."
+    },
+    "/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaItem" },
+      "description": "Unified photos & videos library (KhoAnh v4.2)."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/ClanEvent" },
+      "description": "Annual clan memorials, family events, and milestones (SuKien v4.2)."
+    },
+    "/chronicles/{chapterId}": {
+      "schema": { "$ref": "#/entities/ChronicleChapter" },
+      "description": "Historical chapters of the Đinh Xuân family chronicle (LichSu v4.2)."
+    },
+    "/settings/{settingKey}": {
+      "schema": { "$ref": "#/entities/ClanSetting" },
+      "description": "System configuration key-values (CauHinh v4.2)."
+    },
+    "/editRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/EditRequest" },
+      "description": "Pending and resolved genealogy edit suggestions submitted by clan members."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles isolated to the owner and admins."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Clan administrator registry controlling role assignments and top-tier governance."
+    },
+    "/managers/{managerId}": {
+      "schema": { "$ref": "#/entities/ManagerRecord" },
+      "description": "Clan manager registry (4-tier RBAC) controlling genealogy curation and verification reviews."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit log records (NhatKy v4.2) restricted to verified clan managers and admins."
+    },
+    "/verificationRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/VerificationRequest" },
+      "description": "Member identity verification requests for 4-tier RBAC approval."
+    },
+    "/roleBindings/{bindingId}": {
+      "schema": { "$ref": "#/entities/RoleBinding" },
+      "description": "Gmail & phone account identity & 4-tier permission registry (legacy PhanQuyen / TaiKhoan compatibility)."
+    }
+  }
+}

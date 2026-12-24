@@ -1,0 +1,807 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  BarChart3,
+  Bell,
+  BookOpen,
+  Calendar,
+  ChevronDown,
+  Clock,
+  Compass,
+  ExternalLink,
+  GitBranch,
+  Image as ImageIcon,
+  LogIn,
+  LogOut,
+  MapPin,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+  Settings,
+  Shield,
+  Type,
+  UserCheck,
+  UserCircle2,
+  Users,
+  X,
+} from 'lucide-react';
+import type { ActiveTab, Member, UserRoleTier } from '../types/genealogy';
+import { formatRoleTierLabel } from '../utils/syncEngine';
+import type { A11yConfig } from './AccessibilityModal';
+import { PWAInstallButton } from './PWAControls';
+
+interface AppShellProps {
+  activeTab: ActiveTab;
+  clanName?: string;
+  unreadAlertsCount: number;
+  a11y: A11yConfig;
+  user: User | null;
+  roleTier: UserRoleTier;
+  verifiedMember?: Member;
+  isSignedIn: boolean;
+  canManage: boolean;
+  hiddenFeatures?: ActiveTab[];
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
+  onNavigateTab: (tab: ActiveTab) => void;
+  onOpenCommandPalette: () => void;
+  onOpenAlerts: () => void;
+  onOpenA11y: () => void;
+  onOpenAdmin: () => void;
+  onOpenMyProfile: () => void;
+  onOpenTimeline: () => void;
+  onOpenYearlyCalendar: () => void;
+  onOpenBurials: () => void;
+  onSignIn: () => Promise<void>;
+  onSignOut: () => Promise<void>;
+  legacyGasUrl?: string;
+  children: React.ReactNode;
+}
+
+const TAB_TITLES: Record<ActiveTab, string> = {
+  home: 'Tra cứu',
+  directory: 'Danh bạ dòng họ',
+  profile: 'Trang Hồ sơ thành viên',
+  tree: 'Cây gia phả',
+  relationship: 'Tra cứu xưng hô',
+  stats: 'Thống kê & Biên niên',
+  events: 'Lịch giỗ & Mộ phần',
+  gallery: 'Thư viện Ảnh & Tài liệu',
+  chronicle: 'Lịch sử & Dòng thời gian',
+};
+
+const ROLE_PILL_STYLE: Record<UserRoleTier, string> = {
+  admin: 'bg-emerald-900 text-white border-emerald-900',
+  manager: 'bg-sky-900 text-white border-sky-900',
+  verified_member: 'bg-amber-900/10 text-amber-950 border-amber-900/25',
+  guest: 'bg-stone-100 text-stone-700 border-stone-300',
+};
+
+export const AppShell: React.FC<AppShellProps> = ({
+  activeTab,
+  clanName = 'Đinh Xuân Tộc Phả',
+  unreadAlertsCount,
+  a11y,
+  user,
+  roleTier,
+  verifiedMember,
+  isSignedIn,
+  canManage,
+  hiddenFeatures = [],
+  sidebarCollapsed,
+  onToggleSidebar,
+  onNavigateTab,
+  onOpenCommandPalette,
+  onOpenAlerts,
+  onOpenA11y,
+  onOpenAdmin,
+  onOpenMyProfile,
+  onOpenTimeline,
+  onOpenYearlyCalendar,
+  onOpenBurials,
+  onSignIn,
+  onSignOut,
+  legacyGasUrl,
+  children,
+}) => {
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAccountMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [accountMenuOpen]);
+
+  const hiddenSet = new Set(hiddenFeatures);
+
+  const primaryNav: Array<{
+    id: ActiveTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = (
+    [
+      { id: 'home' as ActiveTab, label: 'Tra cứu', icon: Search },
+      { id: 'profile' as ActiveTab, label: 'Hồ sơ', icon: UserCircle2 },
+      { id: 'directory' as ActiveTab, label: 'Danh bạ toàn họ', icon: Users },
+      { id: 'tree' as ActiveTab, label: 'Cây gia phả', icon: GitBranch },
+      { id: 'relationship' as ActiveTab, label: 'Xưng hô', icon: UserCheck },
+      { id: 'stats' as ActiveTab, label: 'Thống kê', icon: BarChart3 },
+    ]
+  ).filter((item) => item.id === 'home' || item.id === 'profile' || !hiddenSet.has(item.id));
+
+  const heritageNav: Array<{
+    id: ActiveTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = (
+    [
+      { id: 'events' as ActiveTab, label: 'Lịch giỗ & Mộ phần', icon: Calendar },
+      { id: 'gallery' as ActiveTab, label: 'Thư viện Ảnh & Video', icon: ImageIcon },
+      { id: 'chronicle' as ActiveTab, label: 'Lịch sử & Dòng thời gian', icon: BookOpen },
+    ]
+  ).filter((item) => !hiddenSet.has(item.id));
+
+  const isHeritageMobileActive =
+    activeTab === 'events' ||
+    activeTab === 'gallery' ||
+    activeTab === 'chronicle' ||
+    activeTab === 'stats' ||
+    activeTab === 'relationship';
+
+  const isTreeFullCanvas = activeTab === 'tree';
+
+  const userInitials = (() => {
+    const src = user?.displayName || user?.email || 'ĐX';
+    const parts = src.trim().split(/\s+/);
+    if (parts.length >= 2) {
+      return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
+    }
+    return src.slice(0, 2).toUpperCase();
+  })();
+
+  const handleSignInClick = async () => {
+    setAuthBusy(true);
+    try {
+      await onSignIn();
+      setAccountMenuOpen(false);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOutClick = async () => {
+    setAuthBusy(true);
+    try {
+      await onSignOut();
+      setAccountMenuOpen(false);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex bg-[#FAF8F4] text-[#1C1917]">
+      {/* Desktop Left Sidebar (Collapsible 248px / 72px rail) */}
+      <aside
+        aria-label="Điều hướng ứng dụng"
+        className={`hidden md:flex flex-col shrink-0 sticky top-0 h-screen bg-white border-r border-[#E7E2D8] transition-all duration-200 no-print ${
+          sidebarCollapsed ? 'w-[72px]' : 'w-[248px]'
+        }`}
+      >
+        {/* Brand Header */}
+        <div
+          className={`h-14 border-b border-[#EFECE4] flex items-center ${
+            sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => onNavigateTab('home')}
+            className="flex items-center gap-2.5 min-w-0 cursor-pointer"
+            title="Về trang chủ Tra cứu"
+          >
+            <span className="w-8 h-8 rounded-full bg-emerald-950/[0.06] border border-emerald-900/20 flex items-center justify-center font-serif text-xs font-bold text-emerald-950 shrink-0">
+              ĐX
+            </span>
+            {!sidebarCollapsed && (
+              <div className="text-left min-w-0">
+                <p className="font-serif text-[16px] font-semibold text-emerald-950 leading-none truncate">
+                  {clanName}
+                </p>
+                <p className="text-[11px] text-stone-400 mt-0.5 truncate">Phiên bản v5.1</p>
+              </div>
+            )}
+          </button>
+        </div>
+
+        {/* Navigation Groups */}
+        <nav className="flex-1 overflow-y-auto py-4 px-2.5 space-y-5">
+          <div className="space-y-0.5">
+            {!sidebarCollapsed && (
+              <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                Tra cứu &amp; Phả hệ
+              </p>
+            )}
+            {primaryNav.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`nav-item-${item.id}`}
+                  onClick={() => (item.id === 'profile' ? onOpenMyProfile() : onNavigateTab(item.id))}
+                  aria-current={active ? 'page' : undefined}
+                  title={sidebarCollapsed ? item.label : undefined}
+                  className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
+                    sidebarCollapsed ? 'justify-center px-0' : 'px-3'
+                  } ${
+                    active
+                      ? 'bg-emerald-950/[0.07] text-emerald-950 font-semibold'
+                      : 'text-stone-600 hover:bg-[#FAF8F4] hover:text-stone-950'
+                  }`}
+                >
+                  <Icon
+                    className={`w-[18px] h-[18px] shrink-0 ${
+                      active ? 'text-emerald-900' : 'text-stone-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                </button>
+              );
+            })}
+          </div>
+
+          {heritageNav.length > 0 && (
+            <div className="space-y-0.5">
+              {!sidebarCollapsed ? (
+                <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                  Di sản &amp; Sinh hoạt
+                </p>
+              ) : (
+                <div className="mx-3 border-t border-[#EFECE4] my-2" />
+              )}
+              {heritageNav.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`nav-item-${item.id}`}
+                    onClick={() => onNavigateTab(item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    title={sidebarCollapsed ? item.label : undefined}
+                    className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
+                      sidebarCollapsed ? 'justify-center px-0' : 'px-3'
+                    } ${
+                      active
+                        ? 'bg-emerald-950/[0.07] text-emerald-950 font-semibold'
+                        : 'text-stone-600 hover:bg-[#FAF8F4] hover:text-stone-950'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-[18px] h-[18px] shrink-0 ${
+                        active ? 'text-emerald-900' : 'text-stone-400'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </nav>
+
+        {/* Sidebar Footer: Admin + Live GAS Backup Link + Collapse Toggle (No Classic v4) */}
+        <div className="p-2.5 border-t border-[#EFECE4] space-y-1">
+          <button
+            type="button"
+            onClick={onOpenAdmin}
+            data-testid="sidebar-admin-btn"
+            title={sidebarCollapsed ? 'Quản trị & Phân quyền' : undefined}
+            className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13px] font-medium text-stone-600 hover:bg-[#FAF8F4] hover:text-stone-950 transition-colors cursor-pointer ${
+              sidebarCollapsed ? 'justify-center px-0' : 'px-3'
+            }`}
+          >
+            <Settings className="w-[18px] h-[18px] text-stone-400 shrink-0" aria-hidden="true" />
+            {!sidebarCollapsed && (
+              <span className="truncate">
+                {canManage ? 'Quản trị & Phân quyền' : 'Tài khoản & Dữ liệu'}
+              </span>
+            )}
+          </button>
+
+          {legacyGasUrl && (
+            <a
+              href={legacyGasUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="open-legacy-gas-link"
+              title="Mở trực tiếp Bản cũ đang chạy dự phòng trên Google Apps Script"
+              className={`w-full min-h-[36px] flex items-center gap-3 rounded-xl text-xs font-medium text-emerald-900 hover:bg-emerald-50 hover:text-emerald-950 transition-colors cursor-pointer ${
+                sidebarCollapsed ? 'justify-center px-0' : 'px-3'
+              }`}
+            >
+              <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
+              {!sidebarCollapsed && <span className="truncate">Mở Bản cũ (GAS)</span>}
+            </a>
+          )}
+
+          <button
+            type="button"
+            onClick={onToggleSidebar}
+            aria-label={sidebarCollapsed ? 'Mở rộng thanh bên trái' : 'Thu gọn thanh bên trái'}
+            className={`w-full min-h-[36px] flex items-center gap-3 rounded-xl text-xs text-stone-400 hover:text-stone-700 hover:bg-[#FAF8F4] transition-colors cursor-pointer ${
+              sidebarCollapsed ? 'justify-center px-0' : 'px-3'
+            }`}
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <>
+                <PanelLeftClose className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Thu gọn thanh bên</span>
+              </>
+            )}
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col min-h-screen">
+        {/* Single-Tier Top Header Bar with Quick Access Shortcuts & Login/Account Info */}
+        <header className="sticky top-0 z-30 h-[54px] md:h-14 bg-[#FAF8F4]/95 backdrop-blur-md border-b border-[#E7E2D8] no-print">
+          <div className="h-full px-3 sm:px-5 flex items-center justify-between gap-2">
+            {/* Left: Mobile Brand or Desktop Contextual Page Title */}
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => onNavigateTab('home')}
+                aria-label={clanName}
+                className="md:hidden inline-flex items-center gap-2 font-serif text-base font-semibold text-emerald-950 min-w-0 cursor-pointer"
+              >
+                <span className="w-8 h-8 rounded-full border border-emerald-900/25 bg-emerald-950/[0.06] flex items-center justify-center font-serif text-xs font-semibold text-emerald-950 shrink-0">
+                  ĐX
+                </span>
+                <span className="hidden sm:inline truncate">{clanName}</span>
+              </button>
+              <span className="hidden md:inline-block text-sm font-semibold text-stone-800 truncate">
+                {activeTab === 'home' ? '' : TAB_TITLES[activeTab]}
+              </span>
+            </div>
+
+            {/* Right: Quick Search + Quick-Access Buttons beside Font Size + Alerts + Login/Account */}
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              {activeTab !== 'home' && (
+                <button
+                  type="button"
+                  onClick={onOpenCommandPalette}
+                  data-testid="open-command-palette-btn"
+                  aria-label="Mở tìm kiếm nhanh toàn phả hệ"
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-full border border-[#DCD6CA] bg-white text-xs text-stone-600 hover:border-emerald-900/50 hover:text-stone-950 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Search className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+                  <span className="hidden lg:inline">Tìm nhanh</span>
+                </button>
+              )}
+
+              {/* Single Balanced Timeline Icon (Lịch năm & Biên niên sử GAS) */}
+              <button
+                type="button"
+                data-testid="header-quick-timeline"
+                onClick={onOpenTimeline}
+                title="Dòng thời gian · Lịch năm & Biên niên sử dòng họ"
+                aria-label="Dòng thời gian, Lịch năm và Biên niên sử"
+                className={`min-h-[36px] min-w-[36px] rounded-full border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                  activeTab === 'chronicle'
+                    ? 'border-emerald-900/35 bg-emerald-950/[0.08] text-emerald-950'
+                    : 'border-transparent hover:bg-white hover:border-[#E7E2D8] text-stone-600 hover:text-emerald-950'
+                }`}
+              >
+                <Clock className="w-[18px] h-[18px]" aria-hidden="true" />
+              </button>
+
+              {/* Font Size / Accessibility */}
+              <button
+                type="button"
+                data-testid="header-font-size-btn"
+                onClick={onOpenA11y}
+                aria-label="Tùy chỉnh cỡ chữ và độ tương phản"
+                title="Cỡ chữ & Hiển thị"
+                className={`min-h-[36px] min-w-[36px] px-2 rounded-full border text-xs font-medium flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  a11y.fontSize !== 'normal' || a11y.highContrast
+                    ? 'border-emerald-900/30 bg-emerald-950/[0.07] text-emerald-950'
+                    : 'border-transparent hover:bg-white hover:border-[#E7E2D8] text-stone-600 hover:text-emerald-950'
+                }`}
+              >
+                <Type className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+                {(a11y.fontSize !== 'normal' || a11y.highContrast) && (
+                  <span className="font-mono text-[10px] font-semibold">A+</span>
+                )}
+              </button>
+
+              {/* Notification Bell */}
+              <button
+                type="button"
+                onClick={onOpenAlerts}
+                data-testid="open-alerts-drawer-btn"
+                aria-label={
+                  unreadAlertsCount > 0
+                    ? `Thông báo và lịch gia tộc (${unreadAlertsCount} mới)`
+                    : 'Thông báo và lịch gia tộc'
+                }
+                title="Thông báo, giỗ sắp tới & mừng thọ"
+                className="relative min-h-[36px] min-w-[36px] rounded-full border border-transparent hover:bg-white hover:border-[#E7E2D8] flex items-center justify-center text-stone-600 hover:text-emerald-950 shrink-0 transition-colors cursor-pointer"
+              >
+                <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
+                {unreadAlertsCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full bg-red-600 ring-2 ring-[#FAF8F4] text-white text-[9px] font-bold flex items-center justify-center tabular-nums leading-none">
+                    {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
+                  </span>
+                )}
+              </button>
+
+              {/* Desktop PWA Install (only renders when prompt available) */}
+              <div className="hidden 2xl:block shrink-0">
+                <PWAInstallButton />
+              </div>
+
+              {/* Login / Signed-In Account Info Button & Popover */}
+              <div ref={accountMenuRef} className="relative shrink-0">
+                {!isSignedIn ? (
+                  <button
+                    type="button"
+                    data-testid="header-login-btn"
+                    onClick={() => setAccountMenuOpen((o) => !o)}
+                    aria-expanded={accountMenuOpen}
+                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-full bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Đăng nhập</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="header-account-btn"
+                    onClick={() => setAccountMenuOpen((o) => !o)}
+                    aria-expanded={accountMenuOpen}
+                    aria-label="Thông tin tài khoản đang đăng nhập"
+                    className="inline-flex items-center gap-2 min-h-[36px] pl-1.5 pr-2.5 rounded-full border border-[#DCD6CA] bg-white hover:border-emerald-900/50 text-xs text-stone-800 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  >
+                    {user?.photoURL ? (
+                      <img
+                        src={user.photoURL}
+                        alt={user.displayName || 'Tài khoản'}
+                        className="w-6 h-6 rounded-full object-cover border border-emerald-900/20 shrink-0"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <span className="w-6 h-6 rounded-full bg-emerald-900 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                        {userInitials}
+                      </span>
+                    )}
+                    <span className="hidden sm:inline font-medium max-w-[110px] truncate">
+                      {verifiedMember?.fullName || user?.displayName || user?.email?.split('@')[0]}
+                    </span>
+                    <span
+                      className={`hidden md:inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold border ${ROLE_PILL_STYLE[roleTier]}`}
+                    >
+                      {formatRoleTierLabel(roleTier)}
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
+                  </button>
+                )}
+
+                {/* Account Info Popover */}
+                {accountMenuOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Thông tin đăng nhập và phân quyền"
+                    data-testid="header-account-popover"
+                    className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl bg-white border border-[#DCD6CA] shadow-lg p-4 space-y-3 z-50"
+                  >
+                    {!isSignedIn ? (
+                      <>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-serif text-base font-semibold text-stone-900">
+                              Chế độ Khách xem
+                            </p>
+                            <span className="px-2 py-0.5 rounded border text-[10px] font-semibold bg-stone-100 border-stone-300 text-stone-700">
+                              Khách
+                            </span>
+                          </div>
+                          <p className="text-xs text-stone-600 leading-relaxed">
+                            Đăng nhập bằng tài khoản Google để xem &amp; quản lý Trang Hồ sơ cá nhân, tùy chỉnh trang chủ và xem tư liệu nội bộ dòng họ.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={authBusy}
+                          onClick={handleSignInClick}
+                          data-testid="popover-google-signin-btn"
+                          className="w-full min-h-[40px] px-4 rounded-xl bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <LogIn className="w-4 h-4" aria-hidden="true" />
+                          <span>{authBusy ? 'Đang kết nối Google...' : 'Đăng nhập bằng Google'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            onOpenAdmin();
+                          }}
+                          className="w-full min-h-[36px] px-3 rounded-xl border border-[#E7E2D8] text-xs font-medium text-stone-700 hover:bg-[#FAF8F4] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Mở Cổng Quản trị &amp; Dữ liệu</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex items-start gap-3 pb-3 border-b border-[#EFECE4]">
+                          {user?.photoURL ? (
+                            <img
+                              src={user.photoURL}
+                              alt={user.displayName || 'Tài khoản'}
+                              className="w-10 h-10 rounded-full object-cover border border-emerald-900/20 shrink-0"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <span className="w-10 h-10 rounded-full bg-emerald-900 text-white text-sm font-bold flex items-center justify-center shrink-0">
+                              {userInitials}
+                            </span>
+                          )}
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <p className="text-sm font-semibold text-stone-900 truncate">
+                              {user?.displayName || 'Thành viên dòng họ'}
+                            </p>
+                            <p className="text-[11px] font-mono text-stone-500 truncate">
+                              {user?.email}
+                            </p>
+                            <div className="pt-1 flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold ${ROLE_PILL_STYLE[roleTier]}`}
+                              >
+                                <Shield className="w-3 h-3" aria-hidden="true" />
+                                <span>{formatRoleTierLabel(roleTier)}</span>
+                              </span>
+                              {verifiedMember && (
+                                <span className="text-[10px] text-emerald-900 font-medium truncate">
+                                  Đã định danh: {verifiedMember.fullName}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAccountMenuOpen(false);
+                              onOpenMyProfile();
+                            }}
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-[#FAF8F4] hover:bg-emerald-950/[0.06] text-left text-xs font-medium text-stone-800 inline-flex items-center gap-2 cursor-pointer"
+                          >
+                            <UserCircle2 className="w-4 h-4 text-emerald-900" aria-hidden="true" />
+                            <span>
+                              {verifiedMember
+                                ? `Trang Hồ sơ của tôi (${verifiedMember.fullName})`
+                                : 'Trang Hồ sơ & Xác thực tài khoản'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAccountMenuOpen(false);
+                              onOpenAdmin();
+                            }}
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-[#FAF8F4] hover:bg-emerald-950/[0.06] text-left text-xs font-medium text-stone-800 inline-flex items-center gap-2 cursor-pointer"
+                          >
+                            <Settings className="w-4 h-4 text-emerald-900" aria-hidden="true" />
+                            <span>
+                              {canManage
+                                ? 'Cổng Quản trị & Phân quyền'
+                                : 'Thông tin tài khoản & Xác thực'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={authBusy}
+                            onClick={handleSignOutClick}
+                            className="w-full min-h-[38px] px-3 rounded-xl border border-rose-200 text-rose-800 hover:bg-rose-50 text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{authBusy ? 'Đang đăng xuất...' : 'Đăng xuất'}</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        {/* Main Viewport */}
+        <main
+          className={`flex-1 w-full pb-24 md:pb-10 ${
+            isTreeFullCanvas
+              ? 'px-3 sm:px-5 py-4'
+              : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7'
+          }`}
+        >
+          {children}
+        </main>
+      </div>
+
+      {/* Mobile Fixed Bottom Navigation Bar (5 thumb-zone items) */}
+      <nav
+        aria-label="Điều hướng di động"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E7E2D8] pb-safe no-print"
+      >
+        <div className="grid grid-cols-5 h-15">
+          {(
+            [
+              { id: 'home', label: 'Tra cứu', icon: Search },
+              { id: 'profile', label: 'Hồ sơ', icon: UserCircle2 },
+              { id: 'directory', label: 'Danh bạ', icon: Users },
+              { id: 'tree', label: 'Cây phả', icon: GitBranch },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  if (item.id === 'profile') onOpenMyProfile();
+                  else onNavigateTab(item.id);
+                }}
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] cursor-pointer ${
+                  active ? 'text-emerald-950 font-semibold' : 'text-stone-500'
+                }`}
+              >
+                {active && (
+                  <span className="absolute top-0 left-4 right-4 h-0.5 rounded-full bg-emerald-900" />
+                )}
+                <Icon className="w-5 h-5" aria-hidden="true" />
+                <span className="text-[10px] leading-none">{item.label}</span>
+              </button>
+            );
+          })}
+
+          {/* 5th Tab: Di sản & Khám phá */}
+          <button
+            type="button"
+            onClick={() => setMobileMoreOpen((o) => !o)}
+            aria-expanded={mobileMoreOpen}
+            className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] cursor-pointer ${
+              isHeritageMobileActive || mobileMoreOpen
+                ? 'text-emerald-950 font-semibold'
+                : 'text-stone-500'
+            }`}
+          >
+            {(isHeritageMobileActive || mobileMoreOpen) && (
+              <span className="absolute top-0 left-4 right-4 h-0.5 rounded-full bg-emerald-900" />
+            )}
+            <Compass className="w-5 h-5" aria-hidden="true" />
+            <span className="text-[10px] leading-none">Di sản</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Mobile "Di sản & Tiện ích" Bottom Sheet */}
+      {mobileMoreOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 bg-stone-950/40 backdrop-blur-[2px] flex items-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Di sản và tiện ích dòng họ"
+          onClick={() => setMobileMoreOpen(false)}
+        >
+          <div
+            className="animate-slide-up w-full rounded-t-3xl bg-white border-t border-[#E7E2D8] px-5 pt-3 pb-7 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-stone-300 mx-auto" />
+            <div className="flex items-center justify-between">
+              <h2 className="font-serif text-lg font-semibold text-stone-900">
+                Di sản &amp; Tiện ích
+              </h2>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(false)}
+                aria-label="Đóng thực đơn Di sản"
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-stone-400"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {[
+                { id: 'relationship' as ActiveTab, label: 'Tra cứu Xưng hô', icon: UserCheck },
+                { id: 'events' as ActiveTab, label: 'Lịch giỗ & Mộ phần', icon: Calendar },
+                { id: 'gallery' as ActiveTab, label: 'Thư viện Ảnh & Video', icon: ImageIcon },
+                { id: 'chronicle' as ActiveTab, label: 'Lịch sử & Dòng thời gian', icon: BookOpen },
+                { id: 'stats' as ActiveTab, label: 'Thống kê dòng họ', icon: BarChart3 },
+              ]
+                .filter((item) => !hiddenSet.has(item.id))
+                .map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        onNavigateTab(item.id);
+                        setMobileMoreOpen(false);
+                      }}
+                      className={`flex items-center gap-2.5 p-3.5 rounded-xl border text-left text-xs font-medium min-h-[52px] cursor-pointer ${
+                        activeTab === item.id
+                          ? 'border-emerald-900/40 bg-emerald-950/[0.06] text-emerald-950'
+                          : 'border-[#E7E2D8] bg-[#FAF8F4] text-stone-800'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 text-emerald-900 shrink-0" aria-hidden="true" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+            </div>
+            <div className="pt-1 flex flex-wrap items-center gap-2 border-t border-[#EFECE4]">
+              {legacyGasUrl && (
+                <a
+                  href={legacyGasUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setMobileMoreOpen(false)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-emerald-900/25 bg-emerald-50/80 text-xs font-medium text-emerald-950 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-4 h-4 text-emerald-900" aria-hidden="true" />
+                  <span className="truncate">Mở trực tiếp Bản cũ (Google Apps Script)</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  onOpenAdmin();
+                }}
+                className="w-full min-h-[42px] px-3 rounded-xl bg-emerald-900 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Settings className="w-4 h-4" aria-hidden="true" />
+                <span>{canManage ? 'Quản trị & Phân quyền' : 'Tài khoản & Dữ liệu'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

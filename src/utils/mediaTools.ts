@@ -1,0 +1,567 @@
+import type {
+  ClanEvent,
+  ClanSetting,
+  LineageInfo,
+  MediaItem,
+  MediaSource,
+  MediaType,
+  Member,
+} from '../types/genealogy';
+import { extractGoogleDriveFileId, extractYouTubeVideoId, isDirectDocumentFileUrl, isDirectVideoFileUrl } from './phase3Tools';
+import { sanitizeExternalUrl } from './validation';
+
+// ============================================================================
+// 1. Storage Settings Keys (GAS Parity: R2 Public Base + Optional Upload Bridge)
+// ============================================================================
+
+export const R2_PUBLIC_BASE_SETTING_KEY = 'HienThiR2Url';
+export const MEDIA_UPLOAD_ENDPOINT_SETTING_KEY = 'MediaUploadEndpoint';
+
+export const MAX_DATA_IMAGE_URL_CHARS = 210_000; // ~155 KB binary (safely << 1 MB Firestore doc cap)
+export const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024; // 15 MB source image before canvas compression
+export const MAX_VIDEO_DIRECT_UPLOAD_BYTES = 80 * 1024 * 1024; // 80 MB when R2/GAS upload endpoint is configured
+
+export interface MediaStorageConfig {
+  r2PublicBaseUrl: string;
+  uploadEndpointUrl: string;
+}
+
+export function getMediaStorageConfig(settings: ClanSetting[]): MediaStorageConfig {
+  const r2Raw = settings.find((s) => s.key === R2_PUBLIC_BASE_SETTING_KEY)?.value ?? '';
+  const epRaw = settings.find((s) => s.key === MEDIA_UPLOAD_ENDPOINT_SETTING_KEY)?.value ?? '';
+  return {
+    r2PublicBaseUrl: sanitizeExternalUrl(r2Raw).replace(/\/+$/, ''),
+    uploadEndpointUrl: sanitizeExternalUrl(epRaw),
+  };
+}
+
+// ============================================================================
+// 2. Smart URL Normalizer (Google Drive, YouTube, Cloudflare R2, Safe Data URL)
+// ============================================================================
+
+export function isSafeDataImageUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (trimmed.length > MAX_DATA_IMAGE_URL_CHARS) return false;
+  return /^data:image\/(webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed);
+}
+
+export function sanitizeImageOrMediaUrl(
+  raw?: string | null,
+  options?: { allowDataImage?: boolean; allowR2?: boolean; allowLocalAsset?: boolean }
+): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  if (options?.allowDataImage && isSafeDataImageUrl(trimmed)) {
+    return trimmed;
+  }
+  return sanitizeExternalUrl(trimmed, {
+    allowR2: options?.allowR2 ?? true,
+    allowLocalAsset: options?.allowLocalAsset ?? true,
+  });
+}
+
+export interface NormalizedMediaInput {
+  url: string;
+  thumbUrl?: string;
+  mediaType: MediaType;
+  source: MediaSource;
+  convertedNote?: string;
+}
+
+/**
+ * Normalizes pasted links (Google Drive share URLs, YouTube Watch/Shorts/youtu.be,
+ * Cloudflare R2 `r2://` keys, direct image/video/PDF links) into reliable embed/render URLs.
+ */
+export function normalizeMediaLinkInput(
+  rawUrl: string,
+  preferredType: MediaType = 'image',
+  r2PublicBaseUrl = ''
+): NormalizedMediaInput {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    return { url: '', mediaType: preferredType, source: 'url' };
+  }
+
+  // Already a safe compressed data:image URL
+  if (isSafeDataImageUrl(trimmed)) {
+    return {
+      url: trimmed,
+      mediaType: 'image',
+      source: 'url',
+      convertedNote: 'Ảnh nén tối ưu trực tiếp từ thiết bị',
+    };
+  }
+
+  // Resolve r2://key when R2 public CDN base is configured
+  if (trimmed.startsWith('r2://')) {
+    const key = trimmed.replace(/^r2:\/\//, '').replace(/^\/+/, '');
+    const resolved = r2PublicBaseUrl ? `${r2PublicBaseUrl.replace(/\/+$/, '')}/${key}` : trimmed;
+    const isVid = isDirectVideoFileUrl(key) || preferredType === 'video';
+    const isDoc = isDirectDocumentFileUrl(key) || preferredType === 'document';
+    return {
+      url: resolved,
+      mediaType: isDoc ? 'document' : isVid ? 'video' : 'image',
+      source: 'r2',
+      convertedNote: r2PublicBaseUrl
+        ? 'Đã ánh xạ qua tên miền Cloudflare R2'
+        : 'Đường dẫn Cloudflare R2 (cần cấu hình HienThiR2Url để phát trực tiếp)',
+    };
+  }
+
+  const safeHttp = sanitizeExternalUrl(trimmed, { allowLocalAsset: true });
+  if (!safeHttp) {
+    return { url: '', mediaType: preferredType, source: 'url' };
+  }
+
+  // YouTube
+  const ytId = extractYouTubeVideoId(safeHttp);
+  if (ytId) {
+    return {
+      url: `https://www.youtube.com/watch?v=${ytId}`,
+      thumbUrl: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
+      mediaType: 'video',
+      source: 'youtube',
+      convertedNote: 'Đã tự động chuẩn hóa link YouTube & ảnh đại diện video',
+    };
+  }
+
+  // Google Docs / Sheets / Slides -> Document
+  if (/docs\.google\.com\/(document|spreadsheets|presentation)/i.test(safeHttp)) {
+    return {
+      url: safeHttp,
+      mediaType: 'document',
+      source: 'drive',
+      convertedNote: 'Tài liệu Google Docs / Sheets',
+    };
+  }
+
+  // Google Drive file share URL
+  const driveId = extractGoogleDriveFileId(safeHttp);
+  if (driveId) {
+    if (preferredType === 'video') {
+      return {
+        url: `https://drive.google.com/file/d/${driveId}/view`,
+        thumbUrl: `https://lh3.googleusercontent.com/d/${driveId}=w640`,
+        mediaType: 'video',
+        source: 'drive_video',
+        convertedNote: 'Đã chuẩn hóa link Google Drive Video & ảnh xem trước',
+      };
+    }
+    if (preferredType === 'document') {
+      return {
+        url: `https://drive.google.com/file/d/${driveId}/view`,
+        mediaType: 'document',
+        source: 'drive',
+        convertedNote: 'Tài liệu lưu trữ trên Google Drive',
+      };
+    }
+    // Image on Google Drive -> high-speed lh3 direct image link (GAS parity!)
+    return {
+      url: `https://lh3.googleusercontent.com/d/${driveId}=w1600`,
+      thumbUrl: `https://lh3.googleusercontent.com/d/${driveId}=w480`,
+      mediaType: 'image',
+      source: 'drive',
+      convertedNote: 'Đã tự động chuyển link Google Drive sang ảnh hiển thị trực tiếp',
+    };
+  }
+
+  // Direct Document
+  if (isDirectDocumentFileUrl(safeHttp)) {
+    return {
+      url: safeHttp,
+      mediaType: 'document',
+      source: /\.r2\.dev\b/i.test(safeHttp) ? 'r2' : 'url',
+    };
+  }
+
+  // Direct Video
+  if (isDirectVideoFileUrl(safeHttp)) {
+    return {
+      url: safeHttp,
+      mediaType: 'video',
+      source: /\.r2\.dev\b/i.test(safeHttp) ? 'r2' : 'url',
+    };
+  }
+
+  return {
+    url: safeHttp,
+    mediaType: preferredType,
+    source: /\.r2\.dev\b/i.test(safeHttp) ? 'r2' : 'url',
+  };
+}
+
+// ============================================================================
+// 3. Client-Side Image Compression & Upload Bridge (Computer / Mobile)
+// ============================================================================
+
+export type ImageUploadPreset = 'avatar' | 'cover' | 'gallery';
+
+export interface CompressedImageResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+  sizeKB: number;
+  mimeType: string;
+  originalName: string;
+}
+
+export function validateUploadFile(
+  file: Pick<File, 'name' | 'type' | 'size'>,
+  kind: 'image' | 'video',
+  hasRemoteUploadEndpoint = false
+): { ok: boolean; error?: string } {
+  const mime = (file.type || '').toLowerCase();
+  const name = (file.name || '').toLowerCase();
+
+  if (kind === 'image') {
+    const isImg =
+      mime.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|heic|bmp)$/i.test(name);
+    if (!isImg) {
+      return { ok: false, error: 'Vui lòng chọn tệp hình ảnh (JPG, PNG, WebP).' };
+    }
+    if (file.size > MAX_IMAGE_FILE_BYTES) {
+      return { ok: false, error: 'Ảnh gốc vượt quá 15 MB. Vui lòng chọn ảnh nhỏ hơn.' };
+    }
+    return { ok: true };
+  }
+
+  const isVid = mime.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(name);
+  if (!isVid) {
+    return { ok: false, error: 'Vui lòng chọn tệp video hợp lệ (MP4, WebM, MOV).' };
+  }
+  if (!hasRemoteUploadEndpoint) {
+    return {
+      ok: false,
+      error:
+        'Video dung lượng lớn không thể lưu trực tiếp vào Firestore. Hãy cấu hình Điểm tải Cloudflare R2 / GAS Bridge, hoặc đăng lên YouTube (Không công khai) / Google Drive rồi dán link.',
+    };
+  }
+  if (file.size > MAX_VIDEO_DIRECT_UPLOAD_BYTES) {
+    return { ok: false, error: 'Video vượt quá giới hạn tải trực tiếp 80 MB.' };
+  }
+  return { ok: true };
+}
+
+function getPresetBounds(preset: ImageUploadPreset): {
+  maxWidth: number;
+  maxHeight: number;
+  targetMaxChars: number;
+} {
+  if (preset === 'avatar') {
+    return { maxWidth: 420, maxHeight: 420, targetMaxChars: 85_000 };
+  }
+  if (preset === 'cover') {
+    return { maxWidth: 1280, maxHeight: 720, targetMaxChars: 175_000 };
+  }
+  return { maxWidth: 1200, maxHeight: 1200, targetMaxChars: 185_000 };
+}
+
+/**
+ * Resizes and compresses a local File (from computer or phone camera/gallery)
+ * into a crisp, Firestore-safe WebP/JPEG data URL via HTML5 Canvas.
+ */
+export async function compressImageFileToDataUrl(
+  file: File,
+  preset: ImageUploadPreset = 'gallery'
+): Promise<CompressedImageResult> {
+  const check = validateUploadFile(file, 'image');
+  if (!check.ok) {
+    throw new Error(check.error || 'Tệp ảnh không hợp lệ.');
+  }
+
+  const bounds = getPresetBounds(preset);
+  const objectUrl = URL.createObjectURL(file);
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Không thể đọc dữ liệu hình ảnh này.'));
+      el.src = objectUrl;
+    });
+
+    const naturalW = img.naturalWidth || img.width || 800;
+    const naturalH = img.naturalHeight || img.height || 600;
+    const ratio = Math.min(1, bounds.maxWidth / naturalW, bounds.maxHeight / naturalH);
+    let targetW = Math.max(64, Math.round(naturalW * ratio));
+    let targetH = Math.max(64, Math.round(naturalH * ratio));
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Trình duyệt không hỗ trợ nén ảnh Canvas.');
+    }
+
+    const tryEncode = (w: number, h: number, mime: string, quality: number): string => {
+      canvas.width = w;
+      canvas.height = h;
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL(mime, quality);
+    };
+
+    // Prefer WebP when supported, fallback cleanly to JPEG
+    let mime = 'image/webp';
+    const probe = tryEncode(Math.min(targetW, 32), Math.min(targetH, 32), 'image/webp', 0.8);
+    if (!probe.startsWith('data:image/webp')) {
+      mime = 'image/jpeg';
+    }
+
+    let quality = 0.84;
+    let dataUrl = tryEncode(targetW, targetH, mime, quality);
+
+    // Adaptive quality & scale pass to guarantee output stays strictly bounded
+    for (let attempt = 0; attempt < 6 && dataUrl.length > bounds.targetMaxChars; attempt++) {
+      if (quality > 0.5) {
+        quality -= 0.12;
+      } else {
+        targetW = Math.max(160, Math.round(targetW * 0.8));
+        targetH = Math.max(160, Math.round(targetH * 0.8));
+      }
+      dataUrl = tryEncode(targetW, targetH, mime, quality);
+    }
+
+    if (dataUrl.length > MAX_DATA_IMAGE_URL_CHARS) {
+      throw new Error('Ảnh sau khi nén vẫn còn quá lớn. Vui lòng chọn ảnh nhẹ hơn hoặc tải qua R2/Drive.');
+    }
+
+    const sizeKB = Math.max(1, Math.round((dataUrl.length * 0.75) / 1024));
+    return {
+      dataUrl,
+      width: targetW,
+      height: targetH,
+      sizeKB,
+      mimeType: mime,
+      originalName: file.name,
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export interface UploadedMediaResult {
+  url: string;
+  thumbUrl?: string;
+  source: MediaSource;
+  mediaType: MediaType;
+  sizeKB: number;
+  note: string;
+}
+
+/**
+ * Unified Upload Pipeline:
+ * 1. If `storageConfig.uploadEndpointUrl` (Cloudflare R2 Worker / GAS Bridge) is configured,
+ *    uploads directly and returns the resulting HTTPS CDN URL.
+ * 2. Otherwise for images, compresses via Canvas to compact WebP/JPEG data URL so uploads
+ *    work immediately from computer & mobile without any external server required.
+ */
+export async function processAndUploadMediaFile(
+  file: File,
+  preset: ImageUploadPreset,
+  storageConfig?: MediaStorageConfig
+): Promise<UploadedMediaResult> {
+  const isVideo =
+    (file.type || '').toLowerCase().startsWith('video/') ||
+    /\.(mp4|webm|mov|m4v)$/i.test(file.name || '');
+
+  const hasEndpoint = Boolean(storageConfig?.uploadEndpointUrl);
+  const check = validateUploadFile(file, isVideo ? 'video' : 'image', hasEndpoint);
+  if (!check.ok) {
+    throw new Error(check.error || 'Tệp tải lên không hợp lệ.');
+  }
+
+  // Priority 1: Remote Cloudflare R2 Worker / GAS Upload Endpoint
+  if (hasEndpoint && storageConfig?.uploadEndpointUrl) {
+    const formData = new FormData();
+    formData.append('file', file, file.name);
+    formData.append('preset', preset);
+    const resp = await fetch(storageConfig.uploadEndpointUrl, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!resp.ok) {
+      throw new Error(`Máy chủ lưu trữ R2/GAS trả về lỗi HTTP ${resp.status}.`);
+    }
+    const payload = (await resp.json()) as {
+      url?: string;
+      thumbUrl?: string;
+      publicUrl?: string;
+    };
+    const finalUrl = sanitizeExternalUrl(payload.url || payload.publicUrl || '');
+    if (!finalUrl) {
+      throw new Error('Máy chủ lưu trữ không trả về đường dẫn HTTPS hợp lệ.');
+    }
+    const safeThumb = sanitizeExternalUrl(payload.thumbUrl || '');
+    return {
+      url: finalUrl,
+      thumbUrl: safeThumb || undefined,
+      source: /\.r2\.dev\b/i.test(finalUrl) ? 'r2' : 'url',
+      mediaType: isVideo ? 'video' : 'image',
+      sizeKB: Math.max(1, Math.round(file.size / 1024)),
+      note: 'Đã tải trực tiếp lên kho lưu trữ Cloudflare R2 / GAS',
+    };
+  }
+
+  // Priority 2: Instant Client-Side Compressed Image Upload
+  const compressed = await compressImageFileToDataUrl(file, preset);
+  return {
+    url: compressed.dataUrl,
+    source: 'url',
+    mediaType: 'image',
+    sizeKB: compressed.sizeKB,
+    note: `Đã tối ưu ảnh ${compressed.width}×${compressed.height}px (${compressed.sizeKB} KB)`,
+  };
+}
+
+// ============================================================================
+// 4. GAS-Style 12-Month Yearly Clan Calendar Builder (Lịch năm dòng họ)
+// ============================================================================
+
+export type YearlyCalendarEntryKind = 'CLAN_MEMORIAL' | 'MEMORIAL' | 'EVENT' | 'BIRTHDAY';
+
+export interface YearlyCalendarEntry {
+  id: string;
+  month: number;
+  day: number;
+  calendarType: 'lunar' | 'solar';
+  isLunarLeap?: boolean;
+  dateLabel: string;
+  kind: YearlyCalendarEntryKind;
+  title: string;
+  subtitle: string;
+  location?: string;
+  relatedMemberId?: string;
+}
+
+export interface YearlyCalendarMonthGroup {
+  month: number;
+  monthLabel: string;
+  entries: YearlyCalendarEntry[];
+}
+
+function parseDayMonth(raw?: string): { day: number; month: number } | null {
+  if (!raw) return null;
+  const m = raw.match(/(\d{1,2})\s*[/-]\s*(\d{1,2})/);
+  if (!m) return null;
+  const day = Number(m[1]);
+  const month = Number(m[2]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return { day, month };
+}
+
+/**
+ * Builds the 12-month Yearly Clan Calendar matching the legacy GAS Timeline/Calendar hub:
+ * merges explicit `ClanEvent` records + all deceased member memorial dates (`NgayMat_Am`)
+ * + living member solar birthdays (`NgaySinh` when full dd/mm/yyyy is recorded).
+ */
+export function buildYearlyCalendarMonths(
+  events: ClanEvent[],
+  members: Member[],
+  lineageMap?: Record<string, LineageInfo>,
+  options?: {
+    kindFilter?: 'ALL' | YearlyCalendarEntryKind;
+    calendarFilter?: 'ALL' | 'lunar' | 'solar';
+  }
+): YearlyCalendarMonthGroup[] {
+  const activeMembers = members.filter((m) => !m.isDeleted);
+  const allEntries: YearlyCalendarEntry[] = [];
+  const memorialMemberIdsInEvents = new Set<string>();
+
+  for (const ev of events) {
+    if (ev.relatedMemberId && (ev.category === 'CLAN_MEMORIAL' || ev.category === 'MEMORIAL')) {
+      memorialMemberIdsInEvents.add(ev.relatedMemberId);
+    }
+    const isLunar = ev.calendarType !== 'solar' && Boolean(ev.lunarDate);
+    const dateLabel = isLunar
+      ? `${ev.lunarDate || `${ev.day}/${ev.month}`} ÂL${ev.isLunarLeap ? ' (Nhuận)' : ''}`
+      : `${ev.solarDate || `${ev.day}/${ev.month}`} DL`;
+
+    allEntries.push({
+      id: `ev-${ev.id}`,
+      month: Math.max(1, Math.min(12, ev.month || 1)),
+      day: Math.max(1, Math.min(31, ev.day || 1)),
+      calendarType: isLunar ? 'lunar' : 'solar',
+      isLunarLeap: ev.isLunarLeap,
+      dateLabel,
+      kind: ev.category,
+      title: ev.title,
+      subtitle: ev.description || (ev.category === 'CLAN_MEMORIAL' ? 'Giỗ chung dòng họ' : 'Sự kiện dòng họ'),
+      location: ev.location,
+      relatedMemberId: ev.relatedMemberId,
+    });
+  }
+
+  for (const m of activeMembers) {
+    const doiLabel = lineageMap?.[m.id]?.doiLabel ?? `Đời ${m.generation}`;
+
+    // Deceased members with recorded lunar memorial day
+    if (!m.isLiving && m.lunarMemorialDate && !memorialMemberIdsInEvents.has(m.id)) {
+      const dm = parseDayMonth(m.lunarMemorialDate);
+      if (dm) {
+        allEntries.push({
+          id: `mem-gio-${m.id}`,
+          month: dm.month,
+          day: dm.day,
+          calendarType: 'lunar',
+          isLunarLeap: Boolean(m.isLunarLeapDeath),
+          dateLabel: `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} ÂL${
+            m.isLunarLeapDeath ? ' (Nhuận)' : ''
+          }`,
+          kind: m.isClanMemorial ? 'CLAN_MEMORIAL' : 'MEMORIAL',
+          title: `${m.isClanMemorial ? 'Giỗ dòng họ' : 'Ngày giỗ'}: ${m.fullName}`,
+          subtitle: `${doiLabel} · ${m.branch}${m.deathYear ? ` · Mất năm ${m.deathYear}` : ''}`,
+          location: m.burialPlace ? m.burialPlace.split('|')[0].trim() : undefined,
+          relatedMemberId: m.id,
+        });
+      }
+    }
+
+    // Living members with full birth date (dd/mm/yyyy)
+    if (m.isLiving && m.birthDate) {
+      const dm = parseDayMonth(m.birthDate);
+      if (dm) {
+        allEntries.push({
+          id: `mem-bday-${m.id}`,
+          month: dm.month,
+          day: dm.day,
+          calendarType: 'solar',
+          dateLabel: `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} DL`,
+          kind: 'BIRTHDAY',
+          title: `Sinh nhật: ${m.fullName}`,
+          subtitle: `${doiLabel} · ${m.branch}${m.birthYear ? ` · Sinh ${m.birthYear}` : ''}`,
+          relatedMemberId: m.id,
+        });
+      }
+    }
+  }
+
+  const kindFilter = options?.kindFilter ?? 'ALL';
+  const calendarFilter = options?.calendarFilter ?? 'ALL';
+
+  const filtered = allEntries.filter((item) => {
+    if (kindFilter !== 'ALL' && item.kind !== kindFilter) return false;
+    if (calendarFilter !== 'ALL' && item.calendarType !== calendarFilter) return false;
+    return true;
+  });
+
+  const groups: YearlyCalendarMonthGroup[] = [];
+  for (let month = 1; month <= 12; month++) {
+    const entries = filtered
+      .filter((e) => e.month === month)
+      .sort((a, b) => {
+        if (a.day !== b.day) return a.day - b.day;
+        if (a.calendarType !== b.calendarType) return a.calendarType === 'lunar' ? -1 : 1;
+        return a.title.localeCompare(b.title, 'vi');
+      });
+    groups.push({
+      month,
+      monthLabel: `Tháng ${month}`,
+      entries,
+    });
+  }
+
+  return groups;
+}

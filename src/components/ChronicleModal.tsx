@@ -1,0 +1,1194 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDownUp,
+  BookOpen,
+  Calendar,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Copy,
+  Heart,
+  MapPin,
+  Pencil,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  UserRound,
+  X,
+} from 'lucide-react';
+import type {
+  ChronicleChapter,
+  ClanEvent,
+  LineageInfo,
+  Marriage,
+  Member,
+} from '../types/genealogy';
+import { normalizeVietnamese } from '../utils/genealogy';
+import {
+  buildYearlyCalendarMonths,
+  type YearlyCalendarEntryKind,
+} from '../utils/mediaTools';
+import {
+  buildChronicleZaloSummary,
+  searchChronicles,
+  validateChronicleInput,
+} from '../utils/phase3Tools';
+import { parseChronicleRichSegments } from '../utils/phase4Tools';
+import { buildClanTimeline, type TimelineEntryKind } from '../utils/phase5Tools';
+import { sanitizeId } from '../utils/validation';
+
+export type TimelineHubView = 'timeline' | 'yearly' | 'chronicle';
+
+interface ChronicleModalProps {
+  chapters: ChronicleChapter[];
+  members?: Member[];
+  marriages?: Marriage[];
+  events?: ClanEvent[];
+  lineageMap?: Record<string, LineageInfo>;
+  initialView?: TimelineHubView;
+  canManage?: boolean;
+  asPage?: boolean;
+  onSelectProfile?: (memberId: string) => void;
+  onSaveChapter?: (chapter: ChronicleChapter) => Promise<void>;
+  onDeleteChapter?: (chapterId: string) => Promise<void>;
+  onClose?: () => void;
+}
+
+const CHRONICLE_IMG = '/images/chronicle_scroll_1797943272822.jpg';
+
+const SECTION_LABELS: Record<string, string> = {
+  LOI_TUA: 'Lời tựa',
+  NGUON_GOC: 'Nguồn gốc',
+  CHI_NHANH: 'Các chi nhánh',
+  GIA_PHONG: 'Gia phong & Tộc ước',
+  SO_HOA: 'Số hóa Tộc phả',
+  LICH_SU: 'Biên niên lịch sử',
+};
+
+const SECTION_OPTIONS = Object.entries(SECTION_LABELS).map(([value, label]) => ({
+  value,
+  label,
+}));
+
+function formatSectionLabel(section?: string): string {
+  if (!section) return 'Biên niên';
+  return SECTION_LABELS[section.toUpperCase()] ?? section.replace(/_/g, ' ');
+}
+
+const TIMELINE_KIND_LABELS: Record<'all' | TimelineEntryKind, string> = {
+  all: 'Tất cả mốc',
+  chronicle: 'Sử tộc',
+  birth: 'Chào đời',
+  marriage: 'Thành hôn',
+  memorial: 'Tưởng niệm',
+};
+
+const YEARLY_KIND_LABELS: Record<'ALL' | YearlyCalendarEntryKind, string> = {
+  ALL: 'Tất cả',
+  CLAN_MEMORIAL: 'Giỗ Dòng họ',
+  MEMORIAL: 'Ngày giỗ',
+  EVENT: 'Sự kiện',
+  BIRTHDAY: 'Sinh nhật',
+};
+
+export const ChronicleModal: React.FC<ChronicleModalProps> = ({
+  chapters,
+  members = [],
+  marriages = [],
+  events = [],
+  lineageMap = {},
+  initialView = 'timeline',
+  canManage = false,
+  asPage = false,
+  onSelectProfile,
+  onSaveChapter,
+  onDeleteChapter,
+  onClose = () => {},
+}) => {
+  const [activeView, setActiveView] = useState<TimelineHubView>(initialView);
+  const [selectedId, setSelectedId] = useState(chapters[0]?.id ?? '');
+  const [sectionFilter, setSectionFilter] = useState<string>('ALL');
+  const [search, setSearch] = useState('');
+  const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>('md');
+  const [copiedZalo, setCopiedZalo] = useState(false);
+
+  // Timeline (Biên niên sử) state
+  const [tlKind, setTlKind] = useState<'all' | TimelineEntryKind>('all');
+  const [tlBranch, setTlBranch] = useState<string>('all');
+  const [tlOrder, setTlOrder] = useState<'asc' | 'desc'>('asc');
+  const [tlSearch, setTlSearch] = useState('');
+
+  // Yearly 12-Month Calendar state
+  const [calKind, setCalKind] = useState<'ALL' | YearlyCalendarEntryKind>('ALL');
+  const [calSystem, setCalSystem] = useState<'ALL' | 'lunar' | 'solar'>('ALL');
+  const [selectedMonth, setSelectedMonth] = useState<number | 'ALL'>('ALL');
+  const currentSolarMonth = new Date().getMonth() + 1;
+
+  // Admin editor state
+  const [editorMode, setEditorMode] = useState<'none' | 'create' | 'edit'>('none');
+  const [draftId, setDraftId] = useState('');
+  const [draftSection, setDraftSection] = useState('LICH_SU');
+  const [draftOrder, setDraftOrder] = useState('1');
+  const [draftTitle, setDraftTitle] = useState('');
+  const [draftPeriod, setDraftPeriod] = useState('');
+  const [draftSummary, setDraftSummary] = useState('');
+  const [draftContent, setDraftContent] = useState('');
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveView(initialView);
+  }, [initialView]);
+
+  const sections = useMemo(() => {
+    const unique = [...new Set(chapters.map((c) => c.section).filter(Boolean))] as string[];
+    return unique;
+  }, [chapters]);
+
+  const branches = useMemo(() => {
+    const unique = [
+      ...new Set(members.filter((m) => !m.isDeleted).map((m) => m.branch).filter(Boolean)),
+    ];
+    return unique.sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [members]);
+
+  const visibleChapters = useMemo(
+    () => searchChronicles(chapters, search, sectionFilter),
+    [chapters, search, sectionFilter]
+  );
+
+  const activeIndex = useMemo(() => {
+    const idx = visibleChapters.findIndex((c) => c.id === selectedId);
+    return idx >= 0 ? idx : 0;
+  }, [visibleChapters, selectedId]);
+
+  const activeChapter = visibleChapters[activeIndex] ?? chapters[0];
+  const proseSize =
+    fontSize === 'sm' ? 'text-sm' : fontSize === 'lg' ? 'text-lg' : 'text-base';
+
+  // GAS-style chronological timeline entries grouped by decade
+  const timelineEntries = useMemo(() => {
+    const raw = buildClanTimeline(members, marriages, chapters, {
+      kindFilter: tlKind,
+      branchFilter: tlBranch,
+      order: tlOrder,
+    });
+    const q = normalizeVietnamese(tlSearch.trim());
+    if (!q) return raw;
+    return raw.filter((item) =>
+      normalizeVietnamese(
+        `${item.year} ${item.title} ${item.subtitle} ${item.detail ?? ''} ${item.branch ?? ''}`
+      ).includes(q)
+    );
+  }, [members, marriages, chapters, tlKind, tlBranch, tlOrder, tlSearch]);
+
+  const timelineByDecade = useMemo(() => {
+    const map = new Map<string, typeof timelineEntries>();
+    for (const item of timelineEntries) {
+      const list = map.get(item.decade) ?? [];
+      list.push(item);
+      map.set(item.decade, list);
+    }
+    return [...map.entries()];
+  }, [timelineEntries]);
+
+  // GAS-style 12-month yearly clan calendar
+  const yearlyMonths = useMemo(
+    () =>
+      buildYearlyCalendarMonths(events, members, lineageMap, {
+        kindFilter: calKind,
+        calendarFilter: calSystem,
+      }),
+    [events, members, lineageMap, calKind, calSystem]
+  );
+
+  const totalYearlyEntries = useMemo(
+    () => yearlyMonths.reduce((sum, g) => sum + g.entries.length, 0),
+    [yearlyMonths]
+  );
+
+  const openCreateForm = () => {
+    const nextOrder =
+      chapters.length > 0 ? Math.max(...chapters.map((c) => c.order)) + 1 : 1;
+    setDraftId('');
+    setDraftSection('LICH_SU');
+    setDraftOrder(String(nextOrder));
+    setDraftTitle('');
+    setDraftPeriod('');
+    setDraftSummary('');
+    setDraftContent('');
+    setFormErrors({});
+    setActiveView('chronicle');
+    setEditorMode('create');
+    setStatusMsg(null);
+  };
+
+  const openEditForm = (ch: ChronicleChapter) => {
+    setDraftId(ch.id);
+    setDraftSection(ch.section ?? 'LICH_SU');
+    setDraftOrder(String(ch.order));
+    setDraftTitle(ch.title);
+    setDraftPeriod(ch.period ?? '');
+    setDraftSummary(ch.summary ?? '');
+    setDraftContent(ch.content);
+    setFormErrors({});
+    setActiveView('chronicle');
+    setEditorMode('edit');
+    setStatusMsg(null);
+  };
+
+  const handleSubmitChapter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveChapter) return;
+
+    const candidate: ChronicleChapter = {
+      id:
+        editorMode === 'edit' && draftId
+          ? draftId
+          : sanitizeId(`LS_${Date.now().toString(36).toUpperCase()}`),
+      section: draftSection || 'LICH_SU',
+      order: Number(draftOrder),
+      title: draftTitle.trim(),
+      period: draftPeriod.trim() || undefined,
+      summary: draftSummary.trim() || undefined,
+      content: draftContent.trim(),
+      updatedLabel: `Cập nhật ${new Date().toLocaleDateString('vi-VN')}`,
+      visibility: 'public',
+    };
+
+    const validation = validateChronicleInput(candidate);
+    if (!validation.valid) {
+      setFormErrors(validation.errors);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSaveChapter(candidate);
+      setSelectedId(candidate.id);
+      setEditorMode('none');
+      setStatusMsg(
+        editorMode === 'edit'
+          ? `Đã cập nhật mục "${candidate.title}".`
+          : `Đã thêm mục lịch sử "${candidate.title}".`
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCopyZalo = async () => {
+    if (!activeChapter) return;
+    const text = buildChronicleZaloSummary(activeChapter);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Fallback inline notice still triggers
+    }
+    setCopiedZalo(true);
+    setTimeout(() => setCopiedZalo(false), 2400);
+  };
+
+  return (
+    <div
+      className={
+        asPage
+          ? 'w-full'
+          : 'fixed inset-0 z-50 flex items-center justify-center bg-stone-950/55 backdrop-blur-xs p-2.5 sm:p-6'
+      }
+      role={asPage ? undefined : 'dialog'}
+      aria-modal={asPage ? undefined : true}
+      aria-labelledby="chronicle-modal-title"
+    >
+      <div
+        className={
+          asPage
+            ? 'w-full flex flex-col rounded-2xl bg-white border border-[#E7E2D8] overflow-hidden'
+            : 'w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl bg-[#FAF8F4] border border-[#E7E2D8] shadow-2xl overflow-hidden'
+        }
+      >
+        {/* Header + 3-Tab GAS Timeline Switcher */}
+        <div className="px-4 sm:px-6 pt-4 pb-3 bg-white border-b border-[#EFECE4] space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h2
+                id="chronicle-modal-title"
+                className="font-serif text-xl sm:text-2xl font-semibold text-stone-900 truncate"
+              >
+                Dòng thời gian · Lịch năm &amp; Biên niên sử
+              </h2>
+              <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+                {timelineEntries.length} dấu mốc biên niên · {totalYearlyEntries} sự kiện lịch năm ·{' '}
+                {chapters.length} chương Sử tộc
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {canManage && onSaveChapter && activeView === 'chronicle' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    editorMode === 'create' ? setEditorMode('none') : openCreateForm()
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Thêm chương</span>
+                  <span className="sm:hidden">Thêm</span>
+                </button>
+              )}
+              {!asPage && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Đóng Dòng thời gian & Sử tộc"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Segmented Hub Tabs: Biên niên sử | Lịch năm 12 tháng | Sử tộc & Tộc ước */}
+          <div
+            role="tablist"
+            aria-label="Chế độ xem Dòng thời gian"
+            className="inline-flex items-center p-1 rounded-xl bg-[#F3EFE6] border border-[#E7E2D8] gap-1 overflow-x-auto max-w-full"
+          >
+            {(
+              [
+                {
+                  id: 'timeline' as TimelineHubView,
+                  label: 'Biên niên & Dòng thời gian',
+                  icon: Clock,
+                },
+                {
+                  id: 'yearly' as TimelineHubView,
+                  label: 'Lịch năm (12 Tháng)',
+                  icon: Calendar,
+                },
+                {
+                  id: 'chronicle' as TimelineHubView,
+                  label: 'Sử tộc & Tộc ước',
+                  icon: BookOpen,
+                },
+              ]
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = activeView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`timeline-hub-tab-${tab.id}`}
+                  onClick={() => {
+                    setActiveView(tab.id);
+                    setEditorMode('none');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-white text-emerald-950 shadow-xs font-semibold'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* ================================================================= */}
+        {/* VIEW 1: BIÊN NIÊN & DÒNG THỜI GIAN DÒNG HỌ (GAS TIMELINE)        */}
+        {/* ================================================================= */}
+        {activeView === 'timeline' && (
+          <div className="flex-1 overflow-y-auto bg-[#FAF8F4]">
+            {/* Filter Controls */}
+            <div className="px-4 sm:px-6 py-3 bg-white border-b border-[#EFECE4] flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <Search
+                  className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  aria-label="Tìm dấu mốc theo năm hoặc họ tên"
+                  value={tlSearch}
+                  onChange={(e) => setTlSearch(e.target.value)}
+                  placeholder="Tìm theo năm, họ tên, sự kiện..."
+                  className="w-full min-h-[36px] pl-8 pr-3 rounded-lg bg-[#FAF8F4] border border-[#D8D1C4] text-xs text-stone-900 focus:outline-none focus:border-emerald-800"
+                />
+              </div>
+
+              <div className="flex items-center gap-1 overflow-x-auto">
+                {(Object.keys(TIMELINE_KIND_LABELS) as Array<'all' | TimelineEntryKind>).map(
+                  (k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setTlKind(k)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
+                        tlKind === k
+                          ? 'bg-emerald-900 text-white'
+                          : 'bg-[#F3EFE6] text-stone-700 hover:bg-stone-200'
+                      }`}
+                    >
+                      {TIMELINE_KIND_LABELS[k]}
+                    </button>
+                  )
+                )}
+              </div>
+
+              {branches.length > 1 && (
+                <select
+                  aria-label="Lọc dòng thời gian theo chi nhánh"
+                  value={tlBranch}
+                  onChange={(e) => setTlBranch(e.target.value)}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-[#FAF8F4] border border-[#D8D1C4] text-xs text-stone-800"
+                >
+                  <option value="all">Tất cả Chi</option>
+                  {branches.map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setTlOrder((o) => (o === 'asc' ? 'desc' : 'asc'))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer ml-auto"
+              >
+                <ArrowDownUp className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                <span>{tlOrder === 'asc' ? 'Xưa → Nay' : 'Nay → Xưa'}</span>
+              </button>
+            </div>
+
+            {/* Decade-Grouped Chronological Stream */}
+            <div className="p-4 sm:p-6 max-w-4xl mx-auto space-y-6">
+              {timelineByDecade.length === 0 ? (
+                <div className="bg-white border border-[#E6E1D6] rounded-xl p-10 text-center space-y-2">
+                  <Clock className="w-8 h-8 text-stone-300 mx-auto" aria-hidden="true" />
+                  <p className="text-sm text-stone-600">
+                    Không có dấu mốc biên niên nào khớp bộ lọc hiện tại.
+                  </p>
+                </div>
+              ) : (
+                timelineByDecade.map(([decade, items]) => (
+                  <section key={decade} className="space-y-2.5">
+                    <div className="flex items-center gap-3">
+                      <span className="font-mono text-xs font-semibold text-emerald-950 bg-emerald-950/[0.08] px-2.5 py-1 rounded-md tabular-nums">
+                        Thập niên {decade}
+                      </span>
+                      <div className="flex-1 h-px bg-[#E6E1D6]" />
+                      <span className="text-[11px] text-stone-500 tabular-nums">
+                        {items.length} dấu mốc
+                      </span>
+                    </div>
+
+                    <ol className="relative pl-5 space-y-2.5 border-l border-[#DCD6CA] ml-3">
+                      {items.map((item) => {
+                        const KindIcon =
+                          item.kind === 'chronicle'
+                            ? BookOpen
+                            : item.kind === 'marriage'
+                              ? Heart
+                              : item.kind === 'memorial'
+                                ? Sparkles
+                                : UserRound;
+                        const dotTone =
+                          item.kind === 'chronicle'
+                            ? 'bg-emerald-900 text-white'
+                            : item.kind === 'marriage'
+                              ? 'bg-amber-700 text-white'
+                              : item.kind === 'memorial'
+                                ? 'bg-stone-700 text-white'
+                                : 'bg-emerald-700 text-white';
+
+                        return (
+                          <li
+                            key={item.id}
+                            className="relative bg-white border border-[#E6E1D6] rounded-xl p-3.5 sm:p-4 hover:border-emerald-900/35 transition-colors"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`absolute -left-[29px] top-4 w-5 h-5 rounded-full flex items-center justify-center ring-4 ring-[#FAF8F4] ${dotTone}`}
+                            >
+                              <KindIcon className="w-2.5 h-2.5" />
+                            </span>
+
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500">
+                                  <span className="font-mono font-bold text-emerald-950 tabular-nums">
+                                    {item.year}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{TIMELINE_KIND_LABELS[item.kind]}</span>
+                                  {item.branch && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{item.branch}</span>
+                                    </>
+                                  )}
+                                </div>
+                                <h3 className="font-serif text-base font-semibold text-stone-900 leading-snug">
+                                  {item.title}
+                                </h3>
+                                <p className="text-xs text-stone-600">{item.subtitle}</p>
+                                {item.detail && (
+                                  <p className="text-xs text-stone-500 leading-relaxed pt-0.5">
+                                    {item.detail}
+                                  </p>
+                                )}
+                              </div>
+
+                              {item.memberId && onSelectProfile && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectProfile(item.memberId!);
+                                    if (!asPage) onClose();
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs font-medium text-emerald-950 hover:bg-emerald-950 hover:text-white transition-colors shrink-0 cursor-pointer"
+                                >
+                                  Xem hồ sơ
+                                </button>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </section>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* VIEW 2: LỊCH NĂM 12 THÁNG DÒNG HỌ (GAS YEARLY CALENDAR)          */}
+        {/* ================================================================= */}
+        {activeView === 'yearly' && (
+          <div className="flex-1 overflow-y-auto bg-[#FAF8F4]">
+            {/* Filter Controls */}
+            <div className="px-4 sm:px-6 py-3 bg-white border-b border-[#EFECE4] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-1 overflow-x-auto">
+                {(Object.keys(YEARLY_KIND_LABELS) as Array<'ALL' | YearlyCalendarEntryKind>).map(
+                  (k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setCalKind(k)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
+                        calKind === k
+                          ? 'bg-emerald-900 text-white'
+                          : 'bg-[#F3EFE6] text-stone-700 hover:bg-stone-200'
+                      }`}
+                    >
+                      {YEARLY_KIND_LABELS[k]}
+                    </button>
+                  )
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    { id: 'ALL', label: 'Âm & Dương' },
+                    { id: 'lunar', label: 'Âm lịch' },
+                    { id: 'solar', label: 'Dương lịch' },
+                  ] as const
+                ).map((sys) => (
+                  <button
+                    key={sys.id}
+                    type="button"
+                    onClick={() => setCalSystem(sys.id)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                      calSystem === sys.id
+                        ? 'border-emerald-900 bg-emerald-950/[0.08] text-emerald-950'
+                        : 'border-[#DCD6CA] bg-white text-stone-600 hover:bg-stone-50'
+                    }`}
+                  >
+                    {sys.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Quick 12-Month Jump Strip */}
+            <div className="px-4 sm:px-6 pt-4">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth('ALL')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                    selectedMonth === 'ALL'
+                      ? 'bg-emerald-900 text-white'
+                      : 'bg-white border border-[#E6E1D6] text-stone-700 hover:bg-stone-50'
+                  }`}
+                >
+                  Cả 12 tháng ({totalYearlyEntries})
+                </button>
+                {yearlyMonths.map((grp) => (
+                  <button
+                    key={grp.month}
+                    type="button"
+                    onClick={() =>
+                      setSelectedMonth((prev) => (prev === grp.month ? 'ALL' : grp.month))
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium tabular-nums cursor-pointer ${
+                      selectedMonth === grp.month
+                        ? 'bg-emerald-900 text-white'
+                        : grp.month === currentSolarMonth
+                          ? 'bg-amber-100/80 border border-amber-900/25 text-amber-950'
+                          : 'bg-white border border-[#E6E1D6] text-stone-700 hover:bg-stone-50'
+                    }`}
+                  >
+                    T{grp.month} ({grp.entries.length})
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 12-Month Calendar Grid */}
+            <div className="p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {yearlyMonths
+                .filter((grp) => selectedMonth === 'ALL' || grp.month === selectedMonth)
+                .map((grp) => {
+                  const isCurrent = grp.month === currentSolarMonth;
+                  return (
+                    <section
+                      key={grp.month}
+                      data-testid={`yearly-month-${grp.month}`}
+                      className={`rounded-xl border bg-white overflow-hidden flex flex-col ${
+                        isCurrent ? 'border-emerald-900/45 shadow-xs' : 'border-[#E6E1D6]'
+                      }`}
+                    >
+                      <div
+                        className={`px-4 py-2.5 border-b flex items-center justify-between ${
+                          isCurrent
+                            ? 'bg-emerald-950 text-white border-emerald-900'
+                            : 'bg-[#FAF8F4] text-stone-900 border-[#EFECE4]'
+                        }`}
+                      >
+                        <h3 className="font-serif text-base font-semibold">
+                          {grp.monthLabel}
+                          {isCurrent ? ' · Hiện tại' : ''}
+                        </h3>
+                        <span
+                          className={`text-xs font-mono tabular-nums ${
+                            isCurrent ? 'text-emerald-100' : 'text-stone-500'
+                          }`}
+                        >
+                          {grp.entries.length} mục
+                        </span>
+                      </div>
+
+                      {grp.entries.length === 0 ? (
+                        <p className="px-4 py-5 text-xs text-stone-400 italic">
+                          Chưa có ngày giỗ hoặc sự kiện trong tháng này.
+                        </p>
+                      ) : (
+                        <ul className="divide-y divide-[#F3EFE6]">
+                          {grp.entries.map((entry) => (
+                            <li
+                              key={entry.id}
+                              className="px-4 py-3 hover:bg-[#FAF8F4]/70 transition-colors space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span
+                                  className={`font-mono font-semibold tabular-nums ${
+                                    entry.kind === 'CLAN_MEMORIAL'
+                                      ? 'text-rose-800'
+                                      : entry.calendarType === 'lunar'
+                                        ? 'text-amber-900'
+                                        : 'text-emerald-900'
+                                  }`}
+                                >
+                                  {entry.dateLabel}
+                                </span>
+                                <span className="text-stone-500">
+                                  {YEARLY_KIND_LABELS[entry.kind]}
+                                </span>
+                              </div>
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-stone-900 leading-snug">
+                                    {entry.title}
+                                  </p>
+                                  <p className="text-[11px] text-stone-500 mt-0.5">
+                                    {entry.subtitle}
+                                  </p>
+                                  {entry.location && (
+                                    <p className="text-[11px] text-stone-500 flex items-center gap-1 mt-0.5 truncate">
+                                      <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                      <span className="truncate">{entry.location}</span>
+                                    </p>
+                                  )}
+                                </div>
+                                {entry.relatedMemberId && onSelectProfile && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onSelectProfile(entry.relatedMemberId!);
+                                      if (!asPage) onClose();
+                                    }}
+                                    className="text-[11px] font-medium text-emerald-900 hover:underline shrink-0 cursor-pointer"
+                                  >
+                                    Hồ sơ
+                                  </button>
+                                )}
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </section>
+                  );
+                })}
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* VIEW 3: SỬ TỘC & TỘC ƯỚC (CHRONICLE CHAPTERS READER & EDITOR)    */}
+        {/* ================================================================= */}
+        {activeView === 'chronicle' && (
+          <>
+            {/* Search + Section Filter Bar */}
+            <div className="px-4 sm:px-6 py-2.5 bg-white/85 border-b border-[#E6E1D6] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5 flex-1">
+                <div className="relative flex-1 min-w-[200px] max-w-xs">
+                  <Search
+                    className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    aria-label="Tìm trong lịch sử dòng họ"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Tìm theo từ khóa, giai đoạn..."
+                    className="w-full min-h-[36px] pl-8 pr-3 rounded-lg bg-[#FAF8F4] border border-[#D8D1C4] text-xs text-stone-900 focus:outline-none focus:border-emerald-800"
+                  />
+                </div>
+
+                {sections.length > 1 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto">
+                    <button
+                      type="button"
+                      onClick={() => setSectionFilter('ALL')}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
+                        sectionFilter === 'ALL'
+                          ? 'bg-emerald-900 text-white'
+                          : 'bg-[#EFECE4] text-stone-700 hover:bg-stone-200'
+                      }`}
+                    >
+                      Tất cả phân mục
+                    </button>
+                    {sections.map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => setSectionFilter(sec)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
+                          sectionFilter === sec
+                            ? 'bg-emerald-900 text-white'
+                            : 'bg-[#EFECE4] text-stone-700 hover:bg-stone-200'
+                        }`}
+                      >
+                        {formatSectionLabel(sec)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div
+                className="hidden sm:flex items-center p-0.5 rounded-lg bg-[#EFECE4] border border-[#E7E2D8]"
+                role="group"
+                aria-label="Cỡ chữ đọc lịch sử"
+              >
+                {(
+                  [
+                    { id: 'sm', label: 'Nhỏ' },
+                    { id: 'md', label: 'Vừa' },
+                    { id: 'lg', label: 'Lớn' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setFontSize(opt.id)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                      fontSize === opt.id ? 'bg-white text-emerald-900 shadow-xs' : 'text-stone-600'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {statusMsg && (
+              <div
+                role="status"
+                className="mx-4 sm:mx-6 mt-3 rounded-xl border border-emerald-900/25 bg-emerald-50/80 px-4 py-2 text-xs font-medium text-emerald-950"
+              >
+                {statusMsg}
+              </div>
+            )}
+
+            {canManage && editorMode !== 'none' ? (
+              <form
+                onSubmit={handleSubmitChapter}
+                className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 bg-[#FAF8F4]"
+              >
+                <div className="bg-white border border-[#E6E1D6] rounded-xl p-5 space-y-4 max-w-3xl mx-auto">
+                  <div className="flex items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
+                    <h3 className="font-serif text-lg font-semibold text-stone-900">
+                      {editorMode === 'edit'
+                        ? 'Chỉnh sửa chương mục lịch sử'
+                        : 'Thêm mục lịch sử dòng họ mới'}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setEditorMode('none')}
+                      className="text-xs font-medium text-stone-600 hover:underline cursor-pointer"
+                    >
+                      Quay lại đọc
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2 space-y-1">
+                      <label htmlFor="ch-title" className="block text-xs font-medium text-stone-700">
+                        Tiêu đề mục *
+                      </label>
+                      <input
+                        id="ch-title"
+                        type="text"
+                        value={draftTitle}
+                        onChange={(e) => setDraftTitle(e.target.value)}
+                        placeholder="VD: Lời tựa & Khởi nguồn họ Đinh Xuân"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                      />
+                      {formErrors.title && (
+                        <p className="text-xs text-red-700">{formErrors.title}</p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="ch-order" className="block text-xs font-medium text-stone-700">
+                        Thứ tự *
+                      </label>
+                      <input
+                        id="ch-order"
+                        type="number"
+                        min={1}
+                        max={200}
+                        value={draftOrder}
+                        onChange={(e) => setDraftOrder(e.target.value)}
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm tabular-nums"
+                      />
+                      {formErrors.order && (
+                        <p className="text-xs text-red-700">{formErrors.order}</p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="ch-section" className="block text-xs font-medium text-stone-700">
+                        Phân mục
+                      </label>
+                      <select
+                        id="ch-section"
+                        value={draftSection}
+                        onChange={(e) => setDraftSection(e.target.value)}
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm bg-white"
+                      >
+                        {SECTION_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-2 space-y-1">
+                      <label htmlFor="ch-period" className="block text-xs font-medium text-stone-700">
+                        Niên đại / Giai đoạn
+                      </label>
+                      <input
+                        id="ch-period"
+                        type="text"
+                        value={draftPeriod}
+                        onChange={(e) => setDraftPeriod(e.target.value)}
+                        placeholder="VD: Thế kỷ XIX – đầu thế kỷ XX"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="ch-summary" className="block text-xs font-medium text-stone-700">
+                      Tóm lược đầu chương
+                    </label>
+                    <input
+                      id="ch-summary"
+                      type="text"
+                      value={draftSummary}
+                      onChange={(e) => setDraftSummary(e.target.value)}
+                      placeholder="Tóm tắt ngắn gọn ý chính của chương"
+                      className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="ch-content" className="block text-xs font-medium text-stone-700">
+                      Nội dung biên niên (tách đoạn bằng dòng trống) *
+                    </label>
+                    <textarea
+                      id="ch-content"
+                      rows={8}
+                      value={draftContent}
+                      onChange={(e) => setDraftContent(e.target.value)}
+                      placeholder="Nhập nội dung lịch sử, tộc ước, tư liệu dòng họ..."
+                      className="w-full p-3 rounded-lg border border-[#D8D1C4] text-sm leading-relaxed"
+                    />
+                    {formErrors.content && (
+                      <p className="text-xs text-red-700">{formErrors.content}</p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditorMode('none')}
+                      className="px-4 py-2 rounded-lg border border-[#D8D1C4] text-xs font-medium text-stone-700 cursor-pointer"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="px-5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      {saving ? 'Đang lưu...' : 'Lưu chương mục'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            ) : (
+              <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-12">
+                <nav
+                  aria-label="Mục lục lịch sử dòng họ"
+                  className="md:col-span-4 border-b md:border-b-0 md:border-r border-[#E6E1D6] bg-white p-4 sm:p-5 space-y-2"
+                >
+                  <p className="text-xs font-semibold text-stone-500 pb-1">
+                    Mục lục Sử tộc ({visibleChapters.length})
+                  </p>
+                  {visibleChapters.length === 0 ? (
+                    <p className="text-xs text-stone-500 py-4">
+                      Không tìm thấy mục nào khớp từ khóa &ldquo;{search}&rdquo;.
+                    </p>
+                  ) : (
+                    visibleChapters.map((ch) => (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedId(ch.id);
+                          setConfirmDeleteId(null);
+                        }}
+                        className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer ${
+                          activeChapter?.id === ch.id
+                            ? 'bg-[#F9F7F2] border-emerald-900/40 text-stone-900'
+                            : 'bg-white border-transparent hover:bg-stone-50 text-stone-700'
+                        }`}
+                      >
+                        <p className="text-xs text-stone-500 tabular-nums">
+                          {String(ch.order).padStart(2, '0')}.{' '}
+                          {ch.section ? formatSectionLabel(ch.section) : ch.period ?? ''}
+                        </p>
+                        <p className="font-serif text-base font-semibold mt-0.5">{ch.title}</p>
+                      </button>
+                    ))
+                  )}
+                </nav>
+
+                <article className="md:col-span-8 p-5 sm:p-8 space-y-6">
+                  <div className="rounded-xl overflow-hidden border border-[#E6E1D6] aspect-16/7 bg-stone-200">
+                    <img
+                      src={CHRONICLE_IMG}
+                      alt="Tư liệu gia phả cổ giấy dó và ấn triện dòng họ Đinh Xuân"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+
+                  {activeChapter && (
+                    <div className="space-y-4 max-w-prose">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-amber-900">
+                          {[
+                            activeChapter.section
+                              ? formatSectionLabel(activeChapter.section)
+                              : null,
+                            activeChapter.period,
+                            activeChapter.updatedLabel,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleCopyZalo}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                          >
+                            {copiedZalo ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                            )}
+                            <span>{copiedZalo ? 'Đã sao chép gửi Zalo' : 'Sao chép gửi Zalo'}</span>
+                          </button>
+
+                          {canManage && onSaveChapter && (
+                            <button
+                              type="button"
+                              onClick={() => openEditForm(activeChapter)}
+                              aria-label={`Sửa chương ${activeChapter.title}`}
+                              className="p-1.5 rounded-lg border border-[#D8D1C4] bg-white text-stone-700 hover:bg-stone-50 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {canManage && onDeleteChapter && visibleChapters.length > 1 && (
+                            confirmDeleteId === activeChapter.id ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onDeleteChapter(activeChapter.id);
+                                  setConfirmDeleteId(null);
+                                  setStatusMsg(`Đã xóa chương "${activeChapter.title}".`);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-red-700 text-white text-xs font-medium cursor-pointer"
+                              >
+                                Xác nhận xóa
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                aria-label={`Xóa chương ${activeChapter.title}`}
+                                onClick={() => setConfirmDeleteId(activeChapter.id)}
+                                className="p-1.5 rounded-lg border border-red-200 bg-white text-red-700 hover:bg-red-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+
+                      <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-stone-900">
+                        {activeChapter.title}
+                      </h3>
+                      {activeChapter.summary && (
+                        <p className="text-sm italic text-stone-600 border-y border-[#E6E1D6] py-3">
+                          {activeChapter.summary}
+                        </p>
+                      )}
+                      <div className={`space-y-4 text-stone-800 leading-relaxed ${proseSize}`}>
+                        {activeChapter.content.split(/\n\n+/).map((para, idx) => (
+                          <p
+                            key={idx}
+                            className={
+                              idx === 0
+                                ? 'first-letter:font-serif first-letter:text-4xl first-letter:font-semibold first-letter:float-left first-letter:mr-2.5 first-letter:leading-none first-letter:text-emerald-900'
+                                : ''
+                            }
+                          >
+                            {parseChronicleRichSegments(para).map((seg, sIdx) => {
+                              if (seg.type === 'bold') {
+                                return (
+                                  <strong key={sIdx} className="font-semibold text-stone-950">
+                                    {seg.text}
+                                  </strong>
+                                );
+                              }
+                              if (seg.type === 'member' && seg.memberId && onSelectProfile) {
+                                return (
+                                  <button
+                                    key={sIdx}
+                                    type="button"
+                                    onClick={() => {
+                                      onSelectProfile(seg.memberId!);
+                                      if (!asPage) onClose();
+                                    }}
+                                    className="font-medium text-emerald-900 underline decoration-emerald-800/40 hover:decoration-emerald-900 cursor-pointer"
+                                  >
+                                    {seg.text}
+                                  </button>
+                                );
+                              }
+                              return <React.Fragment key={sIdx}>{seg.text}</React.Fragment>;
+                            })}
+                          </p>
+                        ))}
+                      </div>
+
+                      {visibleChapters.length > 1 && (
+                        <div className="pt-6 mt-6 border-t border-[#E6E1D6] flex items-center justify-between gap-3">
+                          <button
+                            type="button"
+                            disabled={activeIndex <= 0}
+                            onClick={() => {
+                              const prev = visibleChapters[activeIndex - 1];
+                              if (prev) setSelectedId(prev.id);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
+                          >
+                            <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                            <span>Chương trước</span>
+                          </button>
+                          <span className="text-xs text-stone-500 tabular-nums">
+                            Mục {activeIndex + 1} / {visibleChapters.length}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={activeIndex >= visibleChapters.length - 1}
+                            onClick={() => {
+                              const next = visibleChapters[activeIndex + 1];
+                              if (next) setSelectedId(next.id);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
+                          >
+                            <span>Chương tiếp</span>
+                            <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </article>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,559 @@
+import type {
+  Gender,
+  Marriage,
+  MarriageStatus,
+  Member,
+  ParentRelationType,
+} from '../types/genealogy';
+import { getChildren, getMemberById, getMemberMarriages } from './genealogy';
+import { sanitizeId, validateMemberGraphIntegrity } from './validation';
+
+// ============================================================================
+// Unified GAS-Parity Relationship Linking, Unlinking & Prefilled Relative Engine
+// ============================================================================
+
+export type RelativeCreationRole = 'child' | 'father' | 'mother' | 'spouse' | 'sibling';
+
+export interface RelativeCreationDraft {
+  role: RelativeCreationRole;
+  anchorMemberId: string;
+  anchorMemberName: string;
+  suggestedGender: Gender;
+  suggestedGeneration: number;
+  suggestedBranch: string;
+  suggestedBirthOrder: number;
+  suggestedFatherId?: string;
+  suggestedMotherId?: string;
+  suggestedSpouseId?: string;
+  /** When creating a father/mother for anchor, links anchor after creation */
+  attachAsParentOfId?: string;
+  attachAsParentRole?: 'father' | 'mother';
+}
+
+/**
+ * Computes an accurate, GAS-style prefilled draft when adding a new relative
+ * directly from an existing member's profile (Child, Father, Mother, Spouse, Sibling).
+ */
+export function buildNewRelativeDraft(
+  anchor: Member,
+  role: RelativeCreationRole,
+  members: Member[],
+  marriages: Marriage[]
+): RelativeCreationDraft {
+  const activeMembers = members.filter((m) => !m.isDeleted);
+  const existingChildren = getChildren(anchor.id, activeMembers);
+  const anchorMarriages = getMemberMarriages(anchor, activeMembers, marriages);
+
+  if (role === 'child') {
+    // Auto-fill the other parent if anchor has an active marriage
+    const primaryInfo =
+      anchorMarriages.find(
+        (info) => info.marriage.status === 'married' || info.marriage.status === 'first_wife'
+      ) ?? anchorMarriages[0];
+    const otherParent = primaryInfo?.spouse;
+
+    const maxBirthOrder = existingChildren.reduce(
+      (max, c) => Math.max(max, c.birthOrder ?? 0),
+      0
+    );
+
+    return {
+      role,
+      anchorMemberId: anchor.id,
+      anchorMemberName: anchor.fullName,
+      suggestedGender: 'male',
+      suggestedGeneration: Math.min(30, anchor.generation + 1),
+      suggestedBranch: anchor.branch,
+      suggestedBirthOrder: maxBirthOrder + 1,
+      suggestedFatherId:
+        anchor.gender === 'male'
+          ? anchor.id
+          : otherParent?.gender === 'male'
+            ? otherParent.id
+            : undefined,
+      suggestedMotherId:
+        anchor.gender === 'female'
+          ? anchor.id
+          : otherParent?.gender === 'female'
+            ? otherParent.id
+            : undefined,
+    };
+  }
+
+  if (role === 'father') {
+    return {
+      role,
+      anchorMemberId: anchor.id,
+      anchorMemberName: anchor.fullName,
+      suggestedGender: 'male',
+      suggestedGeneration: Math.max(1, anchor.generation - 1),
+      suggestedBranch: anchor.branch,
+      suggestedBirthOrder: 1,
+      suggestedSpouseId: anchor.motherId || undefined,
+      attachAsParentOfId: anchor.id,
+      attachAsParentRole: 'father',
+    };
+  }
+
+  if (role === 'mother') {
+    return {
+      role,
+      anchorMemberId: anchor.id,
+      anchorMemberName: anchor.fullName,
+      suggestedGender: 'female',
+      suggestedGeneration: Math.max(1, anchor.generation - 1),
+      suggestedBranch: anchor.branch,
+      suggestedBirthOrder: 1,
+      suggestedSpouseId: anchor.fatherId || undefined,
+      attachAsParentOfId: anchor.id,
+      attachAsParentRole: 'mother',
+    };
+  }
+
+  if (role === 'spouse') {
+    return {
+      role,
+      anchorMemberId: anchor.id,
+      anchorMemberName: anchor.fullName,
+      suggestedGender: anchor.gender === 'male' ? 'female' : 'male',
+      suggestedGeneration: anchor.generation,
+      suggestedBranch: anchor.branch,
+      suggestedBirthOrder: 1,
+      suggestedSpouseId: anchor.id,
+    };
+  }
+
+  // Sibling: share father & mother, increment birthOrder
+  const siblings = activeMembers.filter(
+    (m) =>
+      m.id !== anchor.id &&
+      ((anchor.fatherId && m.fatherId === anchor.fatherId) ||
+        (anchor.motherId && m.motherId === anchor.motherId))
+  );
+  const maxOrder = [anchor, ...siblings].reduce(
+    (max, m) => Math.max(max, m.birthOrder ?? 0),
+    0
+  );
+  return {
+    role: 'sibling',
+    anchorMemberId: anchor.id,
+    anchorMemberName: anchor.fullName,
+    suggestedGender: 'male',
+    suggestedGeneration: anchor.generation,
+    suggestedBranch: anchor.branch,
+    suggestedBirthOrder: maxOrder + 1,
+    suggestedFatherId: anchor.fatherId || undefined,
+    suggestedMotherId: anchor.motherId || undefined,
+  };
+}
+
+export interface RelationPlanResult {
+  ok: boolean;
+  error?: string;
+  updatedMembers: Member[];
+  upsertedMarriages: Marriage[];
+  removedMarriageIds: string[];
+  summaryNote: string;
+}
+
+/**
+ * Atomically links an existing parent (father or mother) to an existing child,
+ * enforcing gender correctness, cycle prevention, and age gap sanity via
+ * `validateMemberGraphIntegrity`.
+ */
+export function planLinkParentChild(
+  parentId: string,
+  childId: string,
+  parentRole: 'father' | 'mother',
+  members: Member[],
+  marriages: Marriage[],
+  relationType: ParentRelationType = 'ruot'
+): RelationPlanResult {
+  const parent = members.find((m) => m.id === parentId && !m.isDeleted);
+  const child = members.find((m) => m.id === childId && !m.isDeleted);
+
+  if (!parent || !child) {
+    return {
+      ok: false,
+      error: 'Không tìm thấy hồ sơ Cha/Mẹ hoặc Con hợp lệ để liên kết.',
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  if (parent.id === child.id) {
+    return {
+      ok: false,
+      error: 'Không thể liên kết một thành viên làm Cha/Mẹ của chính mình.',
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  const nextChild: Member = {
+    ...child,
+    ...(parentRole === 'father'
+      ? { fatherId: parent.id, fatherRelation: relationType }
+      : { motherId: parent.id, motherRelation: relationType }),
+    version: (child.version ?? 1) + 1,
+  };
+
+  const check = validateMemberGraphIntegrity(nextChild, members, marriages, true);
+  if (!check.valid) {
+    const firstErr = Object.values(check.errors)[0] || 'Quan hệ vi phạm toàn vẹn đồ thị gia phả.';
+    return {
+      ok: false,
+      error: firstErr,
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  return {
+    ok: true,
+    updatedMembers: [nextChild],
+    upsertedMarriages: [],
+    removedMarriageIds: [],
+    summaryNote: `Liên kết ${parentRole === 'father' ? 'Cha' : 'Mẹ'} (${parent.fullName}) ↔ Con (${child.fullName})`,
+  };
+}
+
+/**
+ * Cleanly unlinks a parent↔child relation without deleting either member.
+ */
+export function planUnlinkParentChild(
+  childId: string,
+  parentRole: 'father' | 'mother',
+  members: Member[]
+): RelationPlanResult {
+  const child = members.find((m) => m.id === childId && !m.isDeleted);
+  if (!child) {
+    return {
+      ok: false,
+      error: 'Không tìm thấy hồ sơ thành viên cần gỡ liên kết.',
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  const prevParentId = parentRole === 'father' ? child.fatherId : child.motherId;
+  if (!prevParentId) {
+    return {
+      ok: false,
+      error: `Hồ sơ này hiện chưa liên kết ${parentRole === 'father' ? 'Cha' : 'Mẹ'}.`,
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  const prevParent = members.find((m) => m.id === prevParentId);
+  const nextChild: Member = {
+    ...child,
+    ...(parentRole === 'father'
+      ? { fatherId: undefined, fatherRelation: undefined }
+      : { motherId: undefined, motherRelation: undefined }),
+    version: (child.version ?? 1) + 1,
+  };
+
+  return {
+    ok: true,
+    updatedMembers: [nextChild],
+    upsertedMarriages: [],
+    removedMarriageIds: [],
+    summaryNote: `Gỡ liên kết ${parentRole === 'father' ? 'Cha' : 'Mẹ'} (${prevParent?.fullName ?? prevParentId}) khỏi ${child.fullName}`,
+  };
+}
+
+/**
+ * Atomically links two existing members in a Marriage record and updates BOTH
+ * members' `spouseIds` arrays bidirectionally (with direct-bloodline & duplicate checks).
+ */
+export function planLinkSpouseMarriage(
+  memberAId: string,
+  memberBId: string,
+  members: Member[],
+  marriages: Marriage[],
+  details?: {
+    status?: MarriageStatus;
+    marriageYear?: number;
+    divorceYear?: number;
+    order?: number;
+    note?: string;
+  }
+): RelationPlanResult {
+  const a = members.find((m) => m.id === memberAId && !m.isDeleted);
+  const b = members.find((m) => m.id === memberBId && !m.isDeleted);
+
+  if (!a || !b) {
+    return {
+      ok: false,
+      error: 'Không tìm thấy đủ hai hồ sơ để tạo liên kết hôn nhân.',
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  if (a.id === b.id) {
+    return {
+      ok: false,
+      error: 'Không thể kết hôn với chính mình.',
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  // Prevent direct parent-child marriage
+  if (
+    a.fatherId === b.id ||
+    a.motherId === b.id ||
+    b.fatherId === a.id ||
+    b.motherId === a.id
+  ) {
+    return {
+      ok: false,
+      error: 'Không thể tạo quan hệ hôn nhân giữa Cha/Mẹ và Con.',
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  // Prevent duplicate marriage between the same pair
+  const existingPair = marriages.find(
+    (mr) =>
+      (mr.husbandId === a.id && mr.wifeId === b.id) ||
+      (mr.husbandId === b.id && mr.wifeId === a.id)
+  );
+  if (existingPair) {
+    return {
+      ok: false,
+      error: `Hai thành viên ${a.fullName} và ${b.fullName} đã có liên kết hôn nhân (${existingPair.id}).`,
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  const husbandId = a.gender === 'male' ? a.id : b.gender === 'male' ? b.id : a.id;
+  const wifeId = husbandId === a.id ? b.id : a.id;
+  const existingForA = getMemberMarriages(a, members, marriages);
+
+  const newMarriage: Marriage = {
+    id: sanitizeId(`HN_${Date.now().toString(36).toUpperCase()}`),
+    husbandId,
+    wifeId,
+    status: details?.status ?? 'married',
+    marriageYear: details?.marriageYear,
+    divorceYear: details?.divorceYear,
+    order: details?.order ?? existingForA.length + 1,
+    note: details?.note?.trim() || undefined,
+    visibility: 'public',
+  };
+
+  const nextA: Member = {
+    ...a,
+    spouseIds: Array.from(new Set([...(a.spouseIds ?? []), b.id])),
+    version: (a.version ?? 1) + 1,
+  };
+  const nextB: Member = {
+    ...b,
+    spouseIds: Array.from(new Set([...(b.spouseIds ?? []), a.id])),
+    version: (b.version ?? 1) + 1,
+  };
+
+  // Validate graph integrity on updated spouseIds
+  const checkA = validateMemberGraphIntegrity(nextA, members, marriages, true);
+  if (!checkA.valid) {
+    return {
+      ok: false,
+      error: Object.values(checkA.errors)[0] || 'Liên kết hôn nhân không hợp lệ.',
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  return {
+    ok: true,
+    updatedMembers: [nextA, nextB],
+    upsertedMarriages: [newMarriage],
+    removedMarriageIds: [],
+    summaryNote: `Liên kết hôn nhân ${a.fullName} ↔ ${b.fullName}`,
+  };
+}
+
+/**
+ * Updates metadata of an existing Marriage record (status, marriageYear, divorceYear, order, note).
+ */
+export function planUpdateSpouseMarriage(
+  marriageId: string,
+  marriages: Marriage[],
+  patch: {
+    status: MarriageStatus;
+    marriageYear?: number;
+    divorceYear?: number;
+    order?: number;
+    note?: string;
+  }
+): RelationPlanResult {
+  const existing = marriages.find((mr) => mr.id === marriageId);
+  if (!existing) {
+    return {
+      ok: false,
+      error: 'Không tìm thấy bản ghi hôn nhân cần cập nhật.',
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  if (
+    patch.marriageYear &&
+    patch.divorceYear &&
+    patch.divorceYear < patch.marriageYear
+  ) {
+    return {
+      ok: false,
+      error: 'Năm ly hôn không được nhỏ hơn năm kết hôn.',
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  const updated: Marriage = {
+    ...existing,
+    status: patch.status,
+    marriageYear: patch.marriageYear,
+    divorceYear: patch.divorceYear,
+    order: patch.order && patch.order >= 1 ? patch.order : existing.order,
+    note: patch.note?.trim() || undefined,
+  };
+
+  return {
+    ok: true,
+    updatedMembers: [],
+    upsertedMarriages: [updated],
+    removedMarriageIds: [],
+    summaryNote: `Cập nhật thông tin hôn nhân (${existing.id})`,
+  };
+}
+
+/**
+ * Cleanly unlinks a Marriage record and removes each partner from the other's
+ * `spouseIds` array bidirectionally (only when no other marriage record connects them).
+ */
+export function planUnlinkSpouseMarriage(
+  marriageId: string,
+  members: Member[],
+  marriages: Marriage[],
+  fallbackPair?: { memberAId: string; memberBId: string }
+): RelationPlanResult {
+  const target = marriages.find((mr) => mr.id === marriageId);
+
+  // Support unlinking legacy spouseIds-only synthetic marriage records (SYN_A_B)
+  if (!target && fallbackPair) {
+    const a = members.find((m) => m.id === fallbackPair.memberAId);
+    const b = members.find((m) => m.id === fallbackPair.memberBId);
+    if (!a || !b) {
+      return {
+        ok: false,
+        error: 'Không tìm thấy hồ sơ để gỡ liên kết hôn phối.',
+        updatedMembers: [],
+        upsertedMarriages: [],
+        removedMarriageIds: [],
+        summaryNote: '',
+      };
+    }
+    const updatedMembers: Member[] = [];
+    if ((a.spouseIds ?? []).includes(b.id)) {
+      updatedMembers.push({
+        ...a,
+        spouseIds: (a.spouseIds ?? []).filter((id) => id !== b.id),
+        version: (a.version ?? 1) + 1,
+      });
+    }
+    if ((b.spouseIds ?? []).includes(a.id)) {
+      updatedMembers.push({
+        ...b,
+        spouseIds: (b.spouseIds ?? []).filter((id) => id !== a.id),
+        version: (b.version ?? 1) + 1,
+      });
+    }
+    return {
+      ok: true,
+      updatedMembers,
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: `Gỡ liên kết hôn phối ${a.fullName} ↔ ${b.fullName}`,
+    };
+  }
+
+  if (!target) {
+    return {
+      ok: false,
+      error: 'Không tìm thấy liên kết hôn nhân cần gỡ.',
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  const remainingForPair = marriages.filter(
+    (mr) =>
+      mr.id !== marriageId &&
+      ((mr.husbandId === target.husbandId && mr.wifeId === target.wifeId) ||
+        (mr.husbandId === target.wifeId && mr.wifeId === target.husbandId))
+  );
+
+  const updatedMembers: Member[] = [];
+  if (remainingForPair.length === 0) {
+    const husband = members.find((m) => m.id === target.husbandId);
+    const wife = members.find((m) => m.id === target.wifeId);
+    if (husband && (husband.spouseIds ?? []).includes(target.wifeId)) {
+      updatedMembers.push({
+        ...husband,
+        spouseIds: (husband.spouseIds ?? []).filter((id) => id !== target.wifeId),
+        version: (husband.version ?? 1) + 1,
+      });
+    }
+    if (wife && (wife.spouseIds ?? []).includes(target.husbandId)) {
+      updatedMembers.push({
+        ...wife,
+        spouseIds: (wife.spouseIds ?? []).filter((id) => id !== target.husbandId),
+        version: (wife.version ?? 1) + 1,
+      });
+    }
+  }
+
+  const hName = members.find((m) => m.id === target.husbandId)?.fullName ?? target.husbandId;
+  const wName = members.find((m) => m.id === target.wifeId)?.fullName ?? target.wifeId;
+
+  return {
+    ok: true,
+    updatedMembers,
+    upsertedMarriages: [],
+    removedMarriageIds: [marriageId],
+    summaryNote: `Gỡ liên kết hôn nhân ${hName} ↔ ${wName}`,
+  };
+}

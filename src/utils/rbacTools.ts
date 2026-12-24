@@ -1,0 +1,770 @@
+import type {
+  ActiveTab,
+  AdminRegistryRecord,
+  HomeBannerTone,
+  HomeCustomizationConfig,
+  HomeEventPreset,
+  HomeFeaturedImage,
+  LegacyRoleCode,
+  ManagerRegistryRecord,
+  MediaVisibility,
+  Member,
+  MemberPrivatePii,
+  RoleBindingRecord,
+  UserAccountRecord,
+  UserRoleTier,
+} from '../types/genealogy';
+import { normalizeTextVi } from './lineage';
+
+export const HOME_CUSTOMIZATION_STORAGE_KEY = 'dx_tocpha_home_customization_v1';
+export const HOME_CUSTOMIZATION_SETTING_KEY = 'TuyChinhTrangChu_JSON';
+export const LEGACY_GAS_URL_SETTING_KEY = 'LegacyGasUrl';
+
+export const BOOTSTRAP_ADMIN_EMAIL = 'doi3.anmcatphcm@gmail.com';
+export const PRIMARY_OWNER_EMAIL = 'thaidx86@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAILS = [
+  BOOTSTRAP_ADMIN_EMAIL,
+  PRIMARY_OWNER_EMAIL,
+] as const;
+
+export function isBootstrapAdminEmail(email?: string | null): boolean {
+  const norm = (email ?? '').trim().toLowerCase();
+  if (!norm) return false;
+  return BOOTSTRAP_ADMIN_EMAILS.some((e) => e.toLowerCase() === norm);
+}
+
+export const HOME_EVENT_PRESETS: Record<
+  HomeEventPreset,
+  {
+    id: HomeEventPreset;
+    label: string;
+    doodleUrl: string;
+    doodleTitle: string;
+    bannerText: string;
+    bannerSubtext: string;
+    bannerTone: HomeBannerTone;
+  }
+> = {
+  default: {
+    id: 'default',
+    label: 'Mặc định (Thanh lịch)',
+    doodleUrl: '',
+    doodleTitle: '',
+    bannerText: '',
+    bannerSubtext: '',
+    bannerTone: 'emerald',
+  },
+  tet: {
+    id: 'tet',
+    label: 'Tết Nguyên Đán',
+    doodleUrl: '/images/doodle_tet_heritage_1798076551144.jpg',
+    doodleTitle: 'Chúc Mừng Năm Mới — Xuân An Khang Thịnh Vượng',
+    bannerText: 'Chúc Mừng Năm Mới — Gia Tộc Đinh Xuân An Khang, Sum Vầy',
+    bannerSubtext: 'Kính chúc các cụ cao niên bách niên giai lão, con cháu mạnh khỏe thành đạt',
+    bannerTone: 'crimson',
+  },
+  gio_to: {
+    id: 'gio_to',
+    label: 'Lễ Giỗ Tổ Dòng Họ',
+    doodleUrl: '/images/doodle_gio_to_1798076551492.jpg',
+    doodleTitle: 'Lễ Giỗ Tổ Dòng Họ Đinh Xuân — Uống Nước Nhớ Nguồn',
+    bannerText: 'Thành Kính Tưởng Niệm Tổ Tiên — Lễ Giỗ Tổ Dòng Họ Đinh Xuân',
+    bannerSubtext: 'Kính mời con cháu nội ngoại về dâng hương tại Nhà thờ họ',
+    bannerTone: 'amber',
+  },
+  mung_tho: {
+    id: 'mung_tho',
+    label: 'Lễ Mừng Thọ',
+    doodleUrl: '/images/doodle_mung_tho_1798076553043.jpg',
+    doodleTitle: 'Kính Chúc Bách Niên Giai Lão — Lễ Mừng Thọ Dòng Họ',
+    bannerText: 'Chúc Mừng Lễ Mừng Thọ Các Cụ Cao Niên Dòng Họ Đinh Xuân',
+    bannerSubtext: 'Thọ · Thượng thọ · Đại thọ · Thượng thượng thọ · Bách tuế',
+    bannerTone: 'amber',
+  },
+  vu_lan: {
+    id: 'vu_lan',
+    label: 'Mùa Vu Lan Báo Hiếu',
+    doodleUrl: '/images/doodle_gio_to_1798076551492.jpg',
+    doodleTitle: 'Mùa Vu Lan Báo Hiếu — Tri Ân Công Đức Sinh Thành',
+    bannerText: 'Mùa Vu Lan Báo Hiếu — Tri Ân Cha Mẹ & Tổ Tiên',
+    bannerSubtext: 'Công cha như núi Thái Sơn, nghĩa mẹ như nước trong nguồn chảy ra',
+    bannerTone: 'emerald',
+  },
+  trung_thu: {
+    id: 'trung_thu',
+    label: 'Tết Trung Thu / Khuyến Học',
+    doodleUrl: '/images/courtyard_gathering_1797943274450.jpg',
+    doodleTitle: 'Đêm Hội Trăng Rằm & Khuyến Học Dòng Họ',
+    bannerText: 'Vui Tết Trung Thu & Trao Thưởng Quỹ Khuyến Học Dòng Họ',
+    bannerSubtext: 'Động viên con cháu hiếu học, rạng danh truyền thống dòng họ Đinh Xuân',
+    bannerTone: 'emerald',
+  },
+  custom: {
+    id: 'custom',
+    label: 'Tự tùy chỉnh ảnh & thông điệp',
+    doodleUrl: '',
+    doodleTitle: '',
+    bannerText: '',
+    bannerSubtext: '',
+    bannerTone: 'emerald',
+  },
+};
+
+export const HOME_BACKGROUND_PRESETS: Array<{ id: string; label: string; url: string }> = [
+  { id: 'none', label: 'Nền giấy cổ điển (Mặc định)', url: '' },
+  {
+    id: 'lotus_parchment',
+    label: 'Hoa sen thủy mặc (Nhẹ nhàng)',
+    url: '/images/bg_parchment_lotus_1798076555703.jpg',
+  },
+  {
+    id: 'ancestral_hall',
+    label: 'Nhà thờ tổ Đinh Xuân',
+    url: '/images/hero_ancestral_hall_1797943271920.jpg',
+  },
+  {
+    id: 'courtyard',
+    label: 'Sân đình họp họ',
+    url: '/images/courtyard_gathering_1797943274450.jpg',
+  },
+  {
+    id: 'scroll',
+    label: 'Gia phả giấy dó cổ',
+    url: '/images/chronicle_scroll_1797943272822.jpg',
+  },
+];
+
+/**
+ * Validates and sanitizes an optional legacy Google Apps Script Web App URL.
+ * Strictly requires `https://` protocol to prevent `javascript:` / `data:` XSS injection.
+ */
+export function sanitizeLegacyGasUrl(raw?: string | null): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Sanitizes an image URL for Home Studio: allows safe local relative paths (`/images/...`, `/src/assets/...`)
+ * or strict `https://` URLs. Blocks `javascript:`, `data:text/html`, etc.
+ */
+export function sanitizeSafeImageUrl(raw?: string | null): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/images/') || trimmed.startsWith('/src/assets/')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+export const DEFAULT_HOME_CUSTOMIZATION: HomeCustomizationConfig = {
+  layoutMode: 'minimal',
+  showHeroBanner: false,
+  showQuickStats: true,
+  showUpcomingAlerts: true,
+  showShortcuts: true,
+  showChronicleQuote: true,
+  density: 'balanced',
+  eventPreset: 'default',
+  eventDoodleUrl: '',
+  eventDoodleTitle: '',
+  backgroundImageUrl: '',
+  backgroundOpacity: 18,
+  bannerText: '',
+  bannerSubtext: '',
+  bannerTone: 'emerald',
+  showFeaturedGallery: false,
+  featuredImages: [],
+  hiddenFeatures: [],
+};
+
+const ALLOWED_PRESETS: HomeEventPreset[] = [
+  'default',
+  'tet',
+  'gio_to',
+  'mung_tho',
+  'vu_lan',
+  'trung_thu',
+  'custom',
+];
+
+const ALLOWED_BANNER_TONES: HomeBannerTone[] = ['emerald', 'amber', 'crimson', 'stone'];
+
+const ALLOWED_HIDEABLE_TABS: ActiveTab[] = [
+  'directory',
+  'tree',
+  'relationship',
+  'events',
+  'stats',
+  'gallery',
+  'chronicle',
+];
+
+export function parseHomeCustomization(
+  raw: unknown,
+  fallback: HomeCustomizationConfig = DEFAULT_HOME_CUSTOMIZATION
+): HomeCustomizationConfig {
+  if (!raw) return { ...fallback };
+  let obj: Record<string, unknown> | null = null;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') obj = parsed as Record<string, unknown>;
+    } catch {
+      return { ...fallback };
+    }
+  } else if (typeof raw === 'object') {
+    obj = raw as Record<string, unknown>;
+  }
+  if (!obj) return { ...fallback };
+
+  const layoutMode = obj.layoutMode === 'dashboard' ? 'dashboard' : 'minimal';
+  const density =
+    obj.density === 'airy' || obj.density === 'compact' ? obj.density : 'balanced';
+  const eventPreset: HomeEventPreset =
+    typeof obj.eventPreset === 'string' &&
+    ALLOWED_PRESETS.includes(obj.eventPreset as HomeEventPreset)
+      ? (obj.eventPreset as HomeEventPreset)
+      : fallback.eventPreset ?? 'default';
+
+  const bannerTone: HomeBannerTone =
+    typeof obj.bannerTone === 'string' &&
+    ALLOWED_BANNER_TONES.includes(obj.bannerTone as HomeBannerTone)
+      ? (obj.bannerTone as HomeBannerTone)
+      : fallback.bannerTone ?? 'emerald';
+
+  const rawOpacity = Number(obj.backgroundOpacity);
+  const backgroundOpacity =
+    Number.isFinite(rawOpacity) && rawOpacity >= 0 && rawOpacity <= 45
+      ? Math.round(rawOpacity)
+      : fallback.backgroundOpacity ?? 18;
+
+  const featuredImages: HomeFeaturedImage[] = Array.isArray(obj.featuredImages)
+    ? obj.featuredImages
+        .map((item): HomeFeaturedImage | null => {
+          if (!item || typeof item !== 'object') return null;
+          const rec = item as Record<string, unknown>;
+          const safeUrl = sanitizeSafeImageUrl(String(rec.url ?? ''));
+          if (!safeUrl) return null;
+          const caption = String(rec.caption ?? '').trim().slice(0, 120);
+          return caption ? { url: safeUrl, caption } : { url: safeUrl };
+        })
+        .filter((x): x is HomeFeaturedImage => x !== null)
+        .slice(0, 8)
+    : fallback.featuredImages ?? [];
+
+  const hiddenFeatures: ActiveTab[] = Array.isArray(obj.hiddenFeatures)
+    ? obj.hiddenFeatures.filter(
+        (t): t is ActiveTab =>
+          typeof t === 'string' && ALLOWED_HIDEABLE_TABS.includes(t as ActiveTab)
+      )
+    : fallback.hiddenFeatures ?? [];
+
+  return {
+    layoutMode,
+    showHeroBanner:
+      typeof obj.showHeroBanner === 'boolean' ? obj.showHeroBanner : fallback.showHeroBanner,
+    showQuickStats:
+      typeof obj.showQuickStats === 'boolean' ? obj.showQuickStats : fallback.showQuickStats,
+    showUpcomingAlerts:
+      typeof obj.showUpcomingAlerts === 'boolean'
+        ? obj.showUpcomingAlerts
+        : fallback.showUpcomingAlerts,
+    showShortcuts:
+      typeof obj.showShortcuts === 'boolean' ? obj.showShortcuts : fallback.showShortcuts,
+    showChronicleQuote:
+      typeof obj.showChronicleQuote === 'boolean'
+        ? obj.showChronicleQuote
+        : fallback.showChronicleQuote,
+    density,
+    eventPreset,
+    eventDoodleUrl:
+      typeof obj.eventDoodleUrl === 'string'
+        ? sanitizeSafeImageUrl(obj.eventDoodleUrl)
+        : fallback.eventDoodleUrl ?? '',
+    eventDoodleTitle:
+      typeof obj.eventDoodleTitle === 'string'
+        ? obj.eventDoodleTitle.trim().slice(0, 140)
+        : fallback.eventDoodleTitle ?? '',
+    backgroundImageUrl:
+      typeof obj.backgroundImageUrl === 'string'
+        ? sanitizeSafeImageUrl(obj.backgroundImageUrl)
+        : fallback.backgroundImageUrl ?? '',
+    backgroundOpacity,
+    bannerText:
+      typeof obj.bannerText === 'string'
+        ? obj.bannerText.trim().slice(0, 180)
+        : fallback.bannerText ?? '',
+    bannerSubtext:
+      typeof obj.bannerSubtext === 'string'
+        ? obj.bannerSubtext.trim().slice(0, 240)
+        : fallback.bannerSubtext ?? '',
+    bannerTone,
+    showFeaturedGallery:
+      typeof obj.showFeaturedGallery === 'boolean'
+        ? obj.showFeaturedGallery
+        : fallback.showFeaturedGallery ?? false,
+    featuredImages,
+    hiddenFeatures,
+  };
+}
+
+export const LEGACY_ROLE_LABELS: Record<LegacyRoleCode, string> = {
+  admin: 'Quản trị viên (Admin)',
+  manager: 'Quản lý (Manager)',
+  editor: 'Quản lý / Biên tập (Manager)',
+  user: 'Người dùng (Đã xác thực)',
+  verified_member: 'Người dùng (Đã xác thực)',
+  guest: 'Khách (Guest)',
+  viewer: 'Khách (Guest)',
+};
+
+export function normalizeRoleTo4Tier(role?: LegacyRoleCode | string): UserRoleTier {
+  const r = String(role ?? '').trim().toLowerCase();
+  if (r === 'admin') return 'admin';
+  if (r === 'manager' || r === 'editor') return 'manager';
+  if (r === 'user' || r === 'verified_member') return 'verified_member';
+  return 'guest';
+}
+
+export function normalizeEmail(raw?: string | null): string {
+  return String(raw ?? '').trim().toLowerCase();
+}
+
+export function normalizePhoneDigits(raw?: string | null): string {
+  return String(raw ?? '').replace(/[^0-9+]/g, '').trim();
+}
+
+export function isValidGmailOrEmail(raw: string): boolean {
+  const clean = normalizeEmail(raw);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean);
+}
+
+/**
+ * Generates a deterministic Firestore-safe document ID for `/roleBindings/{id}` from an email address.
+ */
+export function makeRoleBindingDocId(email: string): string {
+  const clean = normalizeEmail(email);
+  if (!clean) return `rb_${Date.now()}`;
+  const safe = clean.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return `rb_${safe}`.slice(0, 64);
+}
+
+/**
+ * 4-tier RBAC media visibility evaluator (matches Legacy GAS KhoAnh / Album rules).
+ * - public: everyone (including guest) can view
+ * - members: signed-in users (verified_member, manager, admin, or any signed-in user) can view
+ * - private: only manager, admin, or the owning verified member (item.memberId === verifiedMemberId) can view
+ */
+export function canViewMediaItem(params: {
+  visibility?: MediaVisibility;
+  itemMemberId?: string;
+  roleTier: UserRoleTier;
+  isSignedIn: boolean;
+  verifiedMemberId?: string;
+}): boolean {
+  const { visibility = 'public', itemMemberId, roleTier, isSignedIn, verifiedMemberId } = params;
+  if (roleTier === 'admin' || roleTier === 'manager') return true;
+  if (visibility === 'public') return true;
+  if (visibility === 'members') {
+    return isSignedIn || roleTier === 'verified_member';
+  }
+  // private
+  return Boolean(verifiedMemberId && itemMemberId && verifiedMemberId === itemMemberId);
+}
+
+export interface UnifiedAccountRow {
+  key: string;
+  uid?: string;
+  email: string;
+  phone?: string;
+  displayName: string;
+  effectiveRole: LegacyRoleCode;
+  role4Tier: UserRoleTier;
+  isBootstrapAdmin: boolean;
+  hasAdminDoc: boolean;
+  hasManagerDoc: boolean;
+  hasSignedInAccount: boolean;
+  roleBinding?: RoleBindingRecord;
+  memberId?: string;
+  memberName?: string;
+  branchScope?: string;
+  status: 'active' | 'revoked';
+  note?: string;
+  sourceLabel: string;
+  updatedAt?: string;
+}
+
+const ROLE_SORT_WEIGHT: Record<LegacyRoleCode, number> = {
+  admin: 0,
+  manager: 1,
+  editor: 1,
+  user: 2,
+  verified_member: 2,
+  guest: 3,
+  viewer: 3,
+};
+
+/**
+ * Merges registered `/users`, `/admins`, `/managers`, `/roleBindings`, and Bootstrap Admins
+ * into one deduplicated 4-tier directory with Gmail & Phone visibility.
+ */
+export function buildUnifiedAccountDirectory(params: {
+  userAccounts: UserAccountRecord[];
+  adminRecords: AdminRegistryRecord[];
+  managerRecords?: ManagerRegistryRecord[];
+  roleBindings: RoleBindingRecord[];
+  members: Member[];
+  bootstrapAdminEmail: string;
+  bootstrapAdminEmails?: readonly string[];
+}): UnifiedAccountRow[] {
+  const {
+    userAccounts,
+    adminRecords,
+    managerRecords = [],
+    roleBindings,
+    members,
+    bootstrapAdminEmail,
+    bootstrapAdminEmails,
+  } = params;
+  const memberMap = new Map(members.filter((m) => !m.isDeleted).map((m) => [m.id, m]));
+  const bootSet = new Set<string>(
+    [bootstrapAdminEmail, ...(bootstrapAdminEmails ?? [])]
+      .map((e) => normalizeEmail(e))
+      .filter(Boolean)
+  );
+
+  const adminByUid = new Map<string, AdminRegistryRecord>();
+  const adminByEmail = new Map<string, AdminRegistryRecord>();
+  for (const adm of adminRecords) {
+    if (adm.uid) adminByUid.set(adm.uid, adm);
+    const em = normalizeEmail(adm.email);
+    if (em) adminByEmail.set(em, adm);
+  }
+
+  const managerByUid = new Map<string, ManagerRegistryRecord>();
+  const managerByEmail = new Map<string, ManagerRegistryRecord>();
+  for (const mgr of managerRecords) {
+    if (mgr.uid) managerByUid.set(mgr.uid, mgr);
+    const em = normalizeEmail(mgr.email);
+    if (em) managerByEmail.set(em, mgr);
+  }
+
+  const bindingByEmail = new Map<string, RoleBindingRecord>();
+  for (const rb of roleBindings) {
+    const em = normalizeEmail(rb.email);
+    if (em) bindingByEmail.set(em, rb);
+  }
+
+  const rowsByKey = new Map<string, UnifiedAccountRow>();
+
+  // 1. Signed-in /users records
+  for (const acc of userAccounts) {
+    const em = normalizeEmail(acc.email);
+    const key = em || `uid:${acc.uid}`;
+    const rb = em ? bindingByEmail.get(em) : undefined;
+    const adm = adminByUid.get(acc.uid) ?? (em ? adminByEmail.get(em) : undefined);
+    const mgr = managerByUid.get(acc.uid) ?? (em ? managerByEmail.get(em) : undefined);
+    const isBoot = Boolean(em && bootSet.has(em));
+    const hasAdminDoc = Boolean(adm);
+    const hasManagerDoc = Boolean(mgr);
+    const bindingActive = rb && rb.status !== 'revoked';
+
+    const memberId =
+      acc.verifiedMemberId ||
+      (bindingActive ? rb?.memberId : undefined) ||
+      acc.linkedMemberId ||
+      undefined;
+    const memberObj = memberId ? memberMap.get(memberId) : undefined;
+
+    let effectiveRole: LegacyRoleCode = 'viewer';
+    if (isBoot || hasAdminDoc || (bindingActive && rb?.role === 'admin')) {
+      effectiveRole = 'admin';
+    } else if (hasManagerDoc || (bindingActive && rb?.role === 'manager')) {
+      effectiveRole = 'manager';
+    } else if (bindingActive && rb?.role === 'editor') {
+      effectiveRole = 'editor';
+    } else if (
+      acc.verifiedMemberId ||
+      (bindingActive && (rb?.role === 'verified_member' || rb?.role === 'user'))
+    ) {
+      effectiveRole = 'verified_member';
+    }
+
+    const status: 'active' | 'revoked' =
+      rb && rb.status === 'revoked' && !isBoot && !hasAdminDoc ? 'revoked' : 'active';
+
+    const sourceLabel = isBoot
+      ? 'Quản trị gốc hệ thống'
+      : hasAdminDoc
+        ? 'Quản trị viên (/admins)'
+        : hasManagerDoc
+          ? 'Quản lý (/managers)'
+          : rb && acc.uid
+            ? 'Đã đăng nhập & Có phân quyền'
+            : acc.verifiedMemberId
+              ? 'Người dùng đã xác thực chính chủ'
+              : 'Tài khoản Google đã đăng nhập';
+
+    rowsByKey.set(key, {
+      key,
+      uid: acc.uid,
+      email: em || acc.uid,
+      phone: acc.phone || rb?.phone || undefined,
+      displayName: acc.displayName || rb?.displayName || memberObj?.fullName || em || acc.uid,
+      effectiveRole,
+      role4Tier: normalizeRoleTo4Tier(effectiveRole),
+      isBootstrapAdmin: isBoot,
+      hasAdminDoc,
+      hasManagerDoc,
+      hasSignedInAccount: true,
+      roleBinding: rb,
+      memberId,
+      memberName: memberObj?.fullName,
+      branchScope: rb?.branchScope,
+      status,
+      note: rb?.note,
+      sourceLabel,
+      updatedAt: rb?.updatedAt || acc.updatedAt || acc.createdAt,
+    });
+  }
+
+  // 2. /admins records not yet in /users
+  for (const adm of adminRecords) {
+    const em = normalizeEmail(adm.email);
+    const key = em || `uid:${adm.uid}`;
+    if (rowsByKey.has(key)) continue;
+    const rb = em ? bindingByEmail.get(em) : undefined;
+    const memberId = rb?.memberId || undefined;
+    const memberObj = memberId ? memberMap.get(memberId) : undefined;
+    const isBoot = Boolean(em && bootSet.has(em));
+
+    rowsByKey.set(key, {
+      key,
+      uid: adm.uid,
+      email: em || adm.uid,
+      phone: rb?.phone || undefined,
+      displayName: rb?.displayName || memberObj?.fullName || em || adm.uid,
+      effectiveRole: 'admin',
+      role4Tier: 'admin',
+      isBootstrapAdmin: isBoot,
+      hasAdminDoc: true,
+      hasManagerDoc: false,
+      hasSignedInAccount: false,
+      roleBinding: rb,
+      memberId,
+      memberName: memberObj?.fullName,
+      branchScope: rb?.branchScope,
+      status: 'active',
+      note: rb?.note,
+      sourceLabel: isBoot ? 'Quản trị gốc hệ thống' : 'Quản trị viên (Bảng /admins)',
+      updatedAt: adm.grantedAt || rb?.updatedAt,
+    });
+  }
+
+  // 3. /managers records not yet in /users or /admins
+  for (const mgr of managerRecords) {
+    const em = normalizeEmail(mgr.email);
+    const key = em || `uid:${mgr.uid}`;
+    if (rowsByKey.has(key)) continue;
+    const rb = em ? bindingByEmail.get(em) : undefined;
+    const memberId = rb?.memberId || undefined;
+    const memberObj = memberId ? memberMap.get(memberId) : undefined;
+
+    rowsByKey.set(key, {
+      key,
+      uid: mgr.uid,
+      email: em || mgr.uid,
+      phone: rb?.phone || undefined,
+      displayName: rb?.displayName || memberObj?.fullName || em || mgr.uid,
+      effectiveRole: 'manager',
+      role4Tier: 'manager',
+      isBootstrapAdmin: false,
+      hasAdminDoc: false,
+      hasManagerDoc: true,
+      hasSignedInAccount: false,
+      roleBinding: rb,
+      memberId,
+      memberName: memberObj?.fullName,
+      branchScope: rb?.branchScope,
+      status: 'active',
+      note: rb?.note,
+      sourceLabel: 'Quản lý (Bảng /managers)',
+      updatedAt: mgr.grantedAt || rb?.updatedAt,
+    });
+  }
+
+  // 4. Pre-authorized /roleBindings (legacy PhanQuyen / TaiKhoan) not yet signed in
+  for (const rb of roleBindings) {
+    const em = normalizeEmail(rb.email);
+    if (!em || rowsByKey.has(em)) continue;
+    const isBoot = bootSet.has(em);
+    const memberId = rb.memberId || undefined;
+    const memberObj = memberId ? memberMap.get(memberId) : undefined;
+    const effectiveRole: LegacyRoleCode = isBoot
+      ? 'admin'
+      : rb.status === 'revoked'
+        ? 'viewer'
+        : rb.role;
+
+    rowsByKey.set(em, {
+      key: em,
+      email: em,
+      phone: rb.phone || undefined,
+      displayName: rb.displayName || memberObj?.fullName || em,
+      effectiveRole,
+      role4Tier: normalizeRoleTo4Tier(effectiveRole),
+      isBootstrapAdmin: isBoot,
+      hasAdminDoc: false,
+      hasManagerDoc: false,
+      hasSignedInAccount: false,
+      roleBinding: rb,
+      memberId,
+      memberName: memberObj?.fullName,
+      branchScope: rb.branchScope,
+      status: isBoot ? 'active' : rb.status,
+      note: rb.note,
+      sourceLabel: isBoot ? 'Quản trị gốc hệ thống' : 'Phân quyền GAS (Chờ đăng nhập)',
+      updatedAt: rb.updatedAt || rb.createdAt,
+    });
+  }
+
+  // 5. Guarantee every Bootstrap Admin is always visible
+  for (const bootEmail of bootSet) {
+    if (!rowsByKey.has(bootEmail)) {
+      rowsByKey.set(bootEmail, {
+        key: bootEmail,
+        email: bootEmail,
+        displayName:
+          bootEmail === 'thaidx86@gmail.com'
+            ? 'Chủ sở hữu hệ thống (thaidx86@gmail.com)'
+            : 'Quản trị viên khởi tạo (Bootstrap Admin)',
+        effectiveRole: 'admin',
+        role4Tier: 'admin',
+        isBootstrapAdmin: true,
+        hasAdminDoc: true,
+        hasManagerDoc: false,
+        hasSignedInAccount: false,
+        status: 'active',
+        note: 'Tài khoản quản trị gốc được bảo vệ bởi Firestore Security Rules.',
+        sourceLabel: 'Quản trị gốc hệ thống',
+      });
+    }
+  }
+
+  return [...rowsByKey.values()].sort((a, b) => {
+    if (a.isBootstrapAdmin !== b.isBootstrapAdmin) return a.isBootstrapAdmin ? -1 : 1;
+    if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+    const rw = ROLE_SORT_WEIGHT[a.effectiveRole] - ROLE_SORT_WEIGHT[b.effectiveRole];
+    if (rw !== 0) return rw;
+    return a.email.localeCompare(b.email, 'vi');
+  });
+}
+
+export function filterUnifiedAccounts(
+  rows: UnifiedAccountRow[],
+  rawQuery: string,
+  roleFilter: LegacyRoleCode | 'all' = 'all'
+): UnifiedAccountRow[] {
+  const qNorm = normalizeTextVi(rawQuery);
+  const tokens = qNorm ? qNorm.split(/\s+/).filter(Boolean) : [];
+  return rows.filter((r) => {
+    if (roleFilter !== 'all') {
+      if (roleFilter === 'manager') {
+        if (r.role4Tier !== 'manager') return false;
+      } else if (roleFilter === 'user' || roleFilter === 'verified_member') {
+        if (r.role4Tier !== 'verified_member') return false;
+      } else if (roleFilter === 'guest' || roleFilter === 'viewer') {
+        if (r.role4Tier !== 'guest') return false;
+      } else if (r.effectiveRole !== roleFilter) {
+        return false;
+      }
+    }
+    if (tokens.length === 0) return true;
+    const hay = normalizeTextVi(
+      [
+        r.email,
+        r.phone ?? '',
+        normalizePhoneDigits(r.phone),
+        r.displayName,
+        r.memberId ?? '',
+        r.memberName ?? '',
+        r.branchScope ?? '',
+        r.note ?? '',
+        LEGACY_ROLE_LABELS[r.effectiveRole],
+        r.sourceLabel,
+      ].join(' ')
+    );
+    return tokens.every((tok) => hay.includes(tok));
+  });
+}
+
+/**
+ * Builds a privacy-aware map `memberId -> emails[]` for Gmail search across Home, Directory, and Ctrl+K.
+ * - Admin & Manager: sees emails from `privatePiiMap`, `userAccounts`, and active `roleBindings`.
+ * - Verified member: sees only their own `verifiedMemberId` email (never leaks other members' PII).
+ * - Public guest: empty map (zero PII leakage).
+ */
+export function buildAuthorizedMemberEmailMap(params: {
+  isAdmin: boolean;
+  isManager?: boolean;
+  verifiedMemberId?: string;
+  currentUserEmail?: string | null;
+  privatePiiMap: Record<string, MemberPrivatePii>;
+  userAccounts: UserAccountRecord[];
+  roleBindings: RoleBindingRecord[];
+}): Record<string, string[]> {
+  const {
+    isAdmin,
+    isManager = false,
+    verifiedMemberId,
+    currentUserEmail,
+    privatePiiMap,
+    userAccounts,
+    roleBindings,
+  } = params;
+
+  const result: Record<string, string[]> = {};
+  const addEmail = (memberId?: string, rawEmail?: string | null) => {
+    const mid = String(memberId ?? '').trim();
+    const em = normalizeEmail(rawEmail);
+    if (!mid || !em) return;
+    const list = result[mid] ?? [];
+    if (!list.includes(em)) list.push(em);
+    result[mid] = list;
+  };
+
+  if (isAdmin || isManager) {
+    for (const [mid, pii] of Object.entries(privatePiiMap)) {
+      addEmail(mid, pii?.email);
+    }
+    for (const acc of userAccounts) {
+      addEmail(acc.verifiedMemberId || acc.linkedMemberId, acc.email);
+    }
+    for (const rb of roleBindings) {
+      if (rb.status !== 'revoked' && rb.memberId) {
+        addEmail(rb.memberId, rb.email);
+      }
+    }
+    return result;
+  }
+
+  if (verifiedMemberId) {
+    addEmail(verifiedMemberId, currentUserEmail);
+    addEmail(verifiedMemberId, privatePiiMap[verifiedMemberId]?.email);
+  }
+
+  return result;
+}
