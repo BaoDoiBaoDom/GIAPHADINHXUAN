@@ -14,26 +14,31 @@ import {
   LogIn,
   LogOut,
   MapPin,
+  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
   Settings,
   Shield,
+  Sparkles,
   Type,
   UserCheck,
   UserCircle2,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { ActiveTab, Member, UserRoleTier } from '../types/genealogy';
 import { formatRoleTierLabel } from '../utils/syncEngine';
 import type { A11yConfig } from './AccessibilityModal';
+import { ClanEmblem } from './ClanEmblem';
 import { PWAInstallButton } from './PWAControls';
 
 interface AppShellProps {
   activeTab: ActiveTab;
   clanName?: string;
   unreadAlertsCount: number;
+  communityBadgeCount?: number;
   a11y: A11yConfig;
   user: User | null;
   roleTier: UserRoleTier;
@@ -69,6 +74,10 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   gallery: 'Thư viện Ảnh & Video',
   chronicle: 'Lịch sử & Sử tộc',
   timeline: 'Dòng thời gian & Lịch năm',
+  community: 'Giao lưu & Hộp thư',
+  funds: 'Quỹ & Khuyến học',
+  map: 'Bản đồ & Mộ phần',
+  studio: 'Thiệp QR, Sách PDF & AI',
 };
 
 const ROLE_PILL_STYLE: Record<UserRoleTier, string> = {
@@ -82,6 +91,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   activeTab,
   clanName = 'Đinh Xuân Tộc Phả',
   unreadAlertsCount,
+  communityBadgeCount = 0,
   a11y,
   user,
   roleTier,
@@ -158,13 +168,36 @@ export const AppShell: React.FC<AppShellProps> = ({
     ]
   ).filter((item) => !hiddenSet.has(item.id));
 
+  const communityToolsNav: Array<{
+    id: ActiveTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }> = (
+    [
+      {
+        id: 'community' as ActiveTab,
+        label: 'Giao lưu & Hộp thư',
+        icon: MessageSquare,
+        badge: communityBadgeCount,
+      },
+      { id: 'funds' as ActiveTab, label: 'Quỹ & Khuyến học', icon: Wallet },
+      { id: 'map' as ActiveTab, label: 'Bản đồ & Mộ phần', icon: MapPin },
+      { id: 'studio' as ActiveTab, label: 'Thiệp QR, PDF & AI', icon: Sparkles },
+    ]
+  ).filter((item) => !hiddenSet.has(item.id));
+
   const isHeritageMobileActive =
     activeTab === 'events' ||
     activeTab === 'gallery' ||
     activeTab === 'chronicle' ||
     activeTab === 'timeline' ||
     activeTab === 'stats' ||
-    activeTab === 'relationship';
+    activeTab === 'relationship' ||
+    activeTab === 'community' ||
+    activeTab === 'funds' ||
+    activeTab === 'map' ||
+    activeTab === 'studio';
 
   const isTreeFullCanvas = activeTab === 'tree';
 
@@ -218,15 +251,13 @@ export const AppShell: React.FC<AppShellProps> = ({
             className="flex items-center gap-2.5 min-w-0 cursor-pointer"
             title="Về trang chủ Tra cứu"
           >
-            <span className="w-8 h-8 rounded-full bg-emerald-950/[0.06] border border-emerald-900/20 flex items-center justify-center font-serif text-xs font-bold text-emerald-950 shrink-0">
-              ĐX
-            </span>
+            <ClanEmblem size="sm" />
             {!sidebarCollapsed && (
               <div className="text-left min-w-0">
                 <p className="font-serif text-[16px] font-semibold text-emerald-950 leading-none truncate">
                   {clanName}
                 </p>
-                <p className="text-[11px] text-stone-400 mt-0.5 truncate">Phiên bản v5.3</p>
+                <p className="text-[11px] text-stone-400 mt-0.5 truncate">Phiên bản v5.4</p>
               </div>
             )}
           </button>
@@ -311,6 +342,61 @@ export const AppShell: React.FC<AppShellProps> = ({
               })}
             </div>
           )}
+
+          {communityToolsNav.length > 0 && (
+            <div className="space-y-0.5">
+              {!sidebarCollapsed ? (
+                <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                  Cộng đồng &amp; Tiện ích
+                </p>
+              ) : (
+                <div className="mx-3 border-t border-[#EFECE4] my-2" />
+              )}
+              {communityToolsNav.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                const badge = item.badge ?? 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`nav-item-${item.id}`}
+                    onClick={() => onNavigateTab(item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    title={sidebarCollapsed ? item.label : undefined}
+                    className={`relative w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
+                      sidebarCollapsed ? 'justify-center px-0' : 'px-3'
+                    } ${
+                      active
+                        ? 'bg-emerald-950/[0.07] text-emerald-950 font-semibold'
+                        : 'text-stone-600 hover:bg-[#FAF8F4] hover:text-stone-950'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-[18px] h-[18px] shrink-0 ${
+                        active ? 'text-emerald-900' : 'text-stone-400'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    {!sidebarCollapsed && (
+                      <span className="truncate flex-1 text-left">{item.label}</span>
+                    )}
+                    {badge > 0 && (
+                      <span
+                        className={`${
+                          sidebarCollapsed
+                            ? 'absolute top-1 right-2 min-w-[16px] h-[16px] text-[9px]'
+                            : 'min-w-[18px] h-[18px] text-[10px]'
+                        } px-1 rounded-full bg-amber-700 text-white font-bold flex items-center justify-center tabular-nums leading-none`}
+                      >
+                        {badge > 99 ? '99+' : badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </nav>
 
         {/* Sidebar Footer: Admin + Live GAS Backup Link + Collapse Toggle (No Classic v4) */}
@@ -370,21 +456,21 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
-        {/* Single-Tier Top Header Bar with Quick Access Shortcuts & Login/Account Info */}
-        <header className="sticky top-0 z-30 h-[54px] md:h-14 bg-[#FAF8F4]/95 backdrop-blur-md border-b border-[#E7E2D8] no-print">
-          <div className="h-full px-3 sm:px-5 flex items-center justify-between gap-2">
-            {/* Left: Mobile Brand or Desktop Contextual Page Title */}
+        {/* Single-Tier Top Header Bar with iOS Dynamic Island / Notch Safe-Area Clearance */}
+        <header className="sticky top-0 z-30 pt-safe px-safe bg-[#FAF8F4]/95 backdrop-blur-md border-b border-[#E7E2D8] no-print">
+          <div className="h-[52px] md:h-14 px-3 sm:px-5 flex items-center justify-between gap-2">
+            {/* Left: Mobile Brand / Active Page Label or Desktop Contextual Page Title */}
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
                 onClick={() => onNavigateTab('home')}
                 aria-label={clanName}
-                className="md:hidden inline-flex items-center gap-2 font-serif text-base font-semibold text-emerald-950 min-w-0 cursor-pointer"
+                className="md:hidden inline-flex items-center gap-2 font-serif text-[15px] font-semibold text-emerald-950 min-w-0 cursor-pointer"
               >
-                <span className="w-8 h-8 rounded-full border border-emerald-900/25 bg-emerald-950/[0.06] flex items-center justify-center font-serif text-xs font-semibold text-emerald-950 shrink-0">
-                  ĐX
+                <ClanEmblem size="sm" />
+                <span className="truncate max-w-[130px] sm:max-w-none">
+                  {activeTab === 'home' ? clanName : TAB_TITLES[activeTab]}
                 </span>
-                <span className="hidden sm:inline truncate">{clanName}</span>
               </button>
               <span className="hidden md:inline-block text-sm font-semibold text-stone-800 truncate">
                 {activeTab === 'home' ? '' : TAB_TITLES[activeTab]}
@@ -403,6 +489,33 @@ export const AppShell: React.FC<AppShellProps> = ({
                 >
                   <Search className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="hidden lg:inline">Tìm nhanh</span>
+                </button>
+              )}
+
+              {/* Quick Community & Inbox Icon */}
+              {!hiddenSet.has('community') && (
+                <button
+                  type="button"
+                  data-testid="header-quick-community"
+                  onClick={() => onNavigateTab('community')}
+                  title="Phòng giao lưu & Hộp thư Ban Quản trị"
+                  aria-label={
+                    communityBadgeCount > 0
+                      ? `Phòng giao lưu và Hộp thư Ban Quản trị (${communityBadgeCount} mục chờ)`
+                      : 'Phòng giao lưu và Hộp thư Ban Quản trị'
+                  }
+                  className={`relative min-h-[36px] min-w-[36px] rounded-full border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                    activeTab === 'community'
+                      ? 'border-emerald-900/35 bg-emerald-950/[0.08] text-emerald-950'
+                      : 'border-transparent hover:bg-white hover:border-[#E7E2D8] text-stone-600 hover:text-emerald-950'
+                  }`}
+                >
+                  <MessageSquare className="w-[18px] h-[18px]" aria-hidden="true" />
+                  {communityBadgeCount > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full bg-amber-700 ring-2 ring-[#FAF8F4] text-white text-[9px] font-bold flex items-center justify-center tabular-nums leading-none">
+                      {communityBadgeCount > 99 ? '99+' : communityBadgeCount}
+                    </span>
+                  )}
                 </button>
               )}
 
@@ -650,10 +763,10 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Main Viewport */}
         <main
-          className={`flex-1 w-full pb-24 md:pb-10 ${
+          className={`flex-1 w-full pb-mobile-nav md:pb-10 ${
             isTreeFullCanvas
               ? 'px-3 sm:px-5 py-4'
-              : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7'
+              : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-7'
           }`}
         >
           {children}
@@ -729,7 +842,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           onClick={() => setMobileMoreOpen(false)}
         >
           <div
-            className="animate-slide-up w-full rounded-t-3xl bg-white border-t border-[#E7E2D8] px-5 pt-3 pb-7 space-y-4"
+            className="animate-slide-up w-full rounded-t-3xl bg-white border-t border-[#E7E2D8] px-5 pt-3 pb-safe max-h-[85dvh] overflow-y-auto space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-10 h-1 rounded-full bg-stone-300 mx-auto" />
@@ -748,6 +861,15 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               {[
+                {
+                  id: 'community' as ActiveTab,
+                  label: 'Giao lưu & Hộp thư',
+                  icon: MessageSquare,
+                  badge: communityBadgeCount,
+                },
+                { id: 'funds' as ActiveTab, label: 'Quỹ & Khuyến học', icon: Wallet },
+                { id: 'map' as ActiveTab, label: 'Bản đồ & Mộ phần', icon: MapPin },
+                { id: 'studio' as ActiveTab, label: 'Thiệp QR, PDF & AI', icon: Sparkles },
                 { id: 'relationship' as ActiveTab, label: 'Tra cứu Xưng hô', icon: UserCheck },
                 { id: 'events' as ActiveTab, label: 'Lịch giỗ & Mộ phần', icon: Calendar },
                 { id: 'gallery' as ActiveTab, label: 'Thư viện Ảnh & Video', icon: ImageIcon },
@@ -758,6 +880,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 .filter((item) => !hiddenSet.has(item.id))
                 .map((item) => {
                   const Icon = item.icon;
+                  const badge = 'badge' in item ? item.badge ?? 0 : 0;
                   return (
                     <button
                       key={item.id}
@@ -766,14 +889,19 @@ export const AppShell: React.FC<AppShellProps> = ({
                         onNavigateTab(item.id);
                         setMobileMoreOpen(false);
                       }}
-                      className={`flex items-center gap-2.5 p-3.5 rounded-xl border text-left text-xs font-medium min-h-[52px] cursor-pointer ${
+                      className={`relative flex items-center gap-2.5 p-3.5 rounded-xl border text-left text-xs font-medium min-h-[52px] cursor-pointer ${
                         activeTab === item.id
                           ? 'border-emerald-900/40 bg-emerald-950/[0.06] text-emerald-950'
                           : 'border-[#E7E2D8] bg-[#FAF8F4] text-stone-800'
                       }`}
                     >
                       <Icon className="w-4 h-4 text-emerald-900 shrink-0" aria-hidden="true" />
-                      <span>{item.label}</span>
+                      <span className="flex-1 leading-snug">{item.label}</span>
+                      {badge > 0 && (
+                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-amber-700 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                          {badge > 99 ? '99+' : badge}
+                        </span>
+                      )}
                     </button>
                   );
                 })}

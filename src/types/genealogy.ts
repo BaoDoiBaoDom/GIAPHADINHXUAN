@@ -61,7 +61,11 @@ export type ActiveTab =
   | 'events'
   | 'gallery'
   | 'chronicle'
-  | 'timeline';
+  | 'timeline'
+  | 'community'
+  | 'funds'
+  | 'map'
+  | 'studio';
 
 export type DirectorySubTab = 'dinhxuan' | 'inlaws' | 'living' | 'all' | 'isolated';
 
@@ -597,3 +601,114 @@ export interface FullMigrationReport {
   orphanParentRefs: number;
   burialLocationsCount: number;
 }
+
+/* ============================================================================
+ * v5.4: Community Chat, Private Inbox, Clan Funds, Scholarships & AI OCR
+ * ============================================================================ */
+
+export type ClanMessageStatus = 'approved' | 'pending' | 'hidden';
+
+export interface ClanMessage {
+  id: string;
+  senderType: 'member' | 'guest';
+  senderUid?: string;
+  senderMemberId?: string;
+  senderName: string;
+  senderGeneration?: number;
+  senderBranch?: string;
+  content: string;
+  status: ClanMessageStatus;
+  isPinned: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type InboxThreadStatus = 'new' | 'in_progress' | 'resolved';
+
+export interface InboxReplyItem {
+  senderName: string;
+  senderRole: 'admin' | 'manager' | 'member';
+  text: string;
+  createdAtIso: string;
+}
+
+export interface InboxThread {
+  id: string;
+  senderType: 'member' | 'guest';
+  senderUid: string;
+  senderName: string;
+  contactInfo?: string;
+  subject: string;
+  message: string;
+  status: InboxThreadStatus;
+  replies: InboxReplyItem[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type ClanFundType = 'income' | 'expense';
+
+export type ClanFundCategory =
+  | 'cong_duc'
+  | 'khuyen_hoc'
+  | 'tu_bo'
+  | 'gio_to'
+  | 'khac';
+
+export interface ClanFundTransaction {
+  id: string;
+  type: ClanFundType;
+  category: ClanFundCategory;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  title: string;
+  contributorName?: string;
+  memberId?: string;
+  note?: string;
+  visibility: Visibility;
+  updatedBy?: string;
+}
+
+export type ScholarshipLevel =
+  | 'quoc_gia'
+  | 'cap_tinh'
+  | 'dai_hoc'
+  | 'cap_huyen'
+  | 'hoc_sinh_gioi'
+  | 'khac';
+
+export interface ScholarshipAward {
+  id: string;
+  memberId?: string;
+  studentName: string;
+  year: number;
+  level: ScholarshipLevel;
+  achievement: string;
+  rewardAmount: number;
+  school?: string;
+  note?: string;
+  visibility: Visibility;
+  updatedBy?: string;
+}
+
+export interface OcrMemberCandidate {
+  tempId: string;
+  selected: boolean;
+  fullName: string;
+  otherName?: string;
+  gender: Gender;
+  generation: number;
+  branch: string;
+  birthYear?: number;
+  deathYear?: number;
+  lunarMemorialDate?: string;
+  isLiving: boolean;
+  fatherName?: string;
+  motherName?: string;
+  spouseName?: string;
+  burialPlace?: string;
+  hometown?: string;
+  notes?: string;
+  confidence?: 'high' | 'medium' | 'low';
+}
+

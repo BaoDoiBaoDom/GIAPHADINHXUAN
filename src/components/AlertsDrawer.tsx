@@ -77,7 +77,8 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
-        <div className="px-5 py-4 bg-white border-b border-[#E7E2D8] flex items-center justify-between gap-3">
+        <div className="pt-safe bg-white border-b border-[#E7E2D8]">
+        <div className="px-5 py-4 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2
               id="alerts-drawer-title"
@@ -99,6 +100,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
           >
             <X className="w-5 h-5" />
           </button>
+        </div>
         </div>
 
         {/* 3 Legacy-Inspired Tabs: Mới | Sắp tới | Cần bổ sung */}
@@ -296,7 +298,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-3 bg-white border-t border-[#E7E2D8] flex items-center justify-between gap-2">
+        <div className="px-4 pt-3 pb-safe bg-white border-t border-[#E7E2D8] flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => {

@@ -402,6 +402,87 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "email", "role", "status", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "ClanMessage": {
+      "title": "ClanMessage",
+      "description": "Public clan chat room and guestbook message with moderation queue for guests.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderType": { "type": "string", "enum": ["member", "guest"] },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderMemberId": { "type": "string", "maxLength": 64 },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "senderGeneration": { "type": "number" },
+        "senderBranch": { "type": "string", "maxLength": 80 },
+        "content": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["approved", "pending", "hidden"] },
+        "isPinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderType", "senderName", "content", "status", "isPinned", "createdAt", "updatedAt"]
+    },
+    "InboxThread": {
+      "title": "InboxThread",
+      "description": "Private message thread from guests (write-only dropbox) or signed-in members (2-way) to Clan Managers and Admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderType": { "type": "string", "enum": ["member", "guest"] },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "contactInfo": { "type": "string", "maxLength": 160 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 4, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["new", "in_progress", "resolved"] },
+        "replies": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderType", "senderUid", "senderName", "subject", "message", "status", "replies", "createdAt", "updatedAt"]
+    },
+    "ClanFundTransaction": {
+      "title": "ClanFundTransaction",
+      "description": "Transparent clan fund income and expense ledger record managed by Managers and Admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "category": { "type": "string", "enum": ["cong_duc", "khuyen_hoc", "tu_bo", "gio_to", "khac"] },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "contributorName": { "type": "string", "maxLength": 120 },
+        "memberId": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 500 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "category", "amount", "date", "title", "visibility", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "ScholarshipAward": {
+      "title": "ScholarshipAward",
+      "description": "Clan scholarship honor board award linked optionally to a member profile.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberId": { "type": "string", "maxLength": 64 },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "year": { "type": "number" },
+        "level": { "type": "string", "enum": ["quoc_gia", "cap_tinh", "dai_hoc", "cap_huyen", "hoc_sinh_gioi", "khac"] },
+        "achievement": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "rewardAmount": { "type": "number" },
+        "school": { "type": "string", "maxLength": 160 },
+        "note": { "type": "string", "maxLength": 400 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentName", "year", "level", "achievement", "rewardAmount", "visibility", "updatedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -472,6 +553,22 @@
     "/roleBindings/{bindingId}": {
       "schema": { "$ref": "#/entities/RoleBinding" },
       "description": "Gmail & phone account identity & 4-tier permission registry (legacy PhanQuyen / TaiKhoan compatibility)."
+    },
+    "/clanMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ClanMessage" },
+      "description": "Public clan chat room and moderated guestbook messages."
+    },
+    "/inboxThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/InboxThread" },
+      "description": "Private messages to Managers/Admins (guest write-only dropbox and verified member 2-way threads)."
+    },
+    "/fundTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/ClanFundTransaction" },
+      "description": "Transparent clan fund income/expense ledger entries."
+    },
+    "/scholarshipAwards/{awardId}": {
+      "schema": { "$ref": "#/entities/ScholarshipAward" },
+      "description": "Annual clan scholarship awards linked to descendant profiles."
     }
   }
 }

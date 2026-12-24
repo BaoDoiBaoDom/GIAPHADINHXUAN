@@ -1066,7 +1066,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div className="flex flex-col sm:flex-row sm:items-end gap-4 min-w-0">
               <div className="relative -mt-16 sm:-mt-20 w-24 h-24 sm:w-28 sm:h-28 shrink-0">
                 <div className="w-full h-full rounded-full ring-4 ring-white bg-white shadow-md overflow-hidden flex items-center justify-center">
-                  <MemberAvatar member={member} size="lg" />
+                  <MemberAvatar member={member} size="fill" />
                 </div>
                 {canSelfManage && (
                   <button

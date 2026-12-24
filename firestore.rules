@@ -486,6 +486,114 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidClanMessage(data, messageId) {
+      return data.keys().hasAll([
+          'id', 'senderType', 'senderName', 'content', 'status', 'isPinned', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'senderType', 'senderUid', 'senderMemberId', 'senderName',
+          'senderGeneration', 'senderBranch', 'content', 'status', 'isPinned',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == messageId &&
+        isValidId(data.id) &&
+        data.senderType in ['member', 'guest'] &&
+        (!('senderUid' in data) || (data.senderUid is string && data.senderUid.size() <= 128)) &&
+        (!('senderMemberId' in data) || (data.senderMemberId is string && data.senderMemberId.size() <= 64)) &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80 &&
+        (!('senderGeneration' in data) || (data.senderGeneration is number && data.senderGeneration >= 0 && data.senderGeneration <= 30)) &&
+        (!('senderBranch' in data) || (data.senderBranch is string && data.senderBranch.size() <= 80)) &&
+        data.content is string && data.content.size() >= 2 && data.content.size() <= 500 &&
+        data.status in ['approved', 'pending', 'hidden'] &&
+        data.isPinned is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInboxReplies(list) {
+      return list is list &&
+        list.size() <= 25 &&
+        (list.size() == 0 || (
+          list[0] is map &&
+          list[0].keys().hasOnly(['senderName', 'senderRole', 'text', 'createdAtIso'])
+        ));
+    }
+
+    function isValidInboxThread(data, threadId) {
+      return data.keys().hasAll([
+          'id', 'senderType', 'senderUid', 'senderName', 'subject', 'message',
+          'status', 'replies', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'senderType', 'senderUid', 'senderName', 'contactInfo',
+          'subject', 'message', 'status', 'replies', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == threadId &&
+        isValidId(data.id) &&
+        data.senderType in ['member', 'guest'] &&
+        data.senderUid is string && data.senderUid.size() <= 128 &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80 &&
+        (!('contactInfo' in data) || (data.contactInfo is string && data.contactInfo.size() <= 160)) &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 120 &&
+        data.message is string && data.message.size() >= 4 && data.message.size() <= 1000 &&
+        data.status in ['new', 'in_progress', 'resolved'] &&
+        isValidInboxReplies(data.replies) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFundTransaction(data, txId) {
+      return data.keys().hasAll([
+          'id', 'type', 'category', 'amount', 'date', 'title',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'type', 'category', 'amount', 'date', 'title',
+          'contributorName', 'memberId', 'note',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == txId &&
+        isValidId(data.id) &&
+        data.type in ['income', 'expense'] &&
+        data.category in ['cong_duc', 'khuyen_hoc', 'tu_bo', 'gio_to', 'khac'] &&
+        data.amount is number && data.amount >= 0 && data.amount <= 100000000000 &&
+        data.date is string && data.date.size() >= 4 && data.date.size() <= 20 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        (!('contributorName' in data) || (data.contributorName is string && data.contributorName.size() <= 120)) &&
+        (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 64)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+        data.visibility in ['public', 'private'] &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidScholarshipAward(data, awardId) {
+      return data.keys().hasAll([
+          'id', 'studentName', 'year', 'level', 'achievement', 'rewardAmount',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'memberId', 'studentName', 'year', 'level', 'achievement',
+          'rewardAmount', 'school', 'note',
+          'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == awardId &&
+        isValidId(data.id) &&
+        (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 64)) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120 &&
+        data.year is number && data.year >= 1950 && data.year <= 2100 &&
+        data.level in ['quoc_gia', 'cap_tinh', 'dai_hoc', 'cap_huyen', 'hoc_sinh_gioi', 'khac'] &&
+        data.achievement is string && data.achievement.size() >= 2 && data.achievement.size() <= 240 &&
+        data.rewardAmount is number && data.rewardAmount >= 0 && data.rewardAmount <= 1000000000 &&
+        (!('school' in data) || (data.school is string && data.school.size() <= 160)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 400)) &&
+        data.visibility in ['public', 'private'] &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Collection: /members/{memberId}
     match /members/{memberId} {
       allow get: if isValidId(memberId) && (existing().visibility == 'public' || isManager());
@@ -1017,6 +1125,157 @@ service cloud.firestore {
         ]);
 
       allow delete: if isVerified() && isValidId(bindingId) && isAdmin();
+    }
+
+    // Collection: /clanMessages/{messageId} (Public Clan Chat & Moderated Guestbook)
+    match /clanMessages/{messageId} {
+      allow get: if isValidId(messageId) && (
+        existing().status == 'approved' ||
+        isManager() ||
+        (isSignedIn() && existing().get('senderUid', '') == request.auth.uid)
+      );
+      allow list: if resource.data.status == 'approved' ||
+        isManager() ||
+        (isSignedIn() && resource.data.senderUid == request.auth.uid);
+
+      allow create: if isValidId(messageId) &&
+        isValidClanMessage(incoming(), messageId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isVerified() &&
+            incoming().senderType == 'member' &&
+            incoming().senderUid == request.auth.uid &&
+            incoming().status == 'approved' &&
+            (incoming().isPinned == false || isManager())
+          ) ||
+          (
+            incoming().senderType == 'guest' &&
+            (!('senderUid' in incoming()) || incoming().senderUid == '') &&
+            incoming().status == 'pending' &&
+            incoming().isPinned == false
+          )
+        );
+
+      allow update: if isVerified() &&
+        isValidId(messageId) &&
+        isValidClanMessage(incoming(), messageId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isManager() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'isPinned', 'updatedAt']);
+
+      allow delete: if isVerified() && isValidId(messageId) && (
+        isManager() || (existing().get('senderUid', '') == request.auth.uid)
+      );
+    }
+
+    // Collection: /inboxThreads/{threadId} (Private Messages to Managers/Admins; Guest Write-Only Dropbox)
+    match /inboxThreads/{threadId} {
+      allow get: if isSignedIn() && isValidId(threadId) && (
+        isManager() || existing().senderUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isManager() || resource.data.senderUid == request.auth.uid
+      );
+
+      allow create: if isValidId(threadId) &&
+        isValidInboxThread(incoming(), threadId) &&
+        incoming().status == 'new' &&
+        incoming().replies.size() == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isVerified() &&
+            incoming().senderType == 'member' &&
+            incoming().senderUid == request.auth.uid
+          ) ||
+          (
+            incoming().senderType == 'guest' &&
+            incoming().senderUid == ''
+          )
+        );
+
+      allow update: if isVerified() &&
+        isValidId(threadId) &&
+        isValidInboxThread(incoming(), threadId) &&
+        incoming().id == existing().id &&
+        incoming().senderType == existing().senderType &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isManager() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'replies', 'updatedAt'])
+          ) ||
+          (
+            existing().senderUid == request.auth.uid &&
+            existing().senderUid != '' &&
+            existing().status != 'resolved' &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['replies', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(threadId) && isManager();
+    }
+
+    // Collection: /fundTransactions/{txId} (Clan Fund & Merit Ledger)
+    match /fundTransactions/{txId} {
+      allow get: if isValidId(txId) && (existing().visibility == 'public' || isManager());
+      allow list: if resource.data.visibility == 'public' || isManager();
+
+      allow create: if isVerified() &&
+        isValidId(txId) &&
+        isValidFundTransaction(incoming(), txId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isManager();
+
+      allow update: if isVerified() &&
+        isValidId(txId) &&
+        isValidFundTransaction(incoming(), txId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isManager() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'type', 'category', 'amount', 'date', 'title',
+          'contributorName', 'memberId', 'note', 'visibility', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(txId) && isManager();
+    }
+
+    // Collection: /scholarshipAwards/{awardId} (Clan Scholarship Honor Board)
+    match /scholarshipAwards/{awardId} {
+      allow get: if isValidId(awardId) && (existing().visibility == 'public' || isManager());
+      allow list: if resource.data.visibility == 'public' || isManager();
+
+      allow create: if isVerified() &&
+        isValidId(awardId) &&
+        isValidScholarshipAward(incoming(), awardId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isManager();
+
+      allow update: if isVerified() &&
+        isValidId(awardId) &&
+        isValidScholarshipAward(incoming(), awardId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isManager() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberId', 'studentName', 'year', 'level', 'achievement',
+          'rewardAmount', 'school', 'note', 'visibility', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(awardId) && isManager();
     }
   }
 }

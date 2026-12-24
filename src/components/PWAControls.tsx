@@ -185,7 +185,7 @@ export const PWAUpdateBanner: React.FC = () => {
     <div
       role="status"
       data-testid="pwa-update-banner"
-      className="fixed bottom-20 md:bottom-5 right-4 z-[85] max-w-sm rounded-xl bg-emerald-950 text-white px-4 py-3 text-xs shadow-xl border border-emerald-800 flex items-center gap-3"
+      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:bottom-5 left-3 right-3 sm:left-auto sm:right-4 z-[85] sm:max-w-sm rounded-xl bg-emerald-950 text-white px-4 py-3 text-xs shadow-xl border border-emerald-800 flex items-center gap-3"
     >
       <RefreshCw className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
       <div className="flex-1 min-w-0">
@@ -212,7 +212,7 @@ export const OfflineBanner: React.FC = () => {
   return (
     <div
       role="status"
-      className="fixed bottom-20 md:bottom-5 left-4 z-50 flex items-center gap-2 rounded-lg bg-amber-900 text-amber-50 px-3.5 py-2 text-xs font-medium shadow-lg"
+      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:bottom-5 left-3 right-3 sm:right-auto sm:left-4 z-50 flex items-center gap-2 rounded-lg bg-amber-900 text-amber-50 px-3.5 py-2 text-xs font-medium shadow-lg"
     >
       <WifiOff className="w-4 h-4 shrink-0" aria-hidden="true" />
       <span>Đang ở chế độ ngoại tuyến — hiển thị dữ liệu gia phả đã lưu.</span>

@@ -333,6 +333,10 @@ const ALLOWED_HIDEABLE_TABS: ActiveTab[] = [
   'gallery',
   'chronicle',
   'timeline',
+  'community',
+  'funds',
+  'map',
+  'studio',
 ];
 
 export function parseHomeCustomization(

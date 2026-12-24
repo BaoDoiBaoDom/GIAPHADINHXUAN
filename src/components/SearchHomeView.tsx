@@ -48,6 +48,7 @@ import {
   HOME_EVENT_PRESETS,
   sanitizeSafeImageUrl,
 } from '../utils/rbacTools';
+import { ClanEmblem } from './ClanEmblem';
 import { MemberAvatar } from './MemberAvatar';
 import { PhotoPickerModal } from './PhotoPickerModal';
 
@@ -101,6 +102,10 @@ const TOGGLEABLE_FEATURES: Array<{ id: ActiveTab; label: string }> = [
   { id: 'gallery', label: 'Thư viện Ảnh & Video' },
   { id: 'chronicle', label: 'Lịch sử & Sử tộc' },
   { id: 'timeline', label: 'Dòng thời gian & Lịch năm' },
+  { id: 'community', label: 'Giao lưu & Hộp thư BQT' },
+  { id: 'funds', label: 'Quỹ & Khuyến học' },
+  { id: 'map', label: 'Bản đồ & Mộ phần' },
+  { id: 'studio', label: 'Thiệp QR, Sách PDF & AI' },
 ];
 
 export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
@@ -1081,11 +1086,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 )}
               </div>
             ) : (
-              <div
-                aria-hidden="true"
-                className="mx-auto w-12 h-12 rounded-full border border-emerald-900/20 bg-emerald-950/[0.04] flex items-center justify-center font-serif text-lg font-semibold text-emerald-950 tracking-tight"
-              >
-                ĐX
+              <div className="flex justify-center">
+                <ClanEmblem size="lg" className="shadow-md" />
               </div>
             )}
             <h1 className="font-serif text-3xl sm:text-5xl font-medium tracking-tight text-stone-900">
@@ -1138,67 +1140,67 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             </div>
           </div>
 
-          {/* Shortcut Bar (respects hiddenFeatures) */}
+          {/* Shortcut Bar (respects hiddenFeatures; symmetrical 2-col grid on mobile, inline pills on desktop) */}
           {!isSearching && homeConfig.showShortcuts && (
-            <div className="pt-2 flex flex-wrap items-center justify-center gap-2 sm:gap-2.5">
+            <div className="pt-2 grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-center gap-2 sm:gap-2.5">
               {!hiddenSet.has('directory') && (
                 <button
                   type="button"
                   onClick={() => onNavigateTab('directory')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[38px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
-                  <Users className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                  <span>Danh bạ ({members.length})</span>
+                  <Users className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Danh bạ ({members.length})</span>
                 </button>
               )}
               {!hiddenSet.has('tree') && (
                 <button
                   type="button"
                   onClick={() => onNavigateTab('tree')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[38px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
-                  <GitBranch className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                  <span>Cây gia phả</span>
+                  <GitBranch className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Cây gia phả</span>
                 </button>
               )}
               {!hiddenSet.has('relationship') && (
                 <button
                   type="button"
                   onClick={() => onNavigateTab('relationship')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[38px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
-                  <Users className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                  <span>Tra xưng hô</span>
+                  <Users className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Tra xưng hô</span>
                 </button>
               )}
               {!hiddenSet.has('events') && (
                 <button
                   type="button"
                   onClick={() => onNavigateTab('events')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[38px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
-                  <Calendar className="w-3.5 h-3.5 text-amber-900" aria-hidden="true" />
-                  <span>Lịch giỗ &amp; Mộ phần</span>
+                  <Calendar className="w-3.5 h-3.5 text-amber-900 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Lịch giỗ &amp; Mộ phần</span>
                 </button>
               )}
               {isDashboardMode && !hiddenSet.has('gallery') && (
                 <button
                   type="button"
                   onClick={() => onNavigateTab('gallery')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[38px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
-                  <ImageIcon className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                  <span>Thư viện ảnh</span>
+                  <ImageIcon className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Thư viện ảnh</span>
                 </button>
               )}
               {isDashboardMode && !hiddenSet.has('stats') && (
                 <button
                   type="button"
                   onClick={() => onNavigateTab('stats')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[38px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
-                  <BarChart3 className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                  <span>Thống kê</span>
+                  <BarChart3 className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Thống kê</span>
                 </button>
               )}
             </div>

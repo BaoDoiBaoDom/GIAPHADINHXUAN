@@ -19,18 +19,26 @@ import type {
   AuditTable,
   ChronicleChapter,
   ClanEvent,
+  ClanFundTransaction,
+  ClanMessage,
+  ClanMessageStatus,
   ClanSetting,
   ClanTag,
   EditRequest,
   FullMigrationReport,
   HomeCustomizationConfig,
+  InboxReplyItem,
+  InboxThread,
+  InboxThreadStatus,
   ManagerRegistryRecord,
   Marriage,
   MediaItem,
   Member,
   MemberFilter,
   MemberPrivatePii,
+  OcrMemberCandidate,
   RoleBindingRecord,
+  ScholarshipAward,
   SyncManifest,
   TagAssignment,
   UserAccountRecord,
@@ -157,7 +165,35 @@ import { MediaGalleryModal } from './components/MediaGalleryModal';
 import { AdminPortalModal, type AdminModalTab } from './components/AdminPortalModal';
 import { AccessibilityModal, type A11yConfig } from './components/AccessibilityModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { CommunityHubView } from './components/CommunityHubView';
+import { ClanFundsView } from './components/ClanFundsView';
+import { ClanMapView } from './components/ClanMapView';
+import { HeritageStudioView } from './components/HeritageStudioView';
 import { OfflineBanner, PWAUpdateBanner } from './components/PWAControls';
+import {
+  SEED_CLAN_MESSAGES,
+  SEED_FUND_TRANSACTIONS,
+  SEED_INBOX_THREADS,
+  SEED_SCHOLARSHIP_AWARDS,
+} from './data/seedV54';
+import {
+  createInboxThreadInFirestore,
+  deleteClanMessageFromFirestore,
+  deleteFundTransactionFromFirestore,
+  deleteInboxThreadFromFirestore,
+  deleteScholarshipAwardFromFirestore,
+  fetchPublicFundTransactions,
+  fetchPublicScholarshipAwards,
+  moderateClanMessageInFirestore,
+  postClanMessageToFirestore,
+  saveFundTransactionToFirestore,
+  saveScholarshipAwardToFirestore,
+  subscribeClanMessages,
+  subscribeInboxThreads,
+  updateInboxThreadInFirestore,
+  V54RulesPendingError,
+} from './lib/v54Service';
+import { sanitizeMessageText } from './utils/v54Tools';
 import { buildAlertsBundle, type AlertScope } from './utils/alerts';
 import {
   getMediaStorageConfig,
@@ -195,6 +231,10 @@ const STORAGE_A11Y_KEY = 'gp_dinhxuan_a11y_v45';
 const STORAGE_ALERTS_SEEN_KEY = 'dx_tocpha_alerts_seen_v1';
 const STORAGE_SIDEBAR_KEY = 'dx_tocpha_sidebar_collapsed_v1';
 const STORAGE_SYNC_MANIFEST_KEY = 'dx_tocpha_sync_manifest_v5';
+const STORAGE_CLAN_MESSAGES_KEY = 'dx_tocpha_clan_messages_v54';
+const STORAGE_INBOX_THREADS_KEY = 'dx_tocpha_inbox_threads_v54';
+const STORAGE_FUND_TX_KEY = 'dx_tocpha_fund_tx_v54';
+const STORAGE_SCHOLARSHIPS_KEY = 'dx_tocpha_scholarships_v54';
 
 function loadLocal<T>(key: string, fallback: T): T {
   try {
@@ -270,6 +310,20 @@ export default function App() {
     loadLocal<Record<string, number>>(STORAGE_VIEWS_KEY, {})
   );
   const [editRequests, setEditRequests] = useState<EditRequest[]>([]);
+
+  // v5.4 Community, Funds & Scholarships state (localStorage cached + Firestore synced)
+  const [clanMessages, setClanMessages] = useState<ClanMessage[]>(() =>
+    loadLocal<ClanMessage[]>(STORAGE_CLAN_MESSAGES_KEY, SEED_CLAN_MESSAGES)
+  );
+  const [inboxThreads, setInboxThreads] = useState<InboxThread[]>(() =>
+    loadLocal<InboxThread[]>(STORAGE_INBOX_THREADS_KEY, SEED_INBOX_THREADS)
+  );
+  const [fundTransactions, setFundTransactions] = useState<ClanFundTransaction[]>(() =>
+    loadLocal<ClanFundTransaction[]>(STORAGE_FUND_TX_KEY, SEED_FUND_TRANSACTIONS)
+  );
+  const [scholarshipAwards, setScholarshipAwards] = useState<ScholarshipAward[]>(() =>
+    loadLocal<ScholarshipAward[]>(STORAGE_SCHOLARSHIPS_KEY, SEED_SCHOLARSHIP_AWARDS)
+  );
 
   const [selectedProfileId, setSelectedProfileId] = useState<string>('DX-03-001');
   const [treeFocusId, setTreeFocusId] = useState<string>('DX-03-001');
@@ -396,6 +450,10 @@ export default function App() {
       localStorage.setItem(STORAGE_VIEWS_KEY, JSON.stringify(profileViews));
       localStorage.setItem(STORAGE_ALERTS_SEEN_KEY, JSON.stringify(seenAlertIds.slice(-200)));
       localStorage.setItem(STORAGE_SIDEBAR_KEY, JSON.stringify(sidebarCollapsed));
+      localStorage.setItem(STORAGE_CLAN_MESSAGES_KEY, JSON.stringify(clanMessages.slice(0, 150)));
+      localStorage.setItem(STORAGE_INBOX_THREADS_KEY, JSON.stringify(inboxThreads.slice(0, 100)));
+      localStorage.setItem(STORAGE_FUND_TX_KEY, JSON.stringify(fundTransactions.slice(0, 500)));
+      localStorage.setItem(STORAGE_SCHOLARSHIPS_KEY, JSON.stringify(scholarshipAwards.slice(0, 300)));
     } catch {
       // ignore storage quota errors
     }
@@ -414,18 +472,22 @@ export default function App() {
     profileViews,
     seenAlertIds,
     sidebarCollapsed,
+    clanMessages,
+    inboxThreads,
+    fundTransactions,
+    scholarshipAwards,
   ]);
 
-  // Apply cloud default Home Customization when user has no local override
+  // Always mirror cloud Home Customization saved by Manager/Admin across Web & Mobile PWA
   useEffect(() => {
-    try {
-      if (localStorage.getItem(HOME_CUSTOMIZATION_STORAGE_KEY)) return;
-    } catch {
-      // ignore
-    }
     const cloudHomeSetting = settings.find((s) => s.key === HOME_CUSTOMIZATION_SETTING_KEY)?.value;
-    if (cloudHomeSetting) {
-      setHomeConfig(parseHomeCustomization(cloudHomeSetting));
+    if (!cloudHomeSetting) return;
+    const parsed = parseHomeCustomization(cloudHomeSetting);
+    setHomeConfig(parsed);
+    try {
+      localStorage.setItem(HOME_CUSTOMIZATION_STORAGE_KEY, JSON.stringify(parsed));
+    } catch {
+      // ignore storage quota
     }
   }, [settings]);
 
@@ -453,12 +515,8 @@ export default function App() {
               'settings',
             ] as const);
 
-      if (changedKeys.length === 0) {
-        setCloudSynced(true);
-        return;
-      }
-
-      const need = new Set<string>(changedKeys);
+      // Always refresh lightweight `settings` so Web Home Customization & Clan Identity stay synced on Mobile PWA
+      const need = new Set<string>([...changedKeys, 'settings']);
       const [
         cloudMembers,
         cloudMarriages,
@@ -494,6 +552,14 @@ export default function App() {
       if (cloudChronicles && cloudChronicles.length > 0) setChronicles(cloudChronicles);
       if (cloudSettings && cloudSettings.length > 0) setSettings(cloudSettings);
 
+      // Refresh v5.4 Funds & Scholarships (silently fallback to local cache if rules not yet published)
+      const [cloudFunds, cloudAwards] = await Promise.all([
+        fetchPublicFundTransactions().catch(() => null),
+        fetchPublicScholarshipAwards().catch(() => null),
+      ]);
+      if (cloudFunds && cloudFunds.length > 0) setFundTransactions(cloudFunds);
+      if (cloudAwards && cloudAwards.length > 0) setScholarshipAwards(cloudAwards);
+
       if (remoteManifest) {
         setSyncManifest(remoteManifest);
         try {
@@ -509,6 +575,16 @@ export default function App() {
 
   useEffect(() => {
     refreshCloudData();
+    let lastCheckedAt = Date.now();
+    const handleResume = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastCheckedAt < 45_000) return;
+      lastCheckedAt = now;
+      void refreshCloudData();
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    return () => document.removeEventListener('visibilitychange', handleResume);
   }, [refreshCloudData]);
 
   // Auth state observer (4-Tier RBAC: guest / verified_member / manager / admin)
@@ -599,6 +675,37 @@ export default function App() {
     });
     return unsubscribe;
   }, []);
+
+  // v5.4 Real-time subscriptions for Community Chat & Private Inbox (graceful fallback if rules pending)
+  useEffect(() => {
+    const unsubMessages = subscribeClanMessages(
+      canManage,
+      (cloudMsgs) => {
+        if (cloudMsgs.length > 0) {
+          setClanMessages(cloudMsgs);
+        }
+      },
+      () => {
+        // Keep local cache silently if offline or Firestore rules not yet updated
+      }
+    );
+    return () => unsubMessages();
+  }, [canManage]);
+
+  useEffect(() => {
+    if (!user) return;
+    const unsubInbox = subscribeInboxThreads(
+      user,
+      canManage,
+      (cloudThreads) => {
+        setInboxThreads(cloudThreads);
+      },
+      () => {
+        // Keep local cache silently if offline or Firestore rules not yet updated
+      }
+    );
+    return () => unsubInbox();
+  }, [user, canManage]);
 
   const activeMembers = useMemo(() => getActiveMembers(members), [members]);
   const activeMedia = useMemo(() => media.filter((m) => !m.isDeleted), [media]);
@@ -727,6 +834,24 @@ export default function App() {
       ),
     [settings]
   );
+
+  const guestMessagingEnabled = useMemo(() => {
+    const raw = settings.find((s) => s.key === 'ChoPhepKhachNhanTin')?.value;
+    if (!raw) return true;
+    return raw !== 'false' && raw !== '0';
+  }, [settings]);
+
+  const ancestralHallAddress = useMemo(
+    () => settings.find((s) => s.key === 'DiaChiNhaTho')?.value?.trim() || undefined,
+    [settings]
+  );
+
+  const communityBadgeCount = useMemo(() => {
+    if (!canManage) return 0;
+    const pendingMsgs = clanMessages.filter((m) => m.status === 'pending').length;
+    const newThreads = inboxThreads.filter((t) => t.status === 'new').length;
+    return pendingMsgs + newThreads;
+  }, [canManage, clanMessages, inboxThreads]);
 
   const chronicleQuote = useMemo(() => {
     const first = [...chronicles].sort((a, b) => a.order - b.order)[0];
@@ -2363,6 +2488,7 @@ export default function App() {
     });
     if (user && canManage) {
       await saveClanSettingToFirestore(setting, user.uid);
+      await bumpLocalAndCloudManifest(['settings']);
     }
   };
 
@@ -2380,6 +2506,7 @@ export default function App() {
     if (user && canManage) {
       try {
         await saveEventToFirestore(event, user.uid);
+        await bumpLocalAndCloudManifest(['events']);
       } catch (err) {
         reportCloudError('Lưu sự kiện thất bại', err);
       }
@@ -2507,6 +2634,387 @@ export default function App() {
   const handleSaveClanIdentity = async (nextName: string, nextMotto: string) => {
     await handleSaveSetting({ key: 'TenDongHo', value: nextName, visibility: 'public' });
     await handleSaveSetting({ key: 'KhauHieu', value: nextMotto, visibility: 'public' });
+  };
+
+  // v5.4 Handlers: Community Chat, Private Inbox, Funds, Scholarships & AI OCR Import
+  const handleToggleGuestMessaging = async (enabled: boolean) => {
+    await handleSaveSetting({
+      key: 'ChoPhepKhachNhanTin',
+      value: enabled ? 'true' : 'false',
+      visibility: 'public',
+    });
+  };
+
+  const handlePostClanMessage = async (payload: {
+    senderName: string;
+    content: string;
+    isPinned?: boolean;
+  }) => {
+    const cleanId = sanitizeId(`MSG_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+    const isVerifiedUser = Boolean(user && user.emailVerified);
+    const nowIso = new Date().toISOString();
+    const localMsg: ClanMessage = {
+      id: cleanId,
+      senderType: isVerifiedUser ? 'member' : 'guest',
+      senderUid: isVerifiedUser ? user!.uid : '',
+      senderMemberId: verifiedIdentityMember?.id,
+      senderName: payload.senderName.trim() || 'Khách thăm',
+      senderGeneration: verifiedIdentityMember?.generation,
+      senderBranch: verifiedIdentityMember?.branch,
+      content: sanitizeMessageText(payload.content, 500),
+      status: isVerifiedUser ? 'approved' : 'pending',
+      isPinned: Boolean(payload.isPinned && canManage && isVerifiedUser),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setClanMessages((prev) => [localMsg, ...prev]);
+
+    try {
+      await postClanMessageToFirestore({
+        id: cleanId,
+        user,
+        senderName: localMsg.senderName,
+        senderMemberId: localMsg.senderMemberId,
+        senderGeneration: localMsg.senderGeneration,
+        senderBranch: localMsg.senderBranch,
+        content: localMsg.content,
+        isPinned: localMsg.isPinned,
+        canManage,
+      });
+    } catch {
+      setCloudErrorToast(
+        'Đã lưu tin nhắn trên máy. Để đồng bộ trực tuyến giữa các thiết bị, hãy cập nhật Firestore Rules (v5.4) trong Firebase Console.'
+      );
+    }
+  };
+
+  const handleModerateClanMessage = async (
+    messageId: string,
+    patch: { status?: ClanMessageStatus; isPinned?: boolean }
+  ) => {
+    setClanMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId
+          ? {
+              ...m,
+              ...(patch.status ? { status: patch.status } : {}),
+              ...(typeof patch.isPinned === 'boolean' ? { isPinned: patch.isPinned } : {}),
+              updatedAt: new Date().toISOString(),
+            }
+          : m
+      )
+    );
+    if (user && canManage) {
+      try {
+        await moderateClanMessageInFirestore(messageId, patch);
+      } catch (err) {
+        if (!(err instanceof V54RulesPendingError)) {
+          reportCloudError('Cập nhật kiểm duyệt tin nhắn trên Cloud chưa hoàn tất', err);
+        }
+      }
+    }
+  };
+
+  const handleDeleteClanMessage = async (messageId: string) => {
+    setClanMessages((prev) => prev.filter((m) => m.id !== messageId));
+    if (user) {
+      try {
+        await deleteClanMessageFromFirestore(messageId);
+      } catch (err) {
+        if (!(err instanceof V54RulesPendingError)) {
+          reportCloudError('Xóa tin nhắn trên Cloud chưa hoàn tất', err);
+        }
+      }
+    }
+  };
+
+  const handleCreateInboxThread = async (payload: {
+    senderName: string;
+    contactInfo?: string;
+    subject: string;
+    message: string;
+  }) => {
+    const cleanId = sanitizeId(`INBOX_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+    const isVerifiedUser = Boolean(user && user.emailVerified);
+    const nowIso = new Date().toISOString();
+    const localThread: InboxThread = {
+      id: cleanId,
+      senderType: isVerifiedUser ? 'member' : 'guest',
+      senderUid: isVerifiedUser ? user!.uid : '',
+      senderName: payload.senderName.trim() || 'Khách',
+      contactInfo: payload.contactInfo?.trim() || undefined,
+      subject: sanitizeMessageText(payload.subject, 120) || 'Lời nhắn tới Ban Quản trị',
+      message: sanitizeMessageText(payload.message, 1000),
+      status: 'new',
+      replies: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (isVerifiedUser || canManage) {
+      setInboxThreads((prev) => [localThread, ...prev]);
+    }
+
+    try {
+      await createInboxThreadInFirestore({
+        id: cleanId,
+        user,
+        senderName: localThread.senderName,
+        contactInfo: localThread.contactInfo,
+        subject: localThread.subject,
+        message: localThread.message,
+      });
+    } catch {
+      setCloudErrorToast(
+        'Đã ghi nhận lời nhắn cục bộ. Để gửi trực tiếp lên Cloud cho Ban Quản trị, hãy cập nhật Firestore Rules (v5.4) trong Firebase Console.'
+      );
+    }
+  };
+
+  const handleReplyInboxThread = async (threadId: string, replyText: string) => {
+    const target = inboxThreads.find((t) => t.id === threadId);
+    if (!target) return;
+    const senderRole: InboxReplyItem['senderRole'] = isAdmin
+      ? 'admin'
+      : isManager
+      ? 'manager'
+      : 'member';
+    const senderName =
+      verifiedIdentityMember?.fullName ||
+      user?.displayName ||
+      (canManage ? 'Ban Quản trị' : 'Thành viên');
+    const newReply: InboxReplyItem = {
+      senderName,
+      senderRole,
+      text: sanitizeMessageText(replyText, 500),
+      createdAtIso: new Date().toISOString(),
+    };
+    const nextReplies = [...target.replies, newReply].slice(-25);
+    const nextStatus: InboxThreadStatus =
+      canManage && target.status === 'new' ? 'in_progress' : target.status;
+
+    setInboxThreads((prev) =>
+      prev.map((t) =>
+        t.id === threadId
+          ? {
+              ...t,
+              replies: nextReplies,
+              status: nextStatus,
+              updatedAt: new Date().toISOString(),
+            }
+          : t
+      )
+    );
+
+    if (user) {
+      try {
+        await updateInboxThreadInFirestore(threadId, {
+          replies: nextReplies,
+          ...(canManage && nextStatus !== target.status ? { status: nextStatus } : {}),
+        });
+      } catch (err) {
+        if (!(err instanceof V54RulesPendingError)) {
+          reportCloudError('Gửi phản hồi hộp thư lên Cloud chưa hoàn tất', err);
+        }
+      }
+    }
+  };
+
+  const handleUpdateInboxStatus = async (threadId: string, status: InboxThreadStatus) => {
+    setInboxThreads((prev) =>
+      prev.map((t) =>
+        t.id === threadId ? { ...t, status, updatedAt: new Date().toISOString() } : t
+      )
+    );
+    if (user && canManage) {
+      try {
+        await updateInboxThreadInFirestore(threadId, { status });
+      } catch (err) {
+        if (!(err instanceof V54RulesPendingError)) {
+          reportCloudError('Cập nhật trạng thái hộp thư thất bại', err);
+        }
+      }
+    }
+  };
+
+  const handleDeleteInboxThread = async (threadId: string) => {
+    setInboxThreads((prev) => prev.filter((t) => t.id !== threadId));
+    if (user && canManage) {
+      try {
+        await deleteInboxThreadFromFirestore(threadId);
+      } catch (err) {
+        if (!(err instanceof V54RulesPendingError)) {
+          reportCloudError('Xóa hộp thư trên Cloud thất bại', err);
+        }
+      }
+    }
+  };
+
+  const handleSaveFundTransaction = async (tx: ClanFundTransaction) => {
+    setFundTransactions((prev) => {
+      const idx = prev.findIndex((item) => item.id === tx.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = tx;
+        return next.sort((a, b) => b.date.localeCompare(a.date));
+      }
+      return [tx, ...prev].sort((a, b) => b.date.localeCompare(a.date));
+    });
+    if (user && canManage) {
+      try {
+        await saveFundTransactionToFirestore(tx, user.uid);
+      } catch {
+        setCloudErrorToast(
+          'Đã lưu khoản thu/chi trên máy. Hãy cập nhật Firestore Rules (v5.4) để đồng bộ Quỹ dòng họ lên Cloud.'
+        );
+      }
+    }
+    await recordAudit({
+      action: 'CHINH_SUA',
+      table: 'HeThong',
+      targetId: tx.id,
+      targetLabel: tx.title,
+      newValue: tx,
+      note: `${tx.type === 'income' ? 'Thu' : 'Chi'} quỹ: ${tx.title} (${tx.amount.toLocaleString('vi-VN')} đ)`,
+    });
+  };
+
+  const handleDeleteFundTransaction = async (txId: string) => {
+    setFundTransactions((prev) => prev.filter((item) => item.id !== txId));
+    if (user && canManage) {
+      try {
+        await deleteFundTransactionFromFirestore(txId);
+      } catch (err) {
+        if (!(err instanceof V54RulesPendingError)) {
+          reportCloudError('Xóa khoản thu/chi trên Cloud thất bại', err);
+        }
+      }
+    }
+  };
+
+  const handleSaveScholarshipAward = async (award: ScholarshipAward) => {
+    setScholarshipAwards((prev) => {
+      const idx = prev.findIndex((item) => item.id === award.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = award;
+        return next.sort((a, b) => b.year - a.year || b.rewardAmount - a.rewardAmount);
+      }
+      return [award, ...prev].sort((a, b) => b.year - a.year || b.rewardAmount - a.rewardAmount);
+    });
+    if (user && canManage) {
+      try {
+        await saveScholarshipAwardToFirestore(award, user.uid);
+      } catch {
+        setCloudErrorToast(
+          'Đã lưu gương hiếu học trên máy. Hãy cập nhật Firestore Rules (v5.4) để đồng bộ lên Cloud.'
+        );
+      }
+    }
+    await recordAudit({
+      action: 'CHINH_SUA',
+      table: 'HeThong',
+      targetId: award.id,
+      targetLabel: award.studentName,
+      newValue: award,
+      note: `Bảng vàng Khuyến học ${award.year}: ${award.studentName} — ${award.achievement}`,
+    });
+  };
+
+  const handleDeleteScholarshipAward = async (awardId: string) => {
+    setScholarshipAwards((prev) => prev.filter((item) => item.id !== awardId));
+    if (user && canManage) {
+      try {
+        await deleteScholarshipAwardFromFirestore(awardId);
+      } catch (err) {
+        if (!(err instanceof V54RulesPendingError)) {
+          reportCloudError('Xóa mục Bảng vàng trên Cloud thất bại', err);
+        }
+      }
+    }
+  };
+
+  const handleImportOcrCandidates = async (candidates: OcrMemberCandidate[]): Promise<number> => {
+    if (!canManage || candidates.length === 0) return 0;
+
+    const existingByLowerName = new Map<string, Member[]>();
+    for (const m of activeMembers) {
+      const key = m.fullName.trim().toLowerCase();
+      const arr = existingByLowerName.get(key) ?? [];
+      arr.push(m);
+      existingByLowerName.set(key, arr);
+    }
+
+    const baseStamp = Date.now().toString(36).toUpperCase();
+    const created: Member[] = [];
+
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      const fullName = c.fullName.trim();
+      if (!fullName) continue;
+
+      const gen = Math.max(1, Math.min(30, Number(c.generation) || 1));
+      const id = sanitizeId(`DX-OCR-${gen}-${baseStamp}-${i + 1}`);
+
+      const matchUniqueParent = (name?: string): string | undefined => {
+        if (!name?.trim()) return undefined;
+        const key = name.trim().toLowerCase();
+        const foundInExisting = existingByLowerName.get(key);
+        if (foundInExisting && foundInExisting.length === 1) return foundInExisting[0].id;
+        const foundInBatch = created.filter((x) => x.fullName.trim().toLowerCase() === key);
+        if (foundInBatch.length === 1) return foundInBatch[0].id;
+        return undefined;
+      };
+
+      const fatherId = matchUniqueParent(c.fatherName);
+      const motherId = matchUniqueParent(c.motherName);
+
+      const nextMember: Member = {
+        id,
+        fullName,
+        otherName: c.otherName?.trim() || undefined,
+        gender: c.gender === 'female' ? 'female' : 'male',
+        generation: gen,
+        branch: c.branch?.trim() || 'Chi chính',
+        birthYear: c.birthYear,
+        deathYear: c.deathYear,
+        lunarMemorialDate: c.lunarMemorialDate?.trim() || undefined,
+        isLiving: Boolean(c.isLiving && !c.deathYear && !c.lunarMemorialDate),
+        fatherId,
+        motherId,
+        spouseIds: [],
+        burialPlace: c.burialPlace?.trim() || undefined,
+        hometown: c.hometown?.trim() || undefined,
+        biography: c.notes?.trim() || 'Nhập từ công cụ Số hóa Gia phả AI (v5.4).',
+        visibility: 'public',
+        version: 1,
+      };
+      created.push(nextMember);
+    }
+
+    if (created.length === 0) return 0;
+
+    setMembers((prev) => [...prev, ...created]);
+    if (user && canManage) {
+      try {
+        await batchImportMembersToFirestore(created, user.uid);
+        await bumpLocalAndCloudManifest(['members']);
+        setCloudSynced(true);
+      } catch (err) {
+        reportCloudError('Đồng bộ hồ sơ số hóa AI lên Cloud chưa hoàn tất', err);
+      }
+    }
+
+    await recordAudit({
+      action: 'NHAP_DU_LIEU',
+      table: 'ThanhVien',
+      targetId: `OCR_${baseStamp}`,
+      targetLabel: `Số hóa AI (${created.length} hồ sơ)`,
+      note: `Đã duyệt nhập ${created.length} thành viên từ công cụ Số hóa Gia phả giấy & Danh sách AI.`,
+    });
+
+    return created.length;
   };
 
   const handleNavigateWorkspaceTab = (tab: ActiveTab) => {
@@ -2768,6 +3276,64 @@ export default function App() {
           onDeleteChapter={handleDeleteChapter}
         />
       )}
+
+      {activeTab === 'community' && (
+        <CommunityHubView
+          messages={clanMessages}
+          inboxThreads={inboxThreads}
+          user={user}
+          roleTier={roleTier}
+          verifiedMember={verifiedIdentityMember}
+          canManage={canManage}
+          guestMessagingEnabled={guestMessagingEnabled}
+          onToggleGuestMessaging={handleToggleGuestMessaging}
+          onPostMessage={handlePostClanMessage}
+          onModerateMessage={handleModerateClanMessage}
+          onDeleteMessage={handleDeleteClanMessage}
+          onCreateInboxThread={handleCreateInboxThread}
+          onReplyInboxThread={handleReplyInboxThread}
+          onUpdateInboxStatus={handleUpdateInboxStatus}
+          onDeleteInboxThread={handleDeleteInboxThread}
+          onSelectProfile={openQuickProfile}
+          onSignIn={handleSignIn}
+        />
+      )}
+
+      {activeTab === 'funds' && (
+        <ClanFundsView
+          transactions={fundTransactions}
+          awards={scholarshipAwards}
+          members={activeMembers}
+          canManage={canManage}
+          onSaveTransaction={handleSaveFundTransaction}
+          onDeleteTransaction={handleDeleteFundTransaction}
+          onSaveAward={handleSaveScholarshipAward}
+          onDeleteAward={handleDeleteScholarshipAward}
+          onSelectProfile={openQuickProfile}
+        />
+      )}
+
+      {activeTab === 'map' && (
+        <ClanMapView
+          members={activeMembers}
+          clanName={clanName}
+          ancestralHallAddress={ancestralHallAddress}
+          onSelectProfile={openQuickProfile}
+        />
+      )}
+
+      {activeTab === 'studio' && (
+        <HeritageStudioView
+          clanName={clanName}
+          clanMotto={clanMotto}
+          members={activeMembers}
+          events={events}
+          chronicles={chronicles}
+          awards={scholarshipAwards}
+          canManage={canManage}
+          onImportOcrCandidates={handleImportOcrCandidates}
+        />
+      )}
     </>
   );
 
@@ -2777,6 +3343,7 @@ export default function App() {
         activeTab={activeTab}
         clanName={clanName}
         unreadAlertsCount={alertsBundle.unreadCount}
+        communityBadgeCount={communityBadgeCount}
         a11y={a11y}
         user={user}
         roleTier={roleTier}
@@ -2831,25 +3398,10 @@ export default function App() {
         marriages={marriages}
         lineageMap={lineageMap}
         myMemberId={effectiveVerifiedMemberId}
-        canEdit={
-          quickProfileId
-            ? canEditMemberRecord({
-                roleTier,
-                verifiedMemberId: effectiveVerifiedMemberId,
-                targetMemberId: quickProfileId,
-                fiveGenScopeIds,
-              })
-            : false
-        }
         onSelectQuickMember={openQuickProfile}
         onOpenFullProfile={openProfile}
         onOpenTree={openTree}
         onOpenKinshipWith={openKinshipWith}
-        onEditMember={(m) => {
-          void handleLoadPrivatePii(m.id);
-          setPendingRelativeDraft(null);
-          setAdminModalState({ open: true, tab: 'member', editingMember: m });
-        }}
         onClose={() => setQuickProfileId(null)}
       />
 

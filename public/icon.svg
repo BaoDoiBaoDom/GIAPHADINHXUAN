@@ -1,16 +1,46 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#065f46" />
-  <circle cx="256" cy="256" r="176" fill="none" stroke="#e5c98b" stroke-width="10" />
-  <g fill="none" stroke="#e5c98b" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M256 124 C224 176 224 220 256 254 C288 220 288 176 256 124 Z" />
-    <path d="M256 254 C202 224 182 178 194 148 C222 162 246 202 256 254 Z" />
-    <path d="M256 254 C310 224 330 178 318 148 C290 162 266 202 256 254 Z" />
-    <path d="M256 254 C194 252 154 228 146 196 C180 198 218 220 256 254 Z" />
-    <path d="M256 254 C318 252 358 228 366 196 C332 198 294 220 256 254 Z" />
-    <path d="M256 256 L256 374" />
-    <path d="M240 278 C224 316 194 334 156 340" />
-    <path d="M272 278 C288 316 318 334 356 340" />
-    <path d="M240 318 C226 342 206 360 184 372" />
-    <path d="M272 318 C286 342 306 360 328 372" />
+  <defs>
+    <radialGradient id="jadeBg" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#0A6649"/>
+      <stop offset="100%" stop-color="#054632"/>
+    </radialGradient>
+    <linearGradient id="goldLeaf" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F6E2A5"/>
+      <stop offset="50%" stop-color="#DFB864"/>
+      <stop offset="100%" stop-color="#B88836"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#jadeBg)"/>
+  <circle cx="256" cy="256" r="208" fill="none" stroke="url(#goldLeaf)" stroke-width="8"/>
+  <circle cx="256" cy="256" r="192" fill="none" stroke="url(#goldLeaf)" stroke-width="3" opacity="0.85"/>
+  <circle cx="256" cy="256" r="174" fill="none" stroke="url(#goldLeaf)" stroke-width="6"/>
+  <!-- Stylized Golden Banyan Tree Canopy & Trunk -->
+  <g fill="url(#goldLeaf)">
+    <path d="M256 322c-10-44-32-72-74-86 14 26 42 40 50 74 4 16 0 32-12 44h72c-12-12-16-28-12-44 8-34 36-48 50-74-42 14-64 42-74 86z"/>
+    <path d="M256 266V174" stroke="url(#goldLeaf)" stroke-width="14" stroke-linecap="round"/>
+    <path d="M256 236c-22-24-54-32-82-22M256 236c22-24 54-32 82-22M256 206c-18-24-44-34-68-30M256 206c18-24 44-34 68-30" fill="none" stroke="url(#goldLeaf)" stroke-width="9" stroke-linecap="round"/>
+    <!-- Aerial roots -->
+    <path d="M196 244c-2 26-2 52 2 74M216 250c0 22 0 42 4 58M316 244c2 26 2 52-2 74M296 250c0 22 0 42-4 58" fill="none" stroke="url(#goldLeaf)" stroke-width="4" stroke-linecap="round" opacity="0.9"/>
+    <!-- Leaves crown -->
+    <ellipse cx="256" cy="136" rx="11" ry="20"/>
+    <ellipse cx="222" cy="146" rx="10" ry="18" transform="rotate(-22 222 146)"/>
+    <ellipse cx="290" cy="146" rx="10" ry="18" transform="rotate(22 290 146)"/>
+    <ellipse cx="188" cy="166" rx="10" ry="18" transform="rotate(-42 188 166)"/>
+    <ellipse cx="324" cy="166" rx="10" ry="18" transform="rotate(42 324 166)"/>
+    <ellipse cx="162" cy="196" rx="9" ry="17" transform="rotate(-62 162 196)"/>
+    <ellipse cx="350" cy="196" rx="9" ry="17" transform="rotate(62 350 196)"/>
+    <ellipse cx="152" cy="230" rx="9" ry="16" transform="rotate(-78 152 230)"/>
+    <ellipse cx="360" cy="230" rx="9" ry="16" transform="rotate(78 360 230)"/>
+    <ellipse cx="228" cy="184" rx="9" ry="15" transform="rotate(-18 228 184)"/>
+    <ellipse cx="284" cy="184" rx="9" ry="15" transform="rotate(18 284 184)"/>
+    <ellipse cx="192" cy="204" rx="8" ry="15" transform="rotate(-45 192 204)"/>
+    <ellipse cx="320" cy="204" rx="8" ry="15" transform="rotate(45 320 204)"/>
+    <!-- Blooming Lotus Base -->
+    <path d="M256 308c-22 24-22 58 0 80 22-22 22-56 0-80z"/>
+    <path d="M236 378c-26-10-42-34-40-62 24 10 40 30 40 62z"/>
+    <path d="M276 378c26-10 42-34 40-62-24 10-40 30-40 62z"/>
+    <path d="M222 384c-30-2-52-18-60-44 26 4 48 18 60 44z" opacity="0.92"/>
+    <path d="M290 384c30-2 52-18 60-44-26 4-48 18-60 44z" opacity="0.92"/>
+    <path d="M256 388c-12 6-14 14 0 22 14-8 12-16 0-22z"/>
   </g>
 </svg>

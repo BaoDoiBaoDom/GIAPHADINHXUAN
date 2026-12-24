@@ -3,7 +3,7 @@ import type { Member } from '../types/genealogy';
 
 interface MemberAvatarProps {
   member: Pick<Member, 'fullName' | 'gender' | 'isLiving' | 'photoUrl'>;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'md' | 'lg' | 'fill';
   inverted?: boolean;
 }
 
@@ -29,8 +29,10 @@ export const MemberAvatar: React.FC<MemberAvatarProps> = ({
     size === 'sm'
       ? 'w-10 h-10 text-xs'
       : size === 'lg'
-        ? 'w-full h-full text-2xl'
-        : 'w-12 h-12 text-sm';
+        ? 'w-16 h-16 text-xl'
+        : size === 'fill'
+          ? 'w-full h-full text-2xl'
+          : 'w-12 h-12 text-sm';
 
   const tone = inverted
     ? 'bg-white/15 text-amber-100 border-white/25'
@@ -47,7 +49,7 @@ export const MemberAvatar: React.FC<MemberAvatarProps> = ({
         alt={`Ảnh chân dung ${member.fullName}`}
         referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
-        className={`${dims} rounded-full object-cover object-top border border-[#E6E1D6] shrink-0`}
+        className={`${dims} block aspect-square rounded-full object-cover object-top border border-[#E6E1D6] shrink-0 overflow-hidden`}
       />
     );
   }
@@ -55,7 +57,7 @@ export const MemberAvatar: React.FC<MemberAvatarProps> = ({
   return (
     <div
       aria-hidden="true"
-      className={`${dims} ${tone} rounded-full border flex items-center justify-center font-serif font-semibold shrink-0 select-none`}
+      className={`${dims} ${tone} aspect-square rounded-full border flex items-center justify-center font-serif font-semibold shrink-0 select-none overflow-hidden`}
     >
       {getInitials(member.fullName)}
     </div>

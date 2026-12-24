@@ -14,6 +14,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
+          'clan-emblem.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -25,7 +26,7 @@ export default defineConfig(() => {
           short_name: 'Tộc Phả ĐX',
           description:
             'Cổng thông tin gia phả số dòng họ Đinh Xuân — tra cứu thành viên, cây 5 đời, xưng hô và lịch giỗ.',
-          theme_color: '#065f46',
+          theme_color: '#065039',
           background_color: '#f9f7f2',
           display: 'standalone',
           start_url: '/',
