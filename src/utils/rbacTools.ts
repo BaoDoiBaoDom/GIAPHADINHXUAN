@@ -839,6 +839,12 @@ export function canViewMediaItem(params: {
 export interface UnifiedAccountRow {
   key: string;
   uid?: string;
+  /** All Firebase UIDs merged into this single person identity (e.g. Google UID + Phone-PIN UID) */
+  linkedUids?: string[];
+  /** All normalized emails merged into this identity (real Gmail + synthetic phone email if both exist) */
+  mergedEmails?: string[];
+  /** Available login channels linked to this unified identity */
+  loginMethods?: Array<'email' | 'phone'>;
   email: string;
   phone?: string;
   displayName: string;
@@ -868,9 +874,21 @@ const ROLE_SORT_WEIGHT: Record<LegacyRoleCode, number> = {
   viewer: 3,
 };
 
+function getRealNormalizedEmail(raw?: string | null): string {
+  const em = normalizeEmail(raw);
+  if (!em || isSyntheticPhoneEmail(em) || !em.includes('@')) return '';
+  return em;
+}
+
+function getNormalizedAccountPhone(phone?: string | null, email?: string | null): string {
+  return normalizeVietnamesePhone(phone) || extractPhoneFromSyntheticEmail(email);
+}
+
 /**
  * Merges registered `/users`, `/admins`, `/managers`, `/roleBindings`, and Bootstrap Admins
- * into one deduplicated 4-tier directory with Gmail & Phone visibility.
+ * into one deduplicated 4-tier directory with transitive Email + Phone + MemberId identity merging.
+ * If the same clan member/account has both a Gmail login and a Phone login, they are unified into
+ * ONE row sharing the highest active permission tier and all linked UIDs.
  */
 export function buildUnifiedAccountDirectory(params: {
   userAccounts: UserAccountRecord[];
@@ -894,9 +912,14 @@ export function buildUnifiedAccountDirectory(params: {
   } = params;
   const memberMap = new Map(members.filter((m) => !m.isDeleted).map((m) => [m.id, m]));
   const piiPhoneByEmail = new Map<string, string>();
-  for (const pii of Object.values(privatePiiMap)) {
-    const em = normalizeEmail(pii?.email);
+  const piiMemberByEmail = new Map<string, string>();
+  const piiMemberByPhone = new Map<string, string>();
+  for (const [mid, pii] of Object.entries(privatePiiMap)) {
+    const em = getRealNormalizedEmail(pii?.email);
+    const ph = normalizeVietnamesePhone(pii?.phone);
     if (em && pii?.phone) piiPhoneByEmail.set(em, pii.phone);
+    if (em && mid && !piiMemberByEmail.has(em)) piiMemberByEmail.set(em, mid);
+    if (ph && mid && !piiMemberByPhone.has(ph)) piiMemberByPhone.set(ph, mid);
   }
   const resolvePhone = (
     primary?: string,
@@ -904,9 +927,11 @@ export function buildUnifiedAccountDirectory(params: {
     memberId?: string,
     email?: string
   ): string | undefined => {
+    const synthPhone = extractPhoneFromSyntheticEmail(email);
     const clean =
       primary?.trim() ||
       secondary?.trim() ||
+      synthPhone ||
       (memberId ? privatePiiMap[memberId]?.phone?.trim() : '') ||
       (email ? piiPhoneByEmail.get(normalizeEmail(email))?.trim() : '') ||
       '';
@@ -939,34 +964,45 @@ export function buildUnifiedAccountDirectory(params: {
   for (const rb of roleBindings) {
     const em = normalizeEmail(rb.email);
     if (em) bindingByEmail.set(em, rb);
-    const normPhone = normalizeVietnamesePhone(rb.phone);
+    const normPhone = getNormalizedAccountPhone(rb.phone, rb.email);
     if (normPhone) bindingByPhone.set(normPhone, rb);
   }
 
-  const rowsByKey = new Map<string, UnifiedAccountRow>();
+  const rawRows: UnifiedAccountRow[] = [];
   const matchedBindingIds = new Set<string>();
+  const seenUserEmails = new Set<string>();
+  const seenUserUids = new Set<string>();
 
   // 1. Signed-in /users records
   for (const acc of userAccounts) {
     const em = normalizeEmail(acc.email);
-    const accNormPhone = normalizeVietnamesePhone(acc.phone);
+    const accNormPhone = getNormalizedAccountPhone(acc.phone, em);
     const rb =
       (em ? bindingByEmail.get(em) : undefined) ??
       (accNormPhone ? bindingByPhone.get(accNormPhone) : undefined);
     if (rb) matchedBindingIds.add(rb.id);
-    const effectiveEmail = em || (rb ? normalizeEmail(rb.email) : '') || (accNormPhone ? buildSyntheticPhoneEmail(accNormPhone) : '');
+    const effectiveEmail =
+      em || (rb ? normalizeEmail(rb.email) : '') || (accNormPhone ? buildSyntheticPhoneEmail(accNormPhone) : '');
     const key = effectiveEmail || `uid:${acc.uid}`;
+    if (effectiveEmail) seenUserEmails.add(effectiveEmail);
+    if (acc.uid) seenUserUids.add(acc.uid);
+
     const adm = adminByUid.get(acc.uid) ?? (em ? adminByEmail.get(em) : undefined);
     const mgr = managerByUid.get(acc.uid) ?? (em ? managerByEmail.get(em) : undefined);
-    const isBoot = Boolean(em && bootSet.has(em));
+    const isBoot = Boolean(
+      (em && bootSet.has(em)) || (rb?.email && bootSet.has(normalizeEmail(rb.email)))
+    );
     const hasAdminDoc = Boolean(adm);
     const hasManagerDoc = Boolean(mgr);
     const bindingActive = rb && rb.status !== 'revoked';
 
+    const realEm = getRealNormalizedEmail(effectiveEmail);
     const memberId =
       acc.verifiedMemberId ||
       (bindingActive ? rb?.memberId : undefined) ||
       acc.linkedMemberId ||
+      (realEm ? piiMemberByEmail.get(realEm) : undefined) ||
+      (accNormPhone ? piiMemberByPhone.get(accNormPhone) : undefined) ||
       undefined;
     const memberObj = memberId ? memberMap.get(memberId) : undefined;
 
@@ -987,8 +1023,8 @@ export function buildUnifiedAccountDirectory(params: {
     const status: 'active' | 'revoked' =
       rb && rb.status === 'revoked' && !isBoot && !hasAdminDoc ? 'revoked' : 'active';
 
-    const resolvedPhone = resolvePhone(acc.phone, rb?.phone, memberId, em);
-    const isPhoneOnlyAccount = !em || isSyntheticPhoneEmail(effectiveEmail);
+    const resolvedPhone = resolvePhone(acc.phone, rb?.phone, memberId, effectiveEmail);
+    const isPhoneOnlyAccount = !realEm;
 
     const sourceLabel = isBoot
       ? 'Quản trị gốc hệ thống'
@@ -1003,12 +1039,14 @@ export function buildUnifiedAccountDirectory(params: {
             : acc.verifiedMemberId
               ? 'Người dùng đã xác thực chính chủ'
               : isPhoneOnlyAccount
-                ? 'Tài khoản Số điện thoại (OTP)'
+                ? 'Tài khoản Số điện thoại'
                 : 'Tài khoản Google đã đăng nhập';
 
-    rowsByKey.set(key, {
+    rawRows.push({
       key,
       uid: acc.uid,
+      linkedUids: acc.uid ? [acc.uid] : [],
+      mergedEmails: effectiveEmail ? [effectiveEmail] : [],
       email: effectiveEmail || acc.uid,
       phone: resolvedPhone,
       displayName:
@@ -1038,16 +1076,18 @@ export function buildUnifiedAccountDirectory(params: {
   // 2. /admins records not yet in /users
   for (const adm of adminRecords) {
     const em = normalizeEmail(adm.email);
-    const key = em || `uid:${adm.uid}`;
-    if (rowsByKey.has(key)) continue;
+    if ((adm.uid && seenUserUids.has(adm.uid)) || (em && seenUserEmails.has(em))) continue;
     const rb = em ? bindingByEmail.get(em) : undefined;
-    const memberId = rb?.memberId || undefined;
+    const realEm = getRealNormalizedEmail(em);
+    const memberId = rb?.memberId || (realEm ? piiMemberByEmail.get(realEm) : undefined) || undefined;
     const memberObj = memberId ? memberMap.get(memberId) : undefined;
     const isBoot = Boolean(em && bootSet.has(em));
 
-    rowsByKey.set(key, {
-      key,
+    rawRows.push({
+      key: em || `uid:${adm.uid}`,
       uid: adm.uid,
+      linkedUids: adm.uid ? [adm.uid] : [],
+      mergedEmails: em ? [em] : [],
       email: em || adm.uid,
       phone: resolvePhone(rb?.phone, undefined, memberId, em),
       displayName: rb?.displayName || memberObj?.fullName || em || adm.uid,
@@ -1071,15 +1111,17 @@ export function buildUnifiedAccountDirectory(params: {
   // 3. /managers records not yet in /users or /admins
   for (const mgr of managerRecords) {
     const em = normalizeEmail(mgr.email);
-    const key = em || `uid:${mgr.uid}`;
-    if (rowsByKey.has(key)) continue;
+    if ((mgr.uid && seenUserUids.has(mgr.uid)) || (em && seenUserEmails.has(em))) continue;
     const rb = em ? bindingByEmail.get(em) : undefined;
-    const memberId = rb?.memberId || undefined;
+    const realEm = getRealNormalizedEmail(em);
+    const memberId = rb?.memberId || (realEm ? piiMemberByEmail.get(realEm) : undefined) || undefined;
     const memberObj = memberId ? memberMap.get(memberId) : undefined;
 
-    rowsByKey.set(key, {
-      key,
+    rawRows.push({
+      key: em || `uid:${mgr.uid}`,
       uid: mgr.uid,
+      linkedUids: mgr.uid ? [mgr.uid] : [],
+      mergedEmails: em ? [em] : [],
       email: em || mgr.uid,
       phone: resolvePhone(rb?.phone, undefined, memberId, em),
       displayName: rb?.displayName || memberObj?.fullName || em || mgr.uid,
@@ -1100,23 +1142,31 @@ export function buildUnifiedAccountDirectory(params: {
     });
   }
 
-  // 4. Pre-authorized /roleBindings (legacy PhanQuyen / TaiKhoan & SĐT-only bindings) not yet signed in
+  // 4. Pre-authorized /roleBindings (legacy PhanQuyen / TaiKhoan & SĐT-only bindings) not yet matched
   for (const rb of roleBindings) {
     const em = normalizeEmail(rb.email);
-    if (!em || rowsByKey.has(em) || matchedBindingIds.has(rb.id)) continue;
+    if (!em || matchedBindingIds.has(rb.id)) continue;
     const isBoot = bootSet.has(em);
     const isPhoneOnly = isSyntheticPhoneEmail(em);
-    const memberId = rb.memberId || undefined;
+    const normPhone = getNormalizedAccountPhone(rb.phone, em);
+    const realEm = isPhoneOnly ? '' : em;
+    const memberId =
+      rb.memberId ||
+      (realEm ? piiMemberByEmail.get(realEm) : undefined) ||
+      (normPhone ? piiMemberByPhone.get(normPhone) : undefined) ||
+      undefined;
     const memberObj = memberId ? memberMap.get(memberId) : undefined;
-    const resolvedPhone = resolvePhone(rb.phone, undefined, memberId, isPhoneOnly ? undefined : em);
+    const resolvedPhone = resolvePhone(rb.phone, undefined, memberId, em);
     const effectiveRole: LegacyRoleCode = isBoot
       ? 'admin'
       : rb.status === 'revoked'
         ? 'viewer'
         : rb.role;
 
-    rowsByKey.set(em, {
+    rawRows.push({
       key: em,
+      linkedUids: [],
+      mergedEmails: [em],
       email: em,
       phone: resolvedPhone,
       displayName:
@@ -1139,42 +1189,665 @@ export function buildUnifiedAccountDirectory(params: {
       sourceLabel: isBoot
         ? 'Quản trị gốc hệ thống'
         : isPhoneOnly
-          ? 'Đăng ký SĐT (Chờ đăng nhập OTP)'
+          ? 'Đăng ký SĐT (Chờ đăng nhập)'
           : 'Phân quyền GAS (Chờ đăng nhập)',
       updatedAt: rb.updatedAt || rb.createdAt,
     });
   }
 
-  // 5. Guarantee every Bootstrap Admin is always visible
+  // 5. Guarantee every Bootstrap Admin is always visible (and enrich with PII memberId/phone so phone logins merge!)
   for (const bootEmail of bootSet) {
-    if (!rowsByKey.has(bootEmail)) {
-      rowsByKey.set(bootEmail, {
-        key: bootEmail,
-        email: bootEmail,
-        displayName:
-          bootEmail === 'thaidx86@gmail.com'
-            ? 'Chủ sở hữu hệ thống (thaidx86@gmail.com)'
-            : 'Quản trị viên khởi tạo (Bootstrap Admin)',
-        effectiveRole: 'admin',
-        role4Tier: 'admin',
-        isBootstrapAdmin: true,
-        hasAdminDoc: true,
-        hasManagerDoc: false,
-        hasSignedInAccount: false,
-        status: 'active',
-        note: 'Tài khoản quản trị gốc được bảo vệ bởi Firestore Security Rules.',
-        sourceLabel: 'Quản trị gốc hệ thống',
-      });
+    const piiMemberId = piiMemberByEmail.get(bootEmail);
+    const piiPhone = resolvePhone(undefined, undefined, piiMemberId, bootEmail);
+    rawRows.push({
+      key: bootEmail,
+      linkedUids: [],
+      mergedEmails: [bootEmail],
+      email: bootEmail,
+      phone: piiPhone,
+      displayName:
+        (piiMemberId ? memberMap.get(piiMemberId)?.fullName : undefined) ||
+        (bootEmail === 'thaidx86@gmail.com'
+          ? 'Chủ sở hữu hệ thống (thaidx86@gmail.com)'
+          : 'Quản trị viên khởi tạo (Bootstrap Admin)'),
+      effectiveRole: 'admin',
+      role4Tier: 'admin',
+      isBootstrapAdmin: true,
+      hasAdminDoc: true,
+      hasManagerDoc: false,
+      hasSignedInAccount: false,
+      memberId: piiMemberId,
+      memberName: piiMemberId ? memberMap.get(piiMemberId)?.fullName : undefined,
+      status: 'active',
+      note: 'Tài khoản quản trị gốc được bảo vệ bởi Firestore Security Rules.',
+      sourceLabel: 'Quản trị gốc hệ thống',
+    });
+  }
+
+  // 6. Transitive Identity Clustering (Union-Find):
+  // Merge any rows sharing the same UID, real email, normalized phone, OR active linked memberId
+  // so that Email login + Phone login for the same person become ONE account with identical permissions!
+  const parent = rawRows.map((_, i) => i);
+  const findRoot = (i: number): number => {
+    let cur = i;
+    while (parent[cur] !== cur) {
+      parent[cur] = parent[parent[cur]];
+      cur = parent[cur];
+    }
+    return cur;
+  };
+  const unionIdx = (a: number, b: number) => {
+    const ra = findRoot(a);
+    const rb = findRoot(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const tokenOwner = new Map<string, number>();
+  const registerToken = (token: string, idx: number) => {
+    if (!token) return;
+    const prev = tokenOwner.get(token);
+    if (prev === undefined) {
+      tokenOwner.set(token, idx);
+    } else {
+      unionIdx(prev, idx);
+    }
+  };
+
+  for (let i = 0; i < rawRows.length; i++) {
+    const row = rawRows[i];
+    if (row.uid) registerToken(`uid:${row.uid}`, i);
+    const realEm = getRealNormalizedEmail(row.email);
+    if (realEm) registerToken(`email:${realEm}`, i);
+    const syntheticEm = isSyntheticPhoneEmail(row.email) ? normalizeEmail(row.email) : '';
+    if (syntheticEm) registerToken(`synth:${syntheticEm}`, i);
+
+    const normPhone = getNormalizedAccountPhone(row.phone, row.email);
+    if (normPhone) registerToken(`phone:${normPhone}`, i);
+
+    if (row.memberId && row.status === 'active') {
+      registerToken(`member:${row.memberId}`, i);
+      const pii = privatePiiMap[row.memberId];
+      const piiEm = getRealNormalizedEmail(pii?.email);
+      const piiPh = normalizeVietnamesePhone(pii?.phone);
+      if (piiEm) registerToken(`email:${piiEm}`, i);
+      if (piiPh) registerToken(`phone:${piiPh}`, i);
     }
   }
 
-  return [...rowsByKey.values()].sort((a, b) => {
+  const clusters = new Map<number, UnifiedAccountRow[]>();
+  for (let i = 0; i < rawRows.length; i++) {
+    const root = findRoot(i);
+    const list = clusters.get(root) ?? [];
+    list.push(rawRows[i]);
+    clusters.set(root, list);
+  }
+
+  const mergedRows: UnifiedAccountRow[] = [];
+  for (const cluster of clusters.values()) {
+    const uidSet = new Set<string>();
+    const emailSet = new Set<string>();
+    let bestBootEmail = '';
+    let bestRealEmail = '';
+    let bestSyntheticEmail = '';
+    let bestPhone = '';
+    let primaryUid: string | undefined;
+    let memberId: string | undefined;
+    let branchScope: string | undefined;
+    let note: string | undefined;
+    let updatedAt: string | undefined;
+
+    for (const r of cluster) {
+      if (r.uid) {
+        uidSet.add(r.uid);
+        if (
+          !primaryUid ||
+          (r.hasSignedInAccount && !isSyntheticPhoneEmail(r.email)) ||
+          r.hasAdminDoc ||
+          r.hasManagerDoc
+        ) {
+          if (!primaryUid || !isSyntheticPhoneEmail(r.email)) {
+            primaryUid = r.uid;
+          }
+        }
+      }
+      for (const em of [r.email, ...(r.mergedEmails ?? [])]) {
+        const norm = normalizeEmail(em);
+        if (!norm || !norm.includes('@')) continue;
+        emailSet.add(norm);
+        if (bootSet.has(norm) && !bestBootEmail) bestBootEmail = norm;
+        if (!isSyntheticPhoneEmail(norm) && !bestRealEmail) bestRealEmail = norm;
+        if (isSyntheticPhoneEmail(norm) && !bestSyntheticEmail) bestSyntheticEmail = norm;
+      }
+      const normPh = getNormalizedAccountPhone(r.phone, r.email);
+      if (!bestPhone && (r.phone?.trim() || normPh)) {
+        bestPhone = r.phone?.trim() || normPh;
+      }
+      if (!memberId && r.memberId && r.status === 'active') {
+        memberId = r.memberId;
+      }
+      if (!branchScope && r.branchScope) branchScope = r.branchScope;
+      if (!note && r.note) note = r.note;
+      if (r.updatedAt && (!updatedAt || r.updatedAt > updatedAt)) {
+        updatedAt = r.updatedAt;
+      }
+    }
+
+    if (!memberId) {
+      memberId = cluster.find((r) => Boolean(r.memberId))?.memberId;
+    }
+    if (memberId) {
+      const pii = privatePiiMap[memberId];
+      const piiEmail = getRealNormalizedEmail(pii?.email);
+      const piiPhone = normalizeVietnamesePhone(pii?.phone);
+      if (!bestRealEmail && piiEmail) {
+        bestRealEmail = piiEmail;
+        emailSet.add(piiEmail);
+      }
+      if (!bestPhone && piiPhone) bestPhone = piiPhone;
+    }
+
+    const isBootstrapAdmin = cluster.some((r) => r.isBootstrapAdmin);
+    const hasAdminDoc = cluster.some((r) => r.hasAdminDoc);
+    const hasManagerDoc = cluster.some((r) => r.hasManagerDoc);
+    const hasSignedInAccount = cluster.some((r) => r.hasSignedInAccount);
+
+    const activeBindings = cluster
+      .map((r) => r.roleBinding)
+      .filter((rb): rb is RoleBindingRecord => Boolean(rb && rb.status !== 'revoked'))
+      .sort((a, b) => ROLE_SORT_WEIGHT[a.role] - ROLE_SORT_WEIGHT[b.role]);
+    const roleBinding = activeBindings[0] ?? cluster.find((r) => Boolean(r.roleBinding))?.roleBinding;
+
+    const hasActiveRow = cluster.some((r) => r.status === 'active');
+    const status: 'active' | 'revoked' =
+      isBootstrapAdmin || hasAdminDoc || hasActiveRow ? 'active' : 'revoked';
+
+    let effectiveRole: LegacyRoleCode = 'viewer';
+    if (status === 'active') {
+      if (isBootstrapAdmin || hasAdminDoc) {
+        effectiveRole = 'admin';
+      } else {
+        const activeRoles = cluster
+          .filter((r) => r.status === 'active')
+          .map((r) => r.effectiveRole);
+        if (hasManagerDoc) activeRoles.push('manager');
+        if (activeRoles.length > 0) {
+          activeRoles.sort((a, b) => ROLE_SORT_WEIGHT[a] - ROLE_SORT_WEIGHT[b]);
+          effectiveRole = activeRoles[0];
+        }
+      }
+    }
+
+    const canonicalEmail =
+      bestBootEmail || bestRealEmail || bestSyntheticEmail || primaryUid || cluster[0].email;
+    const memberObj = memberId ? memberMap.get(memberId) : undefined;
+    const loginMethods: Array<'email' | 'phone'> = [];
+    if (bestBootEmail || bestRealEmail) loginMethods.push('email');
+    if (bestPhone || bestSyntheticEmail) loginMethods.push('phone');
+
+    const hasBothChannels = loginMethods.includes('email') && loginMethods.includes('phone');
+    const bestSignedRow =
+      cluster.find((r) => r.hasSignedInAccount && !isSyntheticPhoneEmail(r.email)) ??
+      cluster.find((r) => r.hasSignedInAccount);
+    const bestDisplayName =
+      memberObj?.fullName ||
+      roleBinding?.displayName ||
+      bestSignedRow?.displayName ||
+      cluster.find((r) => r.displayName && !r.displayName.includes('@phone.tocpha.local'))?.displayName ||
+      (bestPhone ? formatVietnamPhoneDisplay(bestPhone) : '') ||
+      canonicalEmail;
+
+    const baseSourceLabel = isBootstrapAdmin
+      ? 'Quản trị gốc hệ thống'
+      : hasAdminDoc
+        ? 'Quản trị viên (/admins)'
+        : hasManagerDoc
+          ? 'Quản lý (/managers)'
+          : hasSignedInAccount && roleBinding
+            ? 'Đã đăng nhập & Có phân quyền'
+            : hasSignedInAccount
+              ? bestRealEmail
+                ? 'Tài khoản Google đã đăng nhập'
+                : 'Tài khoản Số điện thoại'
+              : bestRealEmail
+                ? 'Phân quyền GAS (Chờ đăng nhập)'
+                : 'Đăng ký SĐT (Chờ đăng nhập)';
+
+    const sourceLabel = hasBothChannels
+      ? `Gộp Email & SĐT · ${baseSourceLabel}`
+      : baseSourceLabel;
+
+    mergedRows.push({
+      key: bestBootEmail || bestRealEmail || (bestPhone ? `phone:${normalizeVietnamesePhone(bestPhone)}` : canonicalEmail),
+      uid: primaryUid,
+      linkedUids: [...uidSet],
+      mergedEmails: [...emailSet],
+      loginMethods,
+      email: canonicalEmail,
+      phone: bestPhone || undefined,
+      displayName: bestDisplayName,
+      effectiveRole,
+      role4Tier: normalizeRoleTo4Tier(effectiveRole),
+      isBootstrapAdmin,
+      hasAdminDoc,
+      hasManagerDoc,
+      hasSignedInAccount,
+      roleBinding,
+      memberId,
+      memberName: memberObj?.fullName,
+      branchScope,
+      status,
+      note,
+      sourceLabel,
+      updatedAt,
+    });
+  }
+
+  return mergedRows.sort((a, b) => {
     if (a.isBootstrapAdmin !== b.isBootstrapAdmin) return a.isBootstrapAdmin ? -1 : 1;
     if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
     const rw = ROLE_SORT_WEIGHT[a.effectiveRole] - ROLE_SORT_WEIGHT[b.effectiveRole];
     if (rw !== 0) return rw;
     return a.email.localeCompare(b.email, 'vi');
   });
+}
+
+export interface ResolvedUserIdentity {
+  canonicalKey: string;
+  uid: string;
+  linkedUids: string[];
+  email: string;
+  phone: string;
+  displayName: string;
+  verifiedMemberId?: string;
+  isAdmin: boolean;
+  isManager: boolean;
+  isBootstrapAdmin: boolean;
+  role4Tier: UserRoleTier;
+  loginMethods: Array<'email' | 'phone'>;
+  matchedRow?: UnifiedAccountRow;
+}
+
+/**
+ * Resolves the active user's unified identity across both Google Email and Phone+PIN login.
+ * If the signed-in phone or email matches an existing identified clan member or roleBinding,
+ * the user inherits the exact merged permissions (admin/manager/verified_member) and linked memberId.
+ */
+export function resolveCurrentUserIdentity(params: {
+  user: {
+    uid: string;
+    email?: string | null;
+    emailVerified?: boolean;
+    phoneNumber?: string | null;
+    displayName?: string | null;
+  } | null;
+  userAccounts: UserAccountRecord[];
+  adminRecords: AdminRegistryRecord[];
+  managerRecords?: ManagerRegistryRecord[];
+  roleBindings: RoleBindingRecord[];
+  members: Member[];
+  privatePiiMap?: Record<string, MemberPrivatePii>;
+  bootstrapAdminEmail: string;
+  bootstrapAdminEmails?: readonly string[];
+  firestoreIsAdmin?: boolean;
+  firestoreIsManager?: boolean;
+  firestoreVerifiedMemberId?: string;
+  myRoleBinding?: RoleBindingRecord | null;
+  ownPhone?: string;
+}): ResolvedUserIdentity | null {
+  const {
+    user,
+    userAccounts,
+    adminRecords,
+    managerRecords = [],
+    roleBindings,
+    members,
+    privatePiiMap = {},
+    bootstrapAdminEmail,
+    bootstrapAdminEmails,
+    firestoreIsAdmin = false,
+    firestoreIsManager = false,
+    firestoreVerifiedMemberId,
+    myRoleBinding,
+    ownPhone,
+  } = params;
+  if (!user) return null;
+
+  const authPhone = normalizeVietnamesePhone(ownPhone || getUserAuthPhone(user));
+  const rawEmail = normalizeEmail(user.email);
+  const augmentedUsers: UserAccountRecord[] = userAccounts.some((u) => u.uid === user.uid)
+    ? userAccounts
+    : [
+        ...userAccounts,
+        {
+          uid: user.uid,
+          displayName: user.displayName || (authPhone ? formatVietnamPhoneDisplay(authPhone) : rawEmail) || 'Thành viên',
+          email: rawEmail || (authPhone ? buildSyntheticPhoneEmail(authPhone) : undefined),
+          phone: authPhone || undefined,
+          verifiedMemberId: firestoreVerifiedMemberId,
+          linkedMemberId:
+            firestoreVerifiedMemberId ||
+            (myRoleBinding?.status === 'active' ? myRoleBinding.memberId : undefined),
+        },
+      ];
+
+  const augmentedBindings: RoleBindingRecord[] =
+    myRoleBinding && !roleBindings.some((rb) => rb.id === myRoleBinding.id)
+      ? [...roleBindings, myRoleBinding]
+      : roleBindings;
+
+  const unified = buildUnifiedAccountDirectory({
+    userAccounts: augmentedUsers,
+    adminRecords,
+    managerRecords,
+    roleBindings: augmentedBindings,
+    members,
+    privatePiiMap,
+    bootstrapAdminEmail,
+    bootstrapAdminEmails,
+  });
+
+  const realEmail = getRealNormalizedEmail(rawEmail);
+  const matchedRow = unified.find((row) => {
+    if (row.uid === user.uid || row.linkedUids?.includes(user.uid)) return true;
+    if (realEmail && (normalizeEmail(row.email) === realEmail || row.mergedEmails?.includes(realEmail))) {
+      return true;
+    }
+    if (authPhone && phonesMatch(row.phone, authPhone)) return true;
+    if (firestoreVerifiedMemberId && row.memberId === firestoreVerifiedMemberId) return true;
+    return false;
+  });
+
+  const verifiedAuth = isUserAuthVerified(user);
+  const resolvedAdmin = verifiedAuth && Boolean(firestoreIsAdmin || matchedRow?.role4Tier === 'admin');
+  const resolvedManager =
+    verifiedAuth && !resolvedAdmin && Boolean(firestoreIsManager || matchedRow?.role4Tier === 'manager');
+  const resolvedMemberId =
+    firestoreVerifiedMemberId ||
+    matchedRow?.memberId ||
+    (myRoleBinding?.status === 'active' ? myRoleBinding.memberId : undefined);
+  const role4Tier: UserRoleTier = resolvedAdmin
+    ? 'admin'
+    : resolvedManager
+      ? 'manager'
+      : verifiedAuth && (resolvedMemberId || matchedRow?.role4Tier === 'verified_member')
+        ? 'verified_member'
+        : 'guest';
+
+  const linkedUids = Array.from(new Set([user.uid, ...(matchedRow?.linkedUids ?? [])].filter(Boolean)));
+  const resolvedPhone = normalizeVietnamesePhone(matchedRow?.phone || authPhone);
+  const resolvedEmail = matchedRow?.email || rawEmail || (resolvedPhone ? buildSyntheticPhoneEmail(resolvedPhone) : '');
+  const canonicalKey =
+    (resolvedMemberId ? `member:${resolvedMemberId}` : '') ||
+    (getRealNormalizedEmail(resolvedEmail) ? `email:${getRealNormalizedEmail(resolvedEmail)}` : '') ||
+    (resolvedPhone ? `phone:${resolvedPhone}` : '') ||
+    `uid:${user.uid}`;
+
+  return {
+    canonicalKey,
+    uid: user.uid,
+    linkedUids,
+    email: resolvedEmail,
+    phone: resolvedPhone,
+    displayName:
+      matchedRow?.memberName ||
+      matchedRow?.displayName ||
+      user.displayName ||
+      (resolvedPhone ? formatVietnamPhoneDisplay(resolvedPhone) : resolvedEmail) ||
+      'Thành viên',
+    verifiedMemberId: resolvedMemberId,
+    isAdmin: resolvedAdmin,
+    isManager: resolvedManager,
+    isBootstrapAdmin: Boolean(matchedRow?.isBootstrapAdmin),
+    role4Tier,
+    loginMethods: matchedRow?.loginMethods ?? (realEmail ? ['email'] : resolvedPhone ? ['phone'] : []),
+    matchedRow,
+  };
+}
+
+/**
+ * Privacy-safe public directory entry for Inbox direct messaging between registered accounts.
+ * Contains ZERO raw email addresses or raw phone numbers so it can be cached/shared safely.
+ */
+export interface RegisteredChatContact {
+  /** Stable canonical key for DM routing (e.g. member:DX0021 or uid:xxx or acct:xxx) */
+  key: string;
+  uid?: string;
+  linkedUids: string[];
+  displayName: string;
+  memberId?: string;
+  memberName?: string;
+  role4Tier: UserRoleTier;
+  /** Optional admin-only search hints (never persisted to public settings) */
+  emailHint?: string;
+  phoneHint?: string;
+  loginMethods?: Array<'email' | 'phone'>;
+}
+
+export const PUBLIC_CHAT_DIRECTORY_SETTING_KEY = 'DanhBaTaiKhoanHopThu';
+
+export function serializePublicChatDirectory(rows: UnifiedAccountRow[]): string {
+  const safeEntries = rows
+    .filter(
+      (r) =>
+        r.status === 'active' &&
+        (r.hasSignedInAccount ||
+          r.hasAdminDoc ||
+          r.hasManagerDoc ||
+          r.isBootstrapAdmin ||
+          Boolean(r.roleBinding && r.roleBinding.status === 'active'))
+    )
+    .slice(0, 120)
+    .map((r) => ({
+      key: r.memberId ? `member:${r.memberId}` : r.uid ? `uid:${r.uid}` : `acct:${makeRoleBindingDocId(r.email)}`,
+      uid: r.uid || undefined,
+      linkedUids: (r.linkedUids ?? []).slice(0, 4),
+      displayName: (r.memberName || r.displayName || 'Thành viên').slice(0, 80),
+      memberId: r.memberId || undefined,
+      role4Tier: r.role4Tier,
+      loginMethods: r.loginMethods ?? [],
+    }));
+  return JSON.stringify(safeEntries);
+}
+
+export function parsePublicChatDirectory(rawJson?: string | null): RegisteredChatContact[] {
+  if (!rawJson || typeof rawJson !== 'string') return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    const results: RegisteredChatContact[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const key = typeof item.key === 'string' ? item.key.trim() : '';
+      const displayName = typeof item.displayName === 'string' ? item.displayName.trim() : '';
+      if (!key || !displayName) continue;
+      const role4Tier: UserRoleTier =
+        item.role4Tier === 'admin' ||
+        item.role4Tier === 'manager' ||
+        item.role4Tier === 'verified_member'
+          ? item.role4Tier
+          : 'guest';
+      results.push({
+        key,
+        uid: typeof item.uid === 'string' ? item.uid : undefined,
+        linkedUids: Array.isArray(item.linkedUids)
+          ? item.linkedUids.filter((u: unknown): u is string => typeof u === 'string' && Boolean(u))
+          : item.uid
+            ? [String(item.uid)]
+            : [],
+        displayName,
+        memberId: typeof item.memberId === 'string' && item.memberId ? item.memberId : undefined,
+        role4Tier,
+        loginMethods: Array.isArray(item.loginMethods)
+          ? item.loginMethods.filter((m: unknown): m is 'email' | 'phone' => m === 'email' || m === 'phone')
+          : undefined,
+      });
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Builds the deduplicated list of registered accounts that can be messaged directly in Hộp thư.
+ * Strictly excludes unregistered members and excludes the currently signed-in user (across merged UIDs/memberId).
+ */
+export function buildRegisteredChatContacts(params: {
+  unifiedRows: UnifiedAccountRow[];
+  publicDirectory?: RegisteredChatContact[];
+  signedInMessageAuthors?: Array<{
+    uid: string;
+    name: string;
+    memberId?: string;
+  }>;
+  currentIdentity?: ResolvedUserIdentity | null;
+  includeAdminHints?: boolean;
+}): RegisteredChatContact[] {
+  const {
+    unifiedRows,
+    publicDirectory = [],
+    signedInMessageAuthors = [],
+    currentIdentity,
+    includeAdminHints = false,
+  } = params;
+
+  const myUids = new Set<string>(currentIdentity?.linkedUids ?? []);
+  if (currentIdentity?.uid) myUids.add(currentIdentity.uid);
+  const myMemberId = currentIdentity?.verifiedMemberId;
+  const myRealEmail = getRealNormalizedEmail(currentIdentity?.email);
+  const myPhone = normalizeVietnamesePhone(currentIdentity?.phone);
+
+  const isSelf = (c: {
+    key?: string;
+    uid?: string;
+    linkedUids?: string[];
+    memberId?: string;
+    emailHint?: string;
+    phoneHint?: string;
+  }): boolean => {
+    if (!currentIdentity) return false;
+    if (c.key && c.key === currentIdentity.canonicalKey) return true;
+    if (c.uid && myUids.has(c.uid)) return true;
+    if (c.linkedUids?.some((u) => myUids.has(u))) return true;
+    if (myMemberId && c.memberId && c.memberId === myMemberId) return true;
+    if (myRealEmail && c.emailHint && getRealNormalizedEmail(c.emailHint) === myRealEmail) return true;
+    if (myPhone && c.phoneHint && phonesMatch(c.phoneHint, myPhone)) return true;
+    return false;
+  };
+
+  const byCanonical = new Map<string, RegisteredChatContact>();
+  const keyByUid = new Map<string, string>();
+  const keyByMember = new Map<string, string>();
+
+  const upsert = (contact: RegisteredChatContact) => {
+    if (isSelf(contact)) return;
+    const existingKey =
+      (contact.memberId ? keyByMember.get(contact.memberId) : undefined) ??
+      (contact.uid ? keyByUid.get(contact.uid) : undefined) ??
+      contact.linkedUids.map((u) => keyByUid.get(u)).find(Boolean) ??
+      (byCanonical.has(contact.key) ? contact.key : undefined);
+
+    if (existingKey) {
+      const prev = byCanonical.get(existingKey)!;
+      const mergedUids = Array.from(new Set([...prev.linkedUids, ...contact.linkedUids]));
+      const tierWeight: Record<UserRoleTier, number> = {
+        admin: 0,
+        manager: 1,
+        verified_member: 2,
+        guest: 3,
+      };
+      const nextRole =
+        tierWeight[contact.role4Tier] < tierWeight[prev.role4Tier]
+          ? contact.role4Tier
+          : prev.role4Tier;
+      const merged: RegisteredChatContact = {
+        ...prev,
+        uid: prev.uid || contact.uid,
+        linkedUids: mergedUids,
+        memberId: prev.memberId || contact.memberId,
+        memberName: prev.memberName || contact.memberName,
+        displayName:
+          prev.memberName ||
+          contact.memberName ||
+          (prev.displayName && !prev.displayName.includes('@') ? prev.displayName : contact.displayName),
+        role4Tier: nextRole,
+        emailHint: prev.emailHint || contact.emailHint,
+        phoneHint: prev.phoneHint || contact.phoneHint,
+        loginMethods: Array.from(
+          new Set([...(prev.loginMethods ?? []), ...(contact.loginMethods ?? [])])
+        ),
+      };
+      byCanonical.set(existingKey, merged);
+      if (merged.memberId) keyByMember.set(merged.memberId, existingKey);
+      for (const u of mergedUids) keyByUid.set(u, existingKey);
+      return;
+    }
+
+    byCanonical.set(contact.key, contact);
+    if (contact.memberId) keyByMember.set(contact.memberId, contact.key);
+    for (const u of contact.linkedUids) keyByUid.set(u, contact.key);
+  };
+
+  // 1. Authoritative merged accounts (available to Managers/Admins or cached bindings)
+  for (const row of unifiedRows) {
+    if (row.status !== 'active') continue;
+    const isRegistered =
+      row.hasSignedInAccount ||
+      row.hasAdminDoc ||
+      row.hasManagerDoc ||
+      row.isBootstrapAdmin ||
+      Boolean(row.roleBinding && row.roleBinding.status === 'active');
+    if (!isRegistered) continue;
+
+    const realEm = getRealNormalizedEmail(row.email);
+    const key = row.memberId
+      ? `member:${row.memberId}`
+      : row.uid
+        ? `uid:${row.uid}`
+        : `acct:${makeRoleBindingDocId(row.email)}`;
+    upsert({
+      key,
+      uid: row.uid,
+      linkedUids: row.linkedUids ?? (row.uid ? [row.uid] : []),
+      displayName: row.memberName || row.displayName,
+      memberId: row.memberId,
+      memberName: row.memberName,
+      role4Tier: row.role4Tier,
+      emailHint: includeAdminHints && realEm ? realEm : undefined,
+      phoneHint: includeAdminHints ? row.phone : undefined,
+      loginMethods: row.loginMethods,
+    });
+  }
+
+  // 2. Public privacy-safe directory snapshot from Clan Settings
+  for (const pub of publicDirectory) {
+    upsert(pub);
+  }
+
+  // 3. Any signed-in member authors from Clan Messages
+  for (const author of signedInMessageAuthors) {
+    if (!author.uid) continue;
+    upsert({
+      key: author.memberId ? `member:${author.memberId}` : `uid:${author.uid}`,
+      uid: author.uid,
+      linkedUids: [author.uid],
+      displayName: author.name || 'Thành viên',
+      memberId: author.memberId,
+      role4Tier: author.memberId ? 'verified_member' : 'guest',
+    });
+  }
+
+  const tierWeight: Record<UserRoleTier, number> = {
+    admin: 0,
+    manager: 1,
+    verified_member: 2,
+    guest: 3,
+  };
+  return [...byCanonical.values()].sort(
+    (a, b) =>
+      tierWeight[a.role4Tier] - tierWeight[b.role4Tier] ||
+      a.displayName.localeCompare(b.displayName, 'vi')
+  );
 }
 
 export function filterUnifiedAccounts(
@@ -1202,6 +1875,7 @@ export function filterUnifiedAccounts(
     const hay = normalizeTextVi(
       [
         isSyntheticPhoneEmail(r.email) ? 'sdt dien thoai otp' : r.email,
+        ...(r.mergedEmails ?? []).filter((e) => !isSyntheticPhoneEmail(e)),
         r.phone ?? '',
         normalizePhoneDigits(r.phone),
         normPhone,

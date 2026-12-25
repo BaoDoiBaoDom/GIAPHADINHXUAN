@@ -68,6 +68,8 @@ import {
   type SyncCollectionKey,
 } from './utils/syncEngine';
 import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  BOOTSTRAP_ADMIN_EMAILS,
   VersionConflictError,
   auth,
   formatFriendlyCloudError,
@@ -141,7 +143,10 @@ import {
   HOME_CUSTOMIZATION_SETTING_KEY,
   HOME_CUSTOMIZATION_STORAGE_KEY,
   LEGACY_GAS_URL_SETTING_KEY,
+  PUBLIC_CHAT_DIRECTORY_SETTING_KEY,
   buildAuthorizedMemberEmailMap,
+  buildRegisteredChatContacts,
+  buildUnifiedAccountDirectory,
   canEditMemberRecord,
   canViewMediaItem,
   computeFiveGenScopeIds,
@@ -151,9 +156,12 @@ import {
   normalizeEmail,
   normalizeRoleTo4Tier,
   parseHomeCustomization,
+  parsePublicChatDirectory,
   phonesMatch,
   planGasAccountSync,
+  resolveCurrentUserIdentity,
   sanitizeLegacyGasUrl,
+  serializePublicChatDirectory,
 } from './utils/rbacTools';
 import { AppShell } from './components/AppShell';
 import { AuthSignInModal } from './components/AuthSignInModal';
@@ -346,16 +354,17 @@ export default function App() {
   const [filter, setFilter] = useState<MemberFilter>({
     search: '',
     subTab: 'dinhxuan',
-    includeInLaws: false,
+    includeInLaws: true,
     generation: 'all',
     branch: 'all',
     tagId: 'all',
     gender: 'all',
-    status: 'all',
+    status: 'living',
     province: 'all',
     onlyClanMemorial: false,
     drillGenerationKey: null,
     drillStatus: 'all',
+    drillGender: 'all',
   });
 
   // Workspace Drawers, Pickers & Full-Page Sub-State
@@ -404,27 +413,83 @@ export default function App() {
   // Firebase auth, 4-tier RBAC (guest / verified_member / manager / admin) & delta sync state
   const [user, setUser] = useState<User | null>(null);
   const [showSignInModal, setShowSignInModal] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [isManager, setIsManager] = useState(false);
+  const [firestoreIsAdmin, setFirestoreIsAdmin] = useState(false);
+  const [firestoreIsManager, setFirestoreIsManager] = useState(false);
   const [verifiedMemberId, setVerifiedMemberId] = useState<string | undefined>(undefined);
+  const [ownPhone, setOwnPhone] = useState<string>('');
   const [verificationRequests, setVerificationRequests] = useState<VerificationRequest[]>([]);
   const [cloudSynced, setCloudSynced] = useState(false);
   const [syncManifest, setSyncManifest] = useState<SyncManifest | null>(() =>
     loadLocal<SyncManifest | null>(STORAGE_SYNC_MANIFEST_KEY, null)
   );
 
+  // Unified account directory (merges Email + Phone accounts belonging to the same identity)
+  const unifiedAccounts = useMemo(
+    () =>
+      buildUnifiedAccountDirectory({
+        userAccounts,
+        adminRecords,
+        managerRecords,
+        roleBindings,
+        members,
+        privatePiiMap,
+        bootstrapAdminEmail: BOOTSTRAP_ADMIN_EMAIL,
+        bootstrapAdminEmails: BOOTSTRAP_ADMIN_EMAILS,
+      }),
+    [userAccounts, adminRecords, managerRecords, roleBindings, members, privatePiiMap]
+  );
+
+  const currentUserIdentity = useMemo(
+    () =>
+      resolveCurrentUserIdentity({
+        user,
+        userAccounts,
+        adminRecords,
+        managerRecords,
+        roleBindings,
+        members,
+        privatePiiMap,
+        bootstrapAdminEmail: BOOTSTRAP_ADMIN_EMAIL,
+        bootstrapAdminEmails: BOOTSTRAP_ADMIN_EMAILS,
+        firestoreIsAdmin,
+        firestoreIsManager,
+        firestoreVerifiedMemberId: verifiedMemberId,
+        myRoleBinding,
+        ownPhone,
+      }),
+    [
+      user,
+      userAccounts,
+      adminRecords,
+      managerRecords,
+      roleBindings,
+      members,
+      privatePiiMap,
+      firestoreIsAdmin,
+      firestoreIsManager,
+      verifiedMemberId,
+      myRoleBinding,
+      ownPhone,
+    ]
+  );
+
+  const isAdmin = Boolean(currentUserIdentity?.isAdmin ?? firestoreIsAdmin);
+  const isManager = Boolean(!isAdmin && (currentUserIdentity?.isManager ?? firestoreIsManager));
   const canManage = isAdmin || isManager;
 
   const effectiveVerifiedMemberId = useMemo(
     () =>
+      currentUserIdentity?.verifiedMemberId ||
       verifiedMemberId ||
       (myRoleBinding?.status === 'active' ? myRoleBinding.memberId : undefined),
-    [verifiedMemberId, myRoleBinding]
+    [currentUserIdentity, verifiedMemberId, myRoleBinding]
   );
 
   const roleTier = useMemo(
-    () => resolveUserRoleTier(user, isAdmin, effectiveVerifiedMemberId, isManager),
-    [user, isAdmin, effectiveVerifiedMemberId, isManager]
+    () =>
+      currentUserIdentity?.role4Tier ??
+      resolveUserRoleTier(user, isAdmin, effectiveVerifiedMemberId, isManager),
+    [currentUserIdentity, user, isAdmin, effectiveVerifiedMemberId, isManager]
   );
 
   // Apply a11y preferences to <html>
@@ -602,13 +667,12 @@ export default function App() {
   }, [refreshCloudData]);
 
   // Auth state observer (4-Tier RBAC: guest / verified_member / manager / admin)
-  const [ownPhone, setOwnPhone] = useState<string>('');
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       if (!nextUser) {
-        setIsAdmin(false);
-        setIsManager(false);
+        setFirestoreIsAdmin(false);
+        setFirestoreIsManager(false);
         setVerifiedMemberId(undefined);
         setOwnPhone('');
         setMyRoleBinding(null);
@@ -633,10 +697,21 @@ export default function App() {
               (rb) => rb.status === 'active' && phonesMatch(rb.phone, authPhone)
             ) ?? null
           : null;
-        const binding = emailBinding ?? phoneBinding ?? localPhoneBinding;
-        const canManageFlag = adminFlag || managerFlag;
-        setIsAdmin(adminFlag);
-        setIsManager(managerFlag);
+        const localEmailBinding = nextUser.email
+          ? cachedBindings.find(
+              (rb) =>
+                rb.status === 'active' &&
+                normalizeEmail(rb.email) === normalizeEmail(nextUser.email)
+            ) ?? null
+          : null;
+        const binding = emailBinding ?? phoneBinding ?? localEmailBinding ?? localPhoneBinding;
+        const bindingTier =
+          binding && binding.status === 'active' ? normalizeRoleTo4Tier(binding.role) : 'guest';
+        const resolvedAdminFlag = adminFlag || bindingTier === 'admin';
+        const resolvedManagerFlag = !resolvedAdminFlag && (managerFlag || bindingTier === 'manager');
+        const canManageFlag = resolvedAdminFlag || resolvedManagerFlag;
+        setFirestoreIsAdmin(resolvedAdminFlag);
+        setFirestoreIsManager(resolvedManagerFlag);
         setMyRoleBinding(binding);
         await syncUserProfile(nextUser, {
           phone:
@@ -727,7 +802,16 @@ export default function App() {
       user,
       canManage,
       (cloudThreads) => {
-        setInboxThreads(cloudThreads);
+        setInboxThreads((prev) => {
+          const cloudMap = new Map(cloudThreads.map((t) => [t.id, t]));
+          // Keep any local-only DM threads (e.g. created offline or via Phone+PIN before cloud sync)
+          const localOnlyDms = prev.filter(
+            (t) => t.contactInfo?.startsWith('dm|') && !cloudMap.has(t.id)
+          );
+          return [...cloudThreads, ...localOnlyDms].sort((a, b) =>
+            (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+          );
+        });
       },
       () => {
         // Keep local cache silently if offline or Firestore rules not yet updated
@@ -886,6 +970,55 @@ export default function App() {
       ),
     [settings]
   );
+
+  // Privacy-safe list of registered accounts available for 1-on-1 direct messaging in Hộp thư
+  const publicChatDirectory = useMemo(
+    () =>
+      parsePublicChatDirectory(
+        settings.find((s) => s.key === PUBLIC_CHAT_DIRECTORY_SETTING_KEY)?.value
+      ),
+    [settings]
+  );
+
+  const registeredChatContacts = useMemo(() => {
+    const signedInMessageAuthors = clanMessages
+      .filter((m): m is typeof m & { senderUid: string } => m.senderType === 'member' && Boolean(m.senderUid))
+      .map((m) => ({
+        uid: m.senderUid,
+        name: m.senderName,
+        memberId: m.senderMemberId,
+      }));
+    return buildRegisteredChatContacts({
+      unifiedRows: unifiedAccounts,
+      publicDirectory: publicChatDirectory,
+      signedInMessageAuthors,
+      currentIdentity: currentUserIdentity,
+      includeAdminHints: canManage,
+    });
+  }, [unifiedAccounts, publicChatDirectory, clanMessages, currentUserIdentity, canManage]);
+
+  // Keep privacy-safe public chat directory synced to Clan Settings whenever Managers/Admins load accounts
+  useEffect(() => {
+    if (!user || !canManage || unifiedAccounts.length === 0) return;
+    const serialized = serializePublicChatDirectory(unifiedAccounts);
+    const existing = settings.find((s) => s.key === PUBLIC_CHAT_DIRECTORY_SETTING_KEY)?.value;
+    if (existing === serialized) return;
+    const nextSetting: ClanSetting = {
+      key: PUBLIC_CHAT_DIRECTORY_SETTING_KEY,
+      value: serialized,
+      visibility: 'public',
+    };
+    setSettings((prev) => {
+      const idx = prev.findIndex((s) => s.key === PUBLIC_CHAT_DIRECTORY_SETTING_KEY);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = nextSetting;
+        return next;
+      }
+      return [...prev, nextSetting];
+    });
+    saveClanSettingToFirestore(nextSetting, user.uid).catch(() => {});
+  }, [user, canManage, unifiedAccounts, settings]);
 
   const ancestralHallAddress = useMemo(
     () => settings.find((s) => s.key === 'DiaChiNhaTho')?.value?.trim() || undefined,
@@ -2829,7 +2962,7 @@ export default function App() {
     message: string;
   }) => {
     const cleanId = sanitizeId(`INBOX_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
-    const isVerifiedUser = Boolean(user && user.emailVerified);
+    const isVerifiedUser = isUserAuthVerified(user);
     const nowIso = new Date().toISOString();
     const localThread: InboxThread = {
       id: cleanId,
@@ -2859,9 +2992,12 @@ export default function App() {
         message: localThread.message,
       });
     } catch {
-      setCloudErrorToast(
-        'Đã ghi nhận lời nhắn cục bộ. Để gửi trực tiếp lên Cloud cho Ban Quản trị, hãy cập nhật Firestore Rules (v5.4) trong Firebase Console.'
-      );
+      // Keep local thread cleanly; show gentle toast only for BQT messages
+      if (!localThread.contactInfo?.startsWith('dm|')) {
+        setCloudErrorToast(
+          'Đã ghi nhận lời nhắn cục bộ. Để gửi trực tiếp lên Cloud cho Ban Quản trị, hãy cập nhật Firestore Rules (v5.4) trong Firebase Console.'
+        );
+      }
     }
     return cleanId;
   };
@@ -3385,6 +3521,8 @@ export default function App() {
           messages={clanMessages}
           inboxThreads={inboxThreads}
           members={activeMembers}
+          registeredContacts={registeredChatContacts}
+          currentIdentity={currentUserIdentity}
           user={user}
           roleTier={roleTier}
           verifiedMember={verifiedIdentityMember}

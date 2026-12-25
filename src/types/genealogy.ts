@@ -223,9 +223,27 @@ export interface GenerationTableRow {
   generationNumber: number | null;
   label: string;
   total: number;
+  male: number;
+  female: number;
   living: number;
   deceased: number;
+  bloodCount: number;
+  inLawCount: number;
+  sharePercent: number;
+  livingRate: number;
   hasMe: boolean;
+  isExternal?: boolean;
+}
+
+export interface GenerationTableTotals {
+  total: number;
+  male: number;
+  female: number;
+  living: number;
+  deceased: number;
+  bloodCount: number;
+  inLawCount: number;
+  livingRate: number;
 }
 
 export interface HiddenTagHint {
@@ -508,6 +526,7 @@ export interface MemberFilter {
   // Layer 2 drill-down from Bảng Đời (does NOT mutate Layer 1 table rows)
   drillGenerationKey?: string | null;
   drillStatus?: 'all' | 'living' | 'deceased';
+  drillGender?: Gender | 'all';
 }
 
 export interface MemberMarriageInfo {

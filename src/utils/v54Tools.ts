@@ -529,7 +529,9 @@ export interface CommunityInboxSettings {
   guestAutoApprove: boolean;
   /** Allow unauthenticated guests to send confidential private messages to Managers/Admins */
   allowGuestPrivateInbox: boolean;
-  /** Display the Messenger-style quick-access circular contacts bar */
+  /** Allow signed-in registered accounts to send 1-on-1 direct messages to each other */
+  allowMemberDirectMessages: boolean;
+  /** Display the Messenger-style quick-access circular contacts bar (registered accounts only) */
   showQuickPeopleStrip: boolean;
   /** Display the Zalo-style pinned announcement banner at top of group chat */
   showPinnedBanner: boolean;
@@ -552,6 +554,7 @@ export const DEFAULT_COMMUNITY_SETTINGS: CommunityInboxSettings = {
   allowGuestChat: true,
   guestAutoApprove: false,
   allowGuestPrivateInbox: true,
+  allowMemberDirectMessages: true,
   showQuickPeopleStrip: true,
   showPinnedBanner: true,
   compactBubbles: false,
@@ -598,6 +601,10 @@ export function parseCommunitySettings(
         typeof parsed.allowGuestPrivateInbox === 'boolean'
           ? parsed.allowGuestPrivateInbox
           : base.allowGuestPrivateInbox,
+      allowMemberDirectMessages:
+        typeof parsed.allowMemberDirectMessages === 'boolean'
+          ? parsed.allowMemberDirectMessages
+          : base.allowMemberDirectMessages,
       showQuickPeopleStrip:
         typeof parsed.showQuickPeopleStrip === 'boolean'
           ? parsed.showQuickPeopleStrip
@@ -632,4 +639,90 @@ export function serializeCommunitySettings(settings: CommunityInboxSettings): st
   const clean = parseCommunitySettings(JSON.stringify(settings));
   return JSON.stringify(clean);
 }
+
+/* ============================================================================
+ * 1-on-1 Direct Message (DM) Metadata Helpers (Firestore-Rules Safe <= 160 chars)
+ * Encoded cleanly inside `InboxThread.contactInfo` so zero `firestore.rules` schema changes are required.
+ * Format: `dm|<fromKey>|<toKey>|<toMemberId>|<toName>`
+ * ============================================================================ */
+
+export interface DmThreadMeta {
+  pairKey: string;
+  fromKey: string;
+  toKey: string;
+  toMemberId?: string;
+  toName: string;
+}
+
+function cleanDmToken(raw?: string | null, maxLen = 40): string {
+  return (raw || '')
+    .replace(/\|/g, '')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function buildDmPairKey(keyA: string, keyB: string): string {
+  const a = cleanDmToken(keyA, 48).toLowerCase();
+  const b = cleanDmToken(keyB, 48).toLowerCase();
+  return [a, b].sort().join('__');
+}
+
+export function encodeDmContactInfo(params: {
+  fromKey: string;
+  toKey: string;
+  toName: string;
+  toMemberId?: string;
+}): string {
+  const fromKey = cleanDmToken(params.fromKey, 42);
+  const toKey = cleanDmToken(params.toKey, 42);
+  const toMemberId = cleanDmToken(params.toMemberId, 24);
+  const prefix = `dm|${fromKey}|${toKey}|${toMemberId}|`;
+  const maxNameLen = Math.max(10, 160 - prefix.length);
+  const toName = cleanDmToken(params.toName, maxNameLen) || 'Thành viên';
+  return `${prefix}${toName}`.slice(0, 160);
+}
+
+export function parseDmThreadMeta(contactInfo?: string | null): DmThreadMeta | null {
+  if (!contactInfo || typeof contactInfo !== 'string') return null;
+  if (!contactInfo.startsWith('dm|')) return null;
+  const parts = contactInfo.split('|');
+  if (parts.length < 5) return null;
+  const fromKey = parts[1]?.trim() || '';
+  const toKey = parts[2]?.trim() || '';
+  const toMemberId = parts[3]?.trim() || undefined;
+  const toName = parts.slice(4).join('|').trim() || 'Thành viên';
+  if (!fromKey || !toKey) return null;
+  return {
+    pairKey: buildDmPairKey(fromKey, toKey),
+    fromKey,
+    toKey,
+    toMemberId,
+    toName,
+  };
+}
+
+export function isDmThreadParticipant(
+  thread: { senderUid?: string; contactInfo?: string },
+  identity?: {
+    canonicalKey: string;
+    uid: string;
+    linkedUids?: string[];
+    verifiedMemberId?: string;
+  } | null
+): boolean {
+  const meta = parseDmThreadMeta(thread.contactInfo);
+  if (!meta || !identity) return false;
+  const myUids = new Set([identity.uid, ...(identity.linkedUids ?? [])]);
+  const myKeys = new Set<string>([identity.canonicalKey.toLowerCase()]);
+  if (identity.verifiedMemberId) myKeys.add(`member:${identity.verifiedMemberId}`.toLowerCase());
+  for (const u of myUids) myKeys.add(`uid:${u}`.toLowerCase());
+
+  if (thread.senderUid && myUids.has(thread.senderUid)) return true;
+  if (myKeys.has(meta.fromKey.toLowerCase())) return true;
+  if (myKeys.has(meta.toKey.toLowerCase())) return true;
+  if (identity.verifiedMemberId && meta.toMemberId === identity.verifiedMemberId) return true;
+  return false;
+}
+
 

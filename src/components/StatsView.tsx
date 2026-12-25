@@ -21,6 +21,7 @@ import type {
   Marriage,
   Member,
 } from '../types/genealogy';
+import { getClanGenerationBucket } from '../utils/lineage';
 import { computeTagStatsRows } from '../utils/x4Tools';
 import { computePatrilinealBranches } from '../utils/phase4Tools';
 import { buildClanTimeline, type TimelineEntryKind } from '../utils/phase5Tools';
@@ -138,16 +139,78 @@ export const StatsView: React.FC<StatsViewProps> = ({
       if (b) b.members.push(m);
     }
 
-    const genTable = stats.byGeneration.map((g) => {
-      const nam = g.members.filter((m) => m.gender === 'male').length;
-      const nu = g.members.filter((m) => m.gender === 'female').length;
-      const khuat = g.count - g.living;
-      const chinhToc = g.members.filter((m) => lineageMap[m.id]?.isBloodDinhXuan).length;
-      const dauRe = g.members.filter((m) => lineageMap[m.id]?.isInLawDinhXuan).length;
-      return { ...g, nam, nu, khuat, chinhToc, dauRe };
+    const hasDinhXuanClan = activeMembers.some((m) => Boolean(lineageMap[m.id]?.isBloodDinhXuan));
+
+    interface StatsGenRow {
+      key: string;
+      generation: number | null;
+      label: string;
+      isExternal: boolean;
+      count: number;
+      living: number;
+      nam: number;
+      nu: number;
+      khuat: number;
+      chinhToc: number;
+      dauRe: number;
+      members: Member[];
+    }
+
+    const genMap = new Map<string, StatsGenRow>();
+    for (const m of activeMembers) {
+      const lin = lineageMap[m.id];
+      const bucket = getClanGenerationBucket(m, lin, hasDinhXuanClan);
+      let row = genMap.get(bucket.key);
+      if (!row) {
+        row = {
+          key: bucket.key,
+          generation: bucket.num,
+          label: bucket.label,
+          isExternal: bucket.isExternal,
+          count: 0,
+          living: 0,
+          nam: 0,
+          nu: 0,
+          khuat: 0,
+          chinhToc: 0,
+          dauRe: 0,
+          members: [],
+        };
+        genMap.set(bucket.key, row);
+      }
+      row.count += 1;
+      if (m.isLiving) row.living += 1;
+      else row.khuat += 1;
+      if (m.gender === 'male') row.nam += 1;
+      else row.nu += 1;
+      if (lin?.isBloodDinhXuan) row.chinhToc += 1;
+      if (lin?.isInLawDinhXuan) row.dauRe += 1;
+      row.members.push(m);
+    }
+
+    const genTable = [...genMap.values()].sort((a, b) => {
+      if (a.generation === null) return 1;
+      if (b.generation === null) return -1;
+      return a.generation - b.generation;
     });
 
+    const clanGenRows = genTable.filter((r) => !r.isExternal);
+    const genTotals = genTable.reduce(
+      (acc, r) => {
+        acc.count += r.count;
+        acc.nam += r.nam;
+        acc.nu += r.nu;
+        acc.living += r.living;
+        acc.khuat += r.khuat;
+        acc.chinhToc += r.chinhToc;
+        acc.dauRe += r.dauRe;
+        return acc;
+      },
+      { count: 0, nam: 0, nu: 0, living: 0, khuat: 0, chinhToc: 0, dauRe: 0 }
+    );
+
     return {
+      hasDinhXuanClan,
       total: activeMembers.length,
       livingCount: living.length,
       deceasedCount: deceased.length,
@@ -158,10 +221,12 @@ export const StatsView: React.FC<StatsViewProps> = ({
       ageBuckets,
       maxAgeCount: Math.max(1, ...ageBuckets.map((b) => b.members.length)),
       genTable,
+      clanGenRows,
+      genTotals,
     };
-  }, [activeMembers, stats.byGeneration, lineageMap]);
+  }, [activeMembers, lineageMap]);
 
-  const maxGenCount = Math.max(1, ...stats.byGeneration.map((g) => g.count));
+  const maxGenCount = Math.max(1, ...demographics.clanGenRows.map((g) => g.count));
   const maxProvCount = Math.max(1, ...provinceRows.map((p) => p.count));
   const maxTagCount = Math.max(1, ...tagStatsRows.map((t) => t.total));
 
@@ -301,23 +366,33 @@ export const StatsView: React.FC<StatsViewProps> = ({
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {drilldown.members.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => onSelectProfile(m.id)}
-                className="flex items-center gap-3 p-3 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] hover:bg-white hover:border-emerald-800 text-left transition-colors cursor-pointer"
-              >
-                <MemberAvatar member={m} size="sm" />
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-stone-900 truncate">{m.fullName}</p>
-                  <p className="text-xs text-stone-500 tabular-nums truncate">
-                    {lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`} · {m.branch}
-                    {m.birthYear ? ` · ${m.birthYear}` : ''}
-                  </p>
-                </div>
-              </button>
-            ))}
+            {drilldown.members.map((m) => {
+              const lin = lineageMap[m.id];
+              const isExternal =
+                demographics.hasDinhXuanClan && !lin?.isBloodDinhXuan && !lin?.isInLawDinhXuan;
+              const doiLabel =
+                lin?.doiLabel ??
+                (demographics.hasDinhXuanClan ? 'Hệ bên ngoại / Thông gia' : `Đời ${m.generation}`);
+              const showBranch = Boolean(m.branch) && (!isExternal || m.branch !== 'Đinh Xuân');
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onSelectProfile(m.id)}
+                  className="flex items-center gap-3 p-3 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] hover:bg-white hover:border-emerald-800 text-left transition-colors cursor-pointer"
+                >
+                  <MemberAvatar member={m} size="sm" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-stone-900 truncate">{m.fullName}</p>
+                    <p className="text-xs text-stone-500 tabular-nums truncate">
+                      {doiLabel}
+                      {showBranch ? ` · ${m.branch}` : ''}
+                      {m.birthYear ? ` · ${m.birthYear}` : ''}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </section>
       )}
@@ -422,20 +497,20 @@ export const StatsView: React.FC<StatsViewProps> = ({
 
       {/* 2x2 Analytics Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Generation Distribution */}
+        {/* Generation Distribution (Dòng tộc Đinh Xuân & Dâu/Rể ONLY — excludes external relatives) */}
         <section className="bg-white border border-[#E6E1D6] rounded-2xl p-6 space-y-5">
           <div>
             <h2 className="font-serif text-xl font-semibold text-stone-900">
-              Phân bổ theo Đời
+              Phân bổ theo Đời Dòng tộc
             </h2>
             <p className="text-xs text-stone-500 mt-0.5">
-              Tổng số thành viên và số người còn sống theo từng thế hệ
+              Chính tộc Đinh Xuân &amp; Dâu/Rể tính theo thế hệ vợ/chồng (hệ bên ngoại không tính vào Đời Dòng tộc)
             </p>
           </div>
           <div className="space-y-3">
-            {stats.byGeneration.map((row) => (
+            {demographics.clanGenRows.map((row) => (
               <button
-                key={row.generation}
+                key={row.key}
                 type="button"
                 onClick={() =>
                   setDrilldown({ label: `Đời thứ ${row.generation}`, members: row.members })
@@ -448,6 +523,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                   </span>
                   <span className="text-xs text-stone-600 tabular-nums">
                     {row.count} người · {row.living} còn sống
+                    {row.dauRe > 0 ? ` (${row.chinhToc} ĐX · ${row.dauRe} D/R)` : ''}
                   </span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-[#EFECE4] overflow-hidden">
@@ -599,17 +675,27 @@ export const StatsView: React.FC<StatsViewProps> = ({
                     <tbody className="divide-y divide-[#EFECE4]">
                       {demographics.genTable.map((row) => (
                         <tr
-                          key={row.generation}
+                          key={row.key}
                           onClick={() =>
                             setDrilldown({
-                              label: `Đời thứ ${row.generation}`,
+                              label: row.isExternal
+                                ? 'Hệ bên ngoại / Không tính Đời ĐX'
+                                : `Đời thứ ${row.generation}`,
                               members: row.members,
                             })
                           }
-                          className="hover:bg-[#FAF8F4] cursor-pointer"
+                          className={`cursor-pointer ${
+                            row.isExternal
+                              ? 'bg-stone-50/90 hover:bg-stone-100/80 text-stone-600'
+                              : 'hover:bg-[#FAF8F4]'
+                          }`}
                         >
-                          <td className="py-2 px-3 font-semibold text-stone-900">
-                            Đời {row.generation}
+                          <td
+                            className={`py-2 px-3 font-semibold ${
+                              row.isExternal ? 'text-stone-600' : 'text-stone-900'
+                            }`}
+                          >
+                            {row.isExternal ? 'Hệ bên ngoại' : `Đời ${row.generation}`}
                           </td>
                           <td className="py-2 px-2.5 text-right font-semibold text-emerald-950">
                             {row.count}
@@ -623,6 +709,34 @@ export const StatsView: React.FC<StatsViewProps> = ({
                         </tr>
                       ))}
                     </tbody>
+                    <tfoot className="bg-emerald-50/90 border-t-2 border-emerald-200 font-bold">
+                      <tr>
+                        <td className="py-2.5 px-3 text-emerald-950">
+                          Tổng ({demographics.clanGenRows.length} đời)
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-emerald-950">
+                          {demographics.genTotals.count}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-stone-800">
+                          {demographics.genTotals.nam}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-stone-800">
+                          {demographics.genTotals.nu}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-emerald-900">
+                          {demographics.genTotals.living}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-stone-600">
+                          {demographics.genTotals.khuat}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-emerald-950">
+                          {demographics.genTotals.chinhToc}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right text-amber-900">
+                          {demographics.genTotals.dauRe}
+                        </td>
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
               </div>

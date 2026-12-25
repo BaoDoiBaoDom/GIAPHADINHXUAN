@@ -591,7 +591,7 @@ export function evaluateMemberSmartMatch(
   }
 
   const lin = lineageMap[m.id];
-  const effDoi = lin?.effectiveDoi ?? m.generation;
+  const effDoi = lin ? lin.effectiveDoi : m.generation;
   const currentYear = new Date().getFullYear();
 
   // --- Phase 1: Structured Filter Checks (must all satisfy) ---

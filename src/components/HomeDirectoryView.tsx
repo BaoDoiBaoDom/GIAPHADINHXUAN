@@ -5,9 +5,11 @@ import {
   Clock,
   GitBranch,
   History,
+  RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Table2,
   X,
 } from 'lucide-react';
@@ -23,7 +25,7 @@ import type {
 } from '../types/genealogy';
 import { formatLunarShort } from '../utils/alerts';
 import { getActiveMembers } from '../utils/genealogy';
-import { evaluateDirectoryFilters } from '../utils/lineage';
+import { evaluateDirectoryFilters, getClanGenerationBucket } from '../utils/lineage';
 import {
   buildFamilyRelationIndex,
   buildSmartQuickChips,
@@ -69,7 +71,7 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
   onSelectProfile,
   onOpenTree,
 }) => {
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showFiltersSheet, setShowFiltersSheet] = useState(false);
   const [showGenTable, setShowGenTable] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1);
@@ -84,10 +86,16 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
   );
   const quickChips = useMemo(() => buildSmartQuickChips(activeMembers), [activeMembers]);
 
+  // Default to living Dòng tộc Đinh Xuân + Dâu/Rể
+  const hasDinhXuanClan = useMemo(
+    () => activeMembers.some((m) => Boolean(lineageMap[m.id]?.isBloodDinhXuan)),
+    [activeMembers, lineageMap]
+  );
   const subTab: DirectorySubTab = filter.subTab ?? 'dinhxuan';
   const includeInLaws = Boolean(filter.includeInLaws);
   const drillGen = filter.drillGenerationKey ?? null;
   const drillStatus = filter.drillStatus ?? 'all';
+  const drillGender = filter.drillGender ?? 'all';
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -104,16 +112,17 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
     filter.onlyClanMemorial,
     drillGen,
     drillStatus,
+    drillGender,
   ]);
 
   const generations = useMemo(() => {
     const set = new Set<number>();
     for (const m of activeMembers) {
-      const g = lineageMap[m.id]?.effectiveDoi ?? m.generation;
-      if (g > 0) set.add(g);
+      const num = getClanGenerationBucket(m, lineageMap[m.id], hasDinhXuanClan).num;
+      if (num !== null && num > 0) set.add(num);
     }
     return [...set].sort((a, b) => a - b);
-  }, [activeMembers, lineageMap]);
+  }, [activeMembers, lineageMap, hasDinhXuanClan]);
 
   const branches = useMemo(
     () =>
@@ -137,8 +146,11 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
 
   const deferredSearch = useDeferredValue(filter.search);
   const deferredFilter = useMemo(
-    () => (deferredSearch === filter.search ? filter : { ...filter, search: deferredSearch }),
-    [filter, deferredSearch]
+    () =>
+      deferredSearch === filter.search
+        ? { ...filter, subTab }
+        : { ...filter, subTab, search: deferredSearch },
+    [filter, subTab, deferredSearch]
   );
 
   const outcome = useMemo(
@@ -216,8 +228,9 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
       .sort(
         (a, b) =>
           b.score - a.score ||
-          (lineageMap[a.member.id]?.effectiveDoi ?? a.member.generation) -
-            (lineageMap[b.member.id]?.effectiveDoi ?? b.member.generation) ||
+          (getClanGenerationBucket(a.member, lineageMap[a.member.id], hasDinhXuanClan).num ?? 999) -
+            (getClanGenerationBucket(b.member, lineageMap[b.member.id], hasDinhXuanClan).num ??
+              999) ||
           a.member.fullName.localeCompare(b.member.fullName, 'vi')
       )
       .slice(0, 8);
@@ -261,38 +274,80 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
     }
   };
 
-  const advancedActiveCount =
+  // Count active filters inside the Bộ lọc drawer (status is visible on the header bar)
+  const drawerActiveCount =
+    (filter.generation !== 'all' ? 1 : 0) +
+    (filter.branch !== 'all' ? 1 : 0) +
     (filter.tagId !== 'all' ? 1 : 0) +
     (filter.gender !== 'all' ? 1 : 0) +
     (filter.province !== 'all' ? 1 : 0) +
-    (filter.onlyClanMemorial ? 1 : 0);
+    (filter.onlyClanMemorial ? 1 : 0) +
+    (subTab === 'dinhxuan' && !includeInLaws ? 1 : 0);
 
-  const hasDrill = Boolean(drillGen || drillStatus !== 'all');
+  const hasDrill = Boolean(drillGen || drillStatus !== 'all' || drillGender !== 'all');
 
-  const hasActiveFilter =
-    filter.search.trim().length > 0 ||
-    filter.generation !== 'all' ||
-    filter.branch !== 'all' ||
-    filter.status !== 'all' ||
-    advancedActiveCount > 0 ||
-    hasDrill;
+  const hasAnyActiveFilter =
+    filter.search.trim().length > 0 || drawerActiveCount > 0 || hasDrill;
 
   const handleChangeSubTab = (nextSubTab: DirectorySubTab) => {
     onFilterChange({
       ...filter,
       subTab: nextSubTab,
+      // When switching to "dinhxuan", default includeInLaws to true unless explicitly toggled off while already on dinhxuan
+      includeInLaws: nextSubTab === 'dinhxuan' && subTab !== 'dinhxuan' ? true : filter.includeInLaws,
+      status: nextSubTab === 'living' && filter.status === 'deceased' ? 'all' : filter.status,
       drillGenerationKey: null,
       drillStatus: 'all',
+      drillGender: 'all',
     });
   };
 
-  const handleDrillCell = (generationKey: string, nextStatus: 'all' | 'living' | 'deceased') => {
-    const isSame = drillGen === generationKey && drillStatus === nextStatus;
+  /**
+   * GAS-parity cell drill-down supporting both row cells (generationKey !== null)
+   * and footer "Tổng cộng" cells (generationKey === null).
+   */
+  const handleSelectDoiCell = (
+    generationKey: string | null,
+    mode: 'all' | 'status' | 'gender',
+    value: 'all' | 'living' | 'deceased' | Gender
+  ) => {
+    const nextStatus: 'all' | 'living' | 'deceased' =
+      mode === 'status' ? (value as 'living' | 'deceased') : 'all';
+    const nextGender: Gender | 'all' = mode === 'gender' ? (value as Gender) : 'all';
+
+    // Clicking "Tổng cộng" label/total clears table drill-down cleanly
+    if (generationKey === null && mode === 'all') {
+      onFilterChange({
+        ...filter,
+        drillGenerationKey: null,
+        drillStatus: 'all',
+        drillGender: 'all',
+      });
+      return;
+    }
+
+    const isSame =
+      drillGen === generationKey && drillStatus === nextStatus && drillGender === nextGender;
+
     onFilterChange({
       ...filter,
       drillGenerationKey: isSame ? null : generationKey,
       drillStatus: isSame ? 'all' : nextStatus,
+      drillGender: isSame ? 'all' : nextGender,
     });
+  };
+
+  const isDoiCellActive = (
+    generationKey: string | null,
+    mode: 'all' | 'status' | 'gender',
+    value: 'all' | 'living' | 'deceased' | Gender
+  ): boolean => {
+    const targetStatus = mode === 'status' ? value : 'all';
+    const targetGender = mode === 'gender' ? value : 'all';
+    if (generationKey === null && mode === 'all') {
+      return !hasDrill;
+    }
+    return drillGen === generationKey && drillStatus === targetStatus && drillGender === targetGender;
   };
 
   const clearDrill = () => {
@@ -300,579 +355,1081 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
       ...filter,
       drillGenerationKey: null,
       drillStatus: 'all',
+      drillGender: 'all',
     });
   };
 
-  const resetFilters = () => {
+  const resetFilters = (resetToDefault = false) => {
     onFilterChange({
       search: '',
-      subTab,
-      includeInLaws: false,
+      subTab: resetToDefault ? 'dinhxuan' : subTab,
+      includeInLaws: resetToDefault ? true : subTab === 'dinhxuan' ? true : includeInLaws,
       generation: 'all',
       branch: 'all',
       tagId: 'all',
       gender: 'all',
-      status: 'all',
+      status: resetToDefault ? 'living' : filter.status,
       province: 'all',
       onlyClanMemorial: false,
       drillGenerationKey: null,
       drillStatus: 'all',
+      drillGender: 'all',
     });
   };
 
-  const primaryTabs: Array<{ id: DirectorySubTab; label: string; count: number }> = [
-    { id: 'dinhxuan', label: 'Chính tộc Đinh Xuân', count: outcome.tabCounts.dinhxuan },
-    { id: 'inlaws', label: 'Dâu / Rể', count: outcome.tabCounts.inlaws },
-    { id: 'living', label: 'Còn sống', count: outcome.tabCounts.living },
-    { id: 'all', label: 'Tất cả', count: outcome.tabCounts.all },
+  // Default group order: Dòng tộc Đinh Xuân & Dâu/Rể first (status-scoped counts for clarity)
+  const scopedCounts = outcome.statusScopedCounts;
+  const primaryTabs: Array<{ id: DirectorySubTab; label: string; shortLabel: string; count: number }> = [
+    {
+      id: 'dinhxuan',
+      label: includeInLaws ? 'Đinh Xuân & Dâu/Rể' : 'Chính tộc Đinh Xuân',
+      shortLabel: includeInLaws ? 'ĐX & Dâu/Rể' : 'Chính tộc',
+      count: includeInLaws ? scopedCounts.dinhxuanWithInLaws : scopedCounts.dinhxuan,
+    },
+    { id: 'inlaws', label: 'Chỉ Dâu / Rể', shortLabel: 'Dâu / Rể', count: scopedCounts.inlaws },
+    { id: 'all', label: 'Tất cả (gồm ngoại)', shortLabel: 'Tất cả', count: scopedCounts.all },
   ];
-  if (outcome.tabCounts.isolated > 0) {
+  if (scopedCounts.isolated > 0 || subTab === 'isolated') {
     primaryTabs.push({
       id: 'isolated',
       label: 'Chưa gắn nhánh',
-      count: outcome.tabCounts.isolated,
+      shortLabel: 'Chưa nối',
+      count: scopedCounts.isolated,
     });
   }
 
+  const selectedTagName =
+    filter.tagId !== 'all' ? tags.find((t) => t.id === filter.tagId)?.name : null;
+
+  const { generationTotals } = outcome;
+  const clanGenerationCount = useMemo(
+    () => outcome.generationTable.filter((r) => !r.isExternal).length,
+    [outcome.generationTable]
+  );
+  const hasExternalGenRow = useMemo(
+    () => outcome.generationTable.some((r) => r.isExternal),
+    [outcome.generationTable]
+  );
+  const maxRowTotal = useMemo(
+    () => Math.max(1, ...outcome.generationTable.map((r) => r.total)),
+    [outcome.generationTable]
+  );
+
   return (
-    <section aria-labelledby="directory-heading" className="space-y-5">
-      {/* Compact Workspace Header */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1
-            id="directory-heading"
-            className="font-serif text-2xl sm:text-3xl font-semibold text-stone-900 tracking-tight"
+    <section aria-labelledby="directory-heading" className="w-full min-w-0 space-y-3.5 sm:space-y-4">
+      {/* ==================== ZONE 1: COMPACT ORGANIZED CONTROL HEADER ==================== */}
+      <div className="bg-white rounded-2xl border border-[#E7E2D8] shadow-xs p-2.5 sm:p-3.5 space-y-2.5">
+        {/* Row 1: Title + Status Switcher (Default: Còn sống) + Clan Group Tabs */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+          <div className="flex items-center justify-between lg:justify-start gap-2.5 min-w-0">
+            <div className="flex items-baseline gap-2 min-w-0">
+              <h1
+                id="directory-heading"
+                className="font-serif text-lg sm:text-xl font-semibold text-stone-900 tracking-tight truncate"
+              >
+                Danh bạ toàn họ
+              </h1>
+              <span className="text-xs text-stone-500 tabular-nums shrink-0">
+                <strong className="font-semibold text-emerald-950">
+                  {outcome.finalMembers.length}
+                </strong>
+                {' / '}
+                {activeMembers.length}
+              </span>
+            </div>
+
+            {/* Compact 3-way Living / All / Deceased Switcher */}
+            <div
+              role="group"
+              aria-label="Trạng thái còn sống hoặc đã mất"
+              className="inline-flex items-center p-0.5 rounded-lg bg-[#FAF8F4] border border-[#EFECE4] shrink-0"
+            >
+              {(
+                [
+                  { id: 'living', label: 'Sống', title: 'Chỉ người còn sống (mặc định)' },
+                  { id: 'all', label: 'Tất cả', title: 'Cả còn sống và tiên tổ đã mất' },
+                  { id: 'deceased', label: 'Mất', title: 'Chỉ tiên tổ đã khuất' },
+                ] as const
+              ).map((st) => {
+                const active = filter.status === st.id;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    title={st.title}
+                    data-testid={`status-pill-${st.id}`}
+                    onClick={() =>
+                      onFilterChange({
+                        ...filter,
+                        subTab: st.id === 'deceased' && subTab === 'living' ? 'dinhxuan' : subTab,
+                        status: st.id,
+                        drillGenerationKey: null,
+                        drillStatus: 'all',
+                        drillGender: 'all',
+                      })
+                    }
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer min-h-[28px] ${
+                      active
+                        ? 'bg-emerald-900 text-white shadow-xs'
+                        : 'text-stone-600 hover:bg-white hover:text-stone-900'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Phân nhóm danh bạ dòng họ"
+            className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full p-0.5 rounded-xl bg-[#FAF8F4] border border-[#EFECE4]"
           >
-            Danh bạ toàn họ
-          </h1>
-          <p className="text-xs sm:text-sm text-stone-500 mt-0.5 tabular-nums">
-            Hiển thị <strong className="font-semibold text-stone-800">{outcome.finalMembers.length}</strong> /{' '}
-            {activeMembers.length} hồ sơ · Nhấn vào thành viên để xem nhanh
-          </p>
+            {primaryTabs.map((t) => {
+              const active = subTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`subtab-${t.id}`}
+                  onClick={() => handleChangeSubTab(t.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer min-h-[34px] ${
+                    active
+                      ? 'bg-emerald-950 text-white shadow-xs'
+                      : 'text-stone-600 hover:bg-white hover:text-stone-950'
+                  }`}
+                >
+                  <span className="sm:hidden">{t.shortLabel}</span>
+                  <span className="hidden sm:inline">{t.label}</span>
+                  <span
+                    className={`font-mono text-[10.5px] tabular-nums ${
+                      active ? 'text-emerald-200' : 'text-stone-400'
+                    }`}
+                  >
+                    {t.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Row 2: Strictly 1 Slim Primary Bar (Smart Search + Bảng theo Đời + Bộ lọc Drawer Trigger) */}
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="relative flex-1 min-w-0">
+            <label htmlFor="member-search" className="sr-only">
+              Tìm kiếm thông minh trong danh bạ
+            </label>
+            <Search
+              className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              id="member-search"
+              type="text"
+              enterKeyHint="search"
+              autoComplete="off"
+              value={filter.search}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
+              onKeyDown={handleDirSearchKeyDown}
+              onChange={(e) => {
+                onFilterChange({ ...filter, search: e.target.value });
+                setSearchFocused(true);
+              }}
+              placeholder='Tìm tên, "đời 14", "vợ...", SĐT, Gmail...'
+              className="w-full min-h-[40px] pl-9 pr-8 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#E7E2D8] text-xs sm:text-sm text-stone-900 placeholder:text-stone-400 focus:bg-white focus:outline-none focus:border-emerald-900 transition-colors"
+            />
+            {filter.search && (
+              <button
+                type="button"
+                onClick={() => onFilterChange({ ...filter, search: '' })}
+                aria-label="Xóa từ khóa lọc"
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center text-stone-400 hover:text-stone-700 hover:bg-stone-200/70 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+
+            {/* Empty Focus: Recent searches & smart quick chips */}
+            {searchFocused && !filter.search.trim() && (
+              <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white border border-[#DCD6CA] rounded-xl shadow-lg p-3 space-y-2.5">
+                {recentSearches.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[10.5px] font-semibold uppercase tracking-wider text-stone-500 inline-flex items-center gap-1">
+                      <History className="w-3 h-3" aria-hidden="true" />
+                      <span>Gần đây</span>
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {recentSearches.map((item) => (
+                        <button
+                          key={item}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            onFilterChange({ ...filter, search: item });
+                            setSearchFocused(false);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#E6E1D6] bg-[#FAF8F4] text-xs text-stone-700 hover:border-emerald-900/40 cursor-pointer"
+                        >
+                          <Clock className="w-3 h-3 text-stone-400" aria-hidden="true" />
+                          <span>{item}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <p className="text-[10.5px] font-semibold uppercase tracking-wider text-stone-500 inline-flex items-center gap-1">
+                    <Sparkles className="w-3 h-3 text-emerald-900" aria-hidden="true" />
+                    <span>Gợi ý lọc nhanh</span>
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {quickChips.slice(0, 5).map((chip) => (
+                      <button
+                        key={chip.query}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          onFilterChange({ ...filter, search: chip.query });
+                          setRecentSearches(saveRecentSearch(chip.query));
+                          setSearchFocused(false);
+                        }}
+                        className="px-2 py-1 rounded-md border border-[#E6E1D6] bg-white text-xs text-stone-700 hover:bg-emerald-950/[0.04] hover:border-emerald-900/40 cursor-pointer"
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Relevance-Ranked Smart Suggestions Dropdown */}
+            {searchSuggestions.length > 0 && (
+              <div
+                role="listbox"
+                aria-label="Gợi ý nhanh"
+                className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white border border-[#DCD6CA] rounded-xl shadow-lg overflow-hidden divide-y divide-[#EFECE4] max-h-80 overflow-y-auto"
+              >
+                {searchSuggestions.map(({ member, matchReason, highlightTerms }, idx) => {
+                  const doiLabel =
+                    lineageMap[member.id]?.doiLabel ??
+                    (hasDinhXuanClan ? 'Hệ bên ngoại / Thông gia' : `Đời ${member.generation}`);
+                  const parentLine = formatParentSummaryLine(member, memberById);
+                  const isActive = idx === activeSuggestIdx;
+                  return (
+                    <div
+                      key={member.id}
+                      onMouseEnter={() => setActiveSuggestIdx(idx)}
+                      className={`flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors ${
+                        isActive ? 'bg-emerald-50/75' : 'hover:bg-[#FAF8F4]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleSelectSuggestion(member.id);
+                        }}
+                        className="flex items-center gap-2.5 text-left min-w-0 flex-1 cursor-pointer"
+                      >
+                        <MemberAvatar member={member} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-sm font-semibold text-stone-900 truncate">
+                              <HighlightedText
+                                text={member.fullName}
+                                query={
+                                  highlightTerms.length > 0
+                                    ? highlightTerms
+                                    : parsedSearchQuery.textTokens
+                                }
+                              />
+                            </span>
+                            {member.id === myMemberId && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-900 text-white shrink-0">
+                                Tôi
+                              </span>
+                            )}
+                            <span className="text-[10.5px] font-medium text-amber-900 shrink-0">
+                              {doiLabel}
+                            </span>
+                          </div>
+                          {matchReason && (
+                            <p className="text-[11px] font-medium text-sky-900 truncate">
+                              {matchReason}
+                            </p>
+                          )}
+                          <p className="text-[11.5px] text-stone-500 truncate tabular-nums">
+                            {parentLine ? `${parentLine} · ` : ''}
+                            {member.birthYear ? `SN ${member.birthYear}` : member.branch}
+                            {member.province ? ` · ${member.province}` : ''}
+                          </p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          onOpenTree(member.id);
+                        }}
+                        className="text-xs font-medium text-emerald-900 hover:underline whitespace-nowrap shrink-0 px-2 py-1 cursor-pointer"
+                      >
+                        Xem cây
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Primary Action 1: Bảng theo Đời */}
           <button
             type="button"
             data-testid="toggle-gen-table-btn"
             onClick={() => setShowGenTable((v) => !v)}
             aria-expanded={showGenTable}
-            className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+            className={`shrink-0 inline-flex items-center gap-1.5 min-h-[40px] px-2.5 sm:px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
               showGenTable || hasDrill
-                ? 'border-emerald-900 bg-emerald-900 text-white'
-                : 'border-[#DCD6CA] bg-white text-stone-700 hover:border-emerald-900/40'
+                ? 'border-emerald-950 bg-emerald-950 text-white shadow-xs'
+                : 'border-[#E7E2D8] bg-white text-stone-800 hover:bg-[#FAF8F4]'
             }`}
           >
-            <Table2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Bảng theo Đời ({outcome.generationTable.length})</span>
+            <Table2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="sm:hidden">Bảng Đời</span>
+            <span className="hidden sm:inline">
+              Bảng theo Đời ({clanGenerationCount}
+              {hasExternalGenRow ? '+1' : ''})
+            </span>
             {showGenTable ? (
-              <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+              <ChevronUp className="w-3.5 h-3.5 hidden sm:inline" aria-hidden="true" />
             ) : (
-              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+              <ChevronDown className="w-3.5 h-3.5 hidden sm:inline" aria-hidden="true" />
             )}
           </button>
 
+          {/* Primary Action 2: Unified Partitioned Bộ lọc Drawer */}
           <button
             type="button"
-            onClick={() => setShowAdvanced((v) => !v)}
-            aria-expanded={showAdvanced}
-            className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
-              showAdvanced || advancedActiveCount > 0
-                ? 'border-emerald-900/40 bg-emerald-950/[0.06] text-emerald-950'
-                : 'border-[#DCD6CA] bg-white text-stone-700 hover:border-emerald-900/40'
+            data-testid="directory-filters-toggle"
+            onClick={() => setShowFiltersSheet((v) => !v)}
+            aria-expanded={showFiltersSheet}
+            className={`shrink-0 inline-flex items-center gap-1.5 min-h-[40px] px-2.5 sm:px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+              showFiltersSheet || drawerActiveCount > 0
+                ? 'border-emerald-900 bg-emerald-950/[0.07] text-emerald-950'
+                : 'border-[#E7E2D8] bg-white text-stone-800 hover:bg-[#FAF8F4]'
             }`}
           >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-            <span>
-              Lọc nâng cao{advancedActiveCount > 0 ? ` (${advancedActiveCount})` : ''}
-            </span>
+            <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+            <span>Bộ lọc</span>
+            {drawerActiveCount > 0 && (
+              <span className="w-4 h-4 rounded-full bg-emerald-900 text-white text-[10px] font-bold inline-flex items-center justify-center">
+                {drawerActiveCount}
+              </span>
+            )}
           </button>
-
-          {hasActiveFilter && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="inline-flex items-center gap-1 min-h-[38px] px-2 text-xs font-medium text-amber-900 hover:underline whitespace-nowrap cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Xóa lọc</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Sub-Tabs Strip + Include In-Laws Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="tablist"
-          aria-label="Phân nhóm danh bạ dòng họ"
-          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 max-w-full"
-        >
-          {primaryTabs.map((t) => {
-            const active = subTab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`subtab-${t.id}`}
-                onClick={() => handleChangeSubTab(t.id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer min-h-[38px] ${
-                  active
-                    ? 'bg-emerald-900 text-white'
-                    : 'bg-white border border-[#E7E2D8] text-stone-700 hover:border-emerald-900/40 hover:text-stone-950'
-                }`}
-              >
-                <span>{t.label}</span>
-                <span
-                  className={`font-mono text-[11px] tabular-nums ${
-                    active ? 'text-emerald-100' : 'text-stone-400'
-                  }`}
-                >
-                  {t.count}
-                </span>
-              </button>
-            );
-          })}
         </div>
 
-        {subTab === 'dinhxuan' && outcome.tabCounts.inlaws > 0 && (
-          <label className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-stone-600 cursor-pointer select-none whitespace-nowrap">
-            <input
-              type="checkbox"
-              checked={includeInLaws}
-              onChange={(e) =>
-                onFilterChange({
-                  ...filter,
-                  includeInLaws: e.target.checked,
-                })
-              }
-              className="w-4 h-4 rounded border-stone-300 accent-emerald-900"
-            />
-            <span>Gồm dâu/rể (+{outcome.tabCounts.inlaws})</span>
-          </label>
-        )}
-      </div>
-
-      {/* Unified Primary Filter Bar */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-        <div className="md:col-span-5 relative">
-          <label htmlFor="member-search" className="sr-only">
-            Tìm kiếm thông minh trong danh bạ
-          </label>
-          <Search
-            className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-            aria-hidden="true"
-          />
-          <input
-            id="member-search"
-            type="text"
-            enterKeyHint="search"
-            autoComplete="off"
-            value={filter.search}
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
-            onKeyDown={handleDirSearchKeyDown}
-            onChange={(e) => {
-              onFilterChange({ ...filter, search: e.target.value });
-              setSearchFocused(true);
-            }}
-            placeholder='Tìm tên, viết tắt, "đời 5", "vợ...", SĐT, Gmail...'
-            className="w-full min-h-[42px] pl-10 pr-9 py-2 rounded-xl bg-white border border-[#DCD6CA] text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-emerald-900"
-          />
-          {filter.search && (
-            <button
-              type="button"
-              onClick={() => onFilterChange({ ...filter, search: '' })}
-              aria-label="Xóa từ khóa lọc"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center text-stone-400 hover:text-stone-700 hover:bg-stone-100 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          )}
-
-          {/* Empty Focus: Recent searches & smart quick chips */}
-          {searchFocused && !filter.search.trim() && (
-            <div className="absolute left-0 right-0 top-full mt-1.5 z-20 bg-white border border-[#DCD6CA] rounded-xl shadow-lg p-3 space-y-2.5">
-              {recentSearches.length > 0 && (
-                <div className="space-y-1.5">
-                  <p className="text-[10.5px] font-semibold uppercase tracking-wider text-stone-500 inline-flex items-center gap-1">
-                    <History className="w-3 h-3" aria-hidden="true" />
-                    <span>Gần đây</span>
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {recentSearches.map((item) => (
-                      <button
-                        key={item}
-                        type="button"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          onFilterChange({ ...filter, search: item });
-                          setSearchFocused(false);
-                        }}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#E6E1D6] bg-[#FAF8F4] text-xs text-stone-700 hover:border-emerald-900/40 cursor-pointer"
-                      >
-                        <Clock className="w-3 h-3 text-stone-400" aria-hidden="true" />
-                        <span>{item}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <div className="space-y-1.5">
-                <p className="text-[10.5px] font-semibold uppercase tracking-wider text-stone-500 inline-flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-emerald-900" aria-hidden="true" />
-                  <span>Gợi ý lọc nhanh</span>
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {quickChips.slice(0, 5).map((chip) => (
-                    <button
-                      key={chip.query}
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        onFilterChange({ ...filter, search: chip.query });
-                        setRecentSearches(saveRecentSearch(chip.query));
-                        setSearchFocused(false);
-                      }}
-                      className="px-2 py-1 rounded-md border border-[#E6E1D6] bg-white text-xs text-stone-700 hover:bg-emerald-950/[0.04] hover:border-emerald-900/40 cursor-pointer"
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Relevance-Ranked Smart Suggestions Dropdown */}
-          {searchSuggestions.length > 0 && (
-            <div
-              role="listbox"
-              aria-label="Gợi ý nhanh"
-              className="absolute left-0 right-0 top-full mt-1.5 z-20 bg-white border border-[#DCD6CA] rounded-xl shadow-lg overflow-hidden divide-y divide-[#EFECE4] max-h-80 overflow-y-auto"
-            >
-              {searchSuggestions.map(({ member, matchReason, highlightTerms }, idx) => {
-                const doiLabel = lineageMap[member.id]?.doiLabel ?? `Đời ${member.generation}`;
-                const parentLine = formatParentSummaryLine(member, memberById);
-                const isActive = idx === activeSuggestIdx;
-                return (
-                  <div
-                    key={member.id}
-                    onMouseEnter={() => setActiveSuggestIdx(idx)}
-                    className={`flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors ${
-                      isActive ? 'bg-emerald-50/75' : 'hover:bg-[#FAF8F4]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        handleSelectSuggestion(member.id);
-                      }}
-                      className="flex items-center gap-2.5 text-left min-w-0 flex-1 cursor-pointer"
-                    >
-                      <MemberAvatar member={member} size="sm" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-sm font-semibold text-stone-900 truncate">
-                            <HighlightedText
-                              text={member.fullName}
-                              query={highlightTerms.length > 0 ? highlightTerms : parsedSearchQuery.textTokens}
-                            />
-                          </span>
-                          {member.id === myMemberId && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-900 text-white shrink-0">
-                              Tôi
-                            </span>
-                          )}
-                          <span className="text-[10.5px] font-medium text-amber-900 shrink-0">
-                            {doiLabel}
-                          </span>
-                        </div>
-                        {matchReason && (
-                          <p className="text-[11px] font-medium text-sky-900 truncate">
-                            {matchReason}
-                          </p>
-                        )}
-                        <p className="text-[11.5px] text-stone-500 truncate tabular-nums">
-                          {parentLine ? `${parentLine} · ` : ''}
-                          {member.birthYear ? `SN ${member.birthYear}` : member.branch}
-                          {member.province ? ` · ${member.province}` : ''}
-                        </p>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        onOpenTree(member.id);
-                      }}
-                      className="text-xs font-medium text-emerald-900 hover:underline whitespace-nowrap shrink-0 px-2 py-1 cursor-pointer"
-                    >
-                      Xem cây
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {filter.search.trim() && parsedSearchQuery.chips.length > 0 && !searchFocused && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px]">
-              {parsedSearchQuery.chips.map((chip, idx) => (
+        {/* Quiet Active Filter Summary Chips (Only renders when extra filters or smart search chips exist) */}
+        {(drawerActiveCount > 0 ||
+          (filter.search.trim().length > 0 && parsedSearchQuery.chips.length > 0 && !searchFocused)) && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+            {filter.search.trim() &&
+              !searchFocused &&
+              parsedSearchQuery.chips.map((chip, idx) => (
                 <span
                   key={`${chip.kind}-${idx}`}
-                  className="px-1.5 py-0.5 rounded bg-emerald-950/[0.06] text-emerald-950 font-medium"
+                  className="px-2 py-0.5 rounded-full bg-emerald-950/[0.07] text-emerald-950 font-medium"
                 >
                   {chip.label}
                 </span>
               ))}
-            </div>
-          )}
-        </div>
 
-        <div className="md:col-span-2">
-          <label htmlFor="filter-generation" className="sr-only">
-            Lọc theo đời
-          </label>
-          <select
-            id="filter-generation"
-            value={filter.generation === 'all' ? 'all' : String(filter.generation)}
-            onChange={(e) =>
-              onFilterChange({
-                ...filter,
-                generation: e.target.value === 'all' ? 'all' : Number(e.target.value),
-                drillGenerationKey: null,
-              })
-            }
-            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-[#DCD6CA] text-sm text-stone-800 focus:outline-none focus:border-emerald-900"
-          >
-            <option value="all">Tất cả các đời</option>
-            {generations.map((g) => (
-              <option key={g} value={g}>
-                Đời thứ {g}
-              </option>
-            ))}
-          </select>
-        </div>
+            {filter.generation !== 'all' && (
+              <button
+                type="button"
+                onClick={() => onFilterChange({ ...filter, generation: 'all' })}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FAF8F4] border border-[#E7E2D8] text-stone-700 font-medium hover:border-stone-400 cursor-pointer"
+              >
+                <span>Đời {filter.generation}</span>
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
 
-        <div className="md:col-span-2">
-          <label htmlFor="filter-branch" className="sr-only">
-            Lọc theo chi nhánh
-          </label>
-          <select
-            id="filter-branch"
-            value={filter.branch}
-            onChange={(e) => onFilterChange({ ...filter, branch: e.target.value })}
-            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-[#DCD6CA] text-sm text-stone-800 focus:outline-none focus:border-emerald-900"
-          >
-            <option value="all">Tất cả chi nhánh</option>
-            {branches.map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
-          </select>
-        </div>
+            {filter.branch !== 'all' && (
+              <button
+                type="button"
+                onClick={() => onFilterChange({ ...filter, branch: 'all' })}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FAF8F4] border border-[#E7E2D8] text-stone-700 font-medium hover:border-stone-400 cursor-pointer"
+              >
+                <span>{filter.branch}</span>
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
 
-        <div
-          className="md:col-span-3 flex items-center p-1 rounded-xl bg-[#EFECE4] border border-[#E7E2D8]"
-          role="group"
-          aria-label="Lọc trạng thái"
-        >
-          {(
-            [
-              { id: 'all', label: 'Tất cả' },
-              { id: 'living', label: 'Còn sống' },
-              { id: 'deceased', label: 'Đã mất' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onFilterChange({ ...filter, status: item.id })}
-              className={`flex-1 min-h-[34px] px-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                filter.status === item.id
-                  ? 'bg-white text-stone-900 shadow-xs'
-                  : 'text-stone-600 hover:text-stone-900'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+            {filter.gender !== 'all' && (
+              <button
+                type="button"
+                onClick={() => onFilterChange({ ...filter, gender: 'all' })}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-900 font-medium cursor-pointer"
+              >
+                <span>{filter.gender === 'male' ? 'Nam' : 'Nữ'}</span>
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+
+            {selectedTagName && (
+              <button
+                type="button"
+                onClick={() => onFilterChange({ ...filter, tagId: 'all' })}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-950 font-medium cursor-pointer"
+              >
+                <span>Thẻ: {selectedTagName}</span>
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+
+            {filter.province !== 'all' && (
+              <button
+                type="button"
+                onClick={() => onFilterChange({ ...filter, province: 'all' })}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FAF8F4] border border-[#E7E2D8] text-stone-700 font-medium cursor-pointer"
+              >
+                <span>{filter.province}</span>
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+
+            {filter.onlyClanMemorial && (
+              <button
+                type="button"
+                onClick={() => onFilterChange({ ...filter, onlyClanMemorial: false })}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-950 font-medium cursor-pointer"
+              >
+                <span>Giỗ dòng họ</span>
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+
+            {subTab === 'dinhxuan' && !includeInLaws && (
+              <button
+                type="button"
+                onClick={() => onFilterChange({ ...filter, includeInLaws: true })}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-950 font-medium cursor-pointer"
+              >
+                <span>Chỉ Chính tộc (ẩn Dâu/Rể)</span>
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+
+            {hasAnyActiveFilter && (
+              <button
+                type="button"
+                onClick={() => resetFilters(false)}
+                className="px-2 py-0.5 font-semibold text-amber-900 hover:underline cursor-pointer"
+              >
+                Xóa lọc
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Collapsible Advanced Filter Drawer */}
-      {showAdvanced && (
-        <div className="bg-white border border-[#E7E2D8] rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
-          <div className="space-y-1">
-            <label htmlFor="filter-tag" className="block text-xs font-medium text-stone-600">
-              Thẻ phân loại
-            </label>
-            <select
-              id="filter-tag"
-              value={filter.tagId}
-              onChange={(e) => onFilterChange({ ...filter, tagId: e.target.value })}
-              className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#DCD6CA] text-sm text-stone-900"
-            >
-              <option value="all">Tất cả thẻ ({tags.length})</option>
-              {tags.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </div>
+      {/* ==================== ZONE 2: PARTITIONED FILTER SHEET (MOBILE BOTTOM SHEET / DESKTOP PANEL) ==================== */}
+      {showFiltersSheet && (
+        <div
+          className="fixed inset-0 z-50 sm:static sm:inset-auto sm:z-20 flex items-end sm:block bg-stone-950/40 sm:bg-transparent backdrop-blur-[1px] sm:backdrop-blur-none"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowFiltersSheet(false);
+          }}
+        >
+          <div className="w-full max-h-[82dvh] overflow-y-auto sm:max-h-none bg-white rounded-t-3xl sm:rounded-2xl border border-[#E7E2D8] shadow-xl sm:shadow-xs p-4 space-y-3.5">
+            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#EFECE4]">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-emerald-900" aria-hidden="true" />
+                <h2 className="text-sm font-bold text-stone-900">Bộ lọc &amp; Tùy chỉnh Danh bạ</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFiltersSheet(false)}
+                aria-label="Đóng bộ lọc"
+                className="w-8 h-8 rounded-full hover:bg-stone-100 inline-flex items-center justify-center text-stone-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
 
-          <div className="space-y-1">
-            <label htmlFor="filter-province" className="block text-xs font-medium text-stone-600">
-              Tỉnh / Thành phố
-            </label>
-            <select
-              id="filter-province"
-              value={filter.province}
-              onChange={(e) => onFilterChange({ ...filter, province: e.target.value })}
-              className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#DCD6CA] text-sm text-stone-900"
-            >
-              <option value="all">Tất cả tỉnh thành</option>
-              {provinces.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-          </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              {/* Group 1: Thế hệ, Chi nhánh & Thẻ */}
+              <div className="space-y-2.5">
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-stone-500">
+                  1. Thế hệ &amp; Chi nhánh
+                </p>
 
-          <div className="space-y-1">
-            <label htmlFor="filter-gender" className="block text-xs font-medium text-stone-600">
-              Giới tính
-            </label>
-            <select
-              id="filter-gender"
-              value={filter.gender}
-              onChange={(e) =>
-                onFilterChange({ ...filter, gender: e.target.value as Gender | 'all' })
-              }
-              className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#DCD6CA] text-sm text-stone-900"
-            >
-              <option value="all">Nam & Nữ</option>
-              <option value="male">Nam</option>
-              <option value="female">Nữ</option>
-            </select>
-          </div>
+                <div className="space-y-1">
+                  <label htmlFor="filter-generation" className="block font-medium text-stone-700">
+                    Lọc theo Đời
+                  </label>
+                  <select
+                    id="filter-generation"
+                    value={filter.generation === 'all' ? 'all' : String(filter.generation)}
+                    onChange={(e) =>
+                      onFilterChange({
+                        ...filter,
+                        generation: e.target.value === 'all' ? 'all' : Number(e.target.value),
+                        drillGenerationKey: null,
+                      })
+                    }
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#DCD6CA] text-xs sm:text-sm text-stone-900 focus:bg-white focus:border-emerald-900 focus:outline-none"
+                  >
+                    <option value="all">Tất cả các đời</option>
+                    {generations.map((g) => (
+                      <option key={g} value={g}>
+                        Đời thứ {g}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-          <label className="flex items-center gap-2.5 pt-4 sm:pt-5 text-xs font-medium text-stone-800 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={filter.onlyClanMemorial}
-              onChange={(e) =>
-                onFilterChange({ ...filter, onlyClanMemorial: e.target.checked })
-              }
-              className="w-4 h-4 rounded border-stone-300 accent-emerald-900"
-            />
-            <span>Chỉ hiện hồ sơ Giỗ dòng họ</span>
-          </label>
+                <div className="space-y-1">
+                  <label htmlFor="filter-branch" className="block font-medium text-stone-700">
+                    Chi nhánh
+                  </label>
+                  <select
+                    id="filter-branch"
+                    value={filter.branch}
+                    onChange={(e) => onFilterChange({ ...filter, branch: e.target.value })}
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#DCD6CA] text-xs sm:text-sm text-stone-900 focus:bg-white focus:border-emerald-900 focus:outline-none"
+                  >
+                    <option value="all">Tất cả chi nhánh</option>
+                    {branches.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="filter-tag" className="block font-medium text-stone-700">
+                    Thẻ phân loại
+                  </label>
+                  <select
+                    id="filter-tag"
+                    value={filter.tagId}
+                    onChange={(e) => onFilterChange({ ...filter, tagId: e.target.value })}
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#DCD6CA] text-xs sm:text-sm text-stone-900 focus:bg-white focus:border-emerald-900 focus:outline-none"
+                  >
+                    <option value="all">Tất cả thẻ ({tags.length})</option>
+                    {tags.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Group 2: Trạng thái & Giới tính */}
+              <div className="space-y-2.5">
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-stone-500">
+                  2. Trạng thái &amp; Giới tính
+                </p>
+
+                <div className="space-y-1">
+                  <span className="block font-medium text-stone-700">Trạng thái hồ sơ</span>
+                  <div
+                    className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#FAF8F4] border border-[#E7E2D8]"
+                    role="group"
+                    aria-label="Lọc trạng thái"
+                  >
+                    {(
+                      [
+                        { id: 'all', label: 'Tất cả' },
+                        { id: 'living', label: 'Còn sống' },
+                        { id: 'deceased', label: 'Đã mất' },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() =>
+                          onFilterChange({
+                            ...filter,
+                            subTab:
+                              item.id === 'deceased' && subTab === 'living' ? 'all' : subTab,
+                            status: item.id,
+                          })
+                        }
+                        className={`min-h-[34px] px-2 rounded-lg font-semibold transition-colors cursor-pointer ${
+                          filter.status === item.id
+                            ? 'bg-emerald-950 text-white shadow-xs'
+                            : 'text-stone-600 hover:bg-white'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="block font-medium text-stone-700">Giới tính</span>
+                  <div
+                    className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#FAF8F4] border border-[#E7E2D8]"
+                    role="group"
+                    aria-label="Lọc giới tính"
+                  >
+                    {(
+                      [
+                        { id: 'all', label: 'Nam & Nữ' },
+                        { id: 'male', label: 'Nam' },
+                        { id: 'female', label: 'Nữ' },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() =>
+                          onFilterChange({ ...filter, gender: item.id as Gender | 'all' })
+                        }
+                        className={`min-h-[34px] px-2 rounded-lg font-semibold transition-colors cursor-pointer ${
+                          filter.gender === item.id
+                            ? 'bg-emerald-950 text-white shadow-xs'
+                            : 'text-stone-600 hover:bg-white'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {subTab === 'dinhxuan' && outcome.tabCounts.inlaws > 0 && (
+                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#FAF8F4] border border-[#EFECE4] cursor-pointer">
+                    <span className="font-semibold text-stone-800">
+                      Gồm dâu / rể (+{outcome.tabCounts.inlaws})
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={includeInLaws}
+                      onChange={(e) =>
+                        onFilterChange({ ...filter, includeInLaws: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-emerald-900 rounded"
+                    />
+                  </label>
+                )}
+              </div>
+
+              {/* Group 3: Địa bàn, Sự kiện & Đặt lại */}
+              <div className="space-y-2.5">
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-stone-500">
+                  3. Địa bàn &amp; Thao tác
+                </p>
+
+                <div className="space-y-1">
+                  <label htmlFor="filter-province" className="block font-medium text-stone-700">
+                    Tỉnh / Thành phố
+                  </label>
+                  <select
+                    id="filter-province"
+                    value={filter.province}
+                    onChange={(e) => onFilterChange({ ...filter, province: e.target.value })}
+                    className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#DCD6CA] text-xs sm:text-sm text-stone-900 focus:bg-white focus:border-emerald-900 focus:outline-none"
+                  >
+                    <option value="all">Tất cả tỉnh thành</option>
+                    {provinces.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#FAF8F4] border border-[#EFECE4] cursor-pointer">
+                  <span className="font-semibold text-stone-800">Chỉ hiện hồ sơ Giỗ dòng họ</span>
+                  <input
+                    type="checkbox"
+                    checked={filter.onlyClanMemorial}
+                    onChange={(e) =>
+                      onFilterChange({ ...filter, onlyClanMemorial: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-amber-700 rounded"
+                  />
+                </label>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetFilters(true);
+                      setShowFiltersSheet(false);
+                    }}
+                    className="min-h-[38px] px-3 rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] hover:bg-stone-200/60 font-semibold text-stone-700 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Mặc định</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowFiltersSheet(false)}
+                    className="min-h-[38px] px-3 rounded-xl bg-emerald-950 hover:bg-emerald-900 text-white font-semibold cursor-pointer"
+                  >
+                    Áp dụng ({outcome.finalMembers.length})
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Collapsible Live Bảng theo Đời */}
+      {/* ==================== ZONE 3: DETAILED GAS-PARITY BẢNG THEO ĐỜI WITH INTERACTIVE TFOOT ==================== */}
       {showGenTable && outcome.generationTable.length > 0 && (
         <div
           data-testid="generation-table-panel"
-          className="bg-white border border-[#E7E2D8] rounded-2xl overflow-hidden"
+          className="bg-white border border-[#E7E2D8] rounded-2xl shadow-xs overflow-hidden"
         >
-          <div className="px-4 py-3 border-b border-[#EFECE4] bg-[#FAF8F4] flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-medium text-stone-600">
-              Bảng theo Đời ({outcome.layer1Base.length} hồ sơ) — bấm vào ô số để lọc nhanh danh sách bên dưới.
-            </p>
+          {/* Rich Summary Header */}
+          <div className="px-3.5 sm:px-4 py-2.5 border-b border-[#EFECE4] bg-[#FAF8F4] flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <p className="text-xs sm:text-sm font-semibold text-emerald-950 flex flex-wrap items-center gap-1.5">
+                <Table2 className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+                <span>
+                  Bảng thống kê theo Đời Dòng tộc ({clanGenerationCount} đời ·{' '}
+                  {generationTotals.total} hồ sơ)
+                </span>
+                {generationTotals.bloodCount > 0 && generationTotals.inLawCount > 0 && (
+                  <span className="text-[11px] font-medium text-stone-600 tabular-nums">
+                    ({generationTotals.bloodCount} chính tộc · {generationTotals.inLawCount} dâu/rể theo thế hệ)
+                  </span>
+                )}
+              </p>
+              <p className="text-[11px] text-stone-500">
+                Dâu/Rể tính theo thế hệ vợ/chồng Đinh Xuân; hệ bên ngoại tách riêng, không tính vào Đời Dòng tộc. Bấm ô số để lọc nhanh.
+              </p>
+            </div>
             {hasDrill && (
               <button
                 type="button"
                 onClick={clearDrill}
-                className="text-xs font-medium text-amber-900 hover:underline cursor-pointer"
+                className="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200/80 text-xs font-semibold text-amber-950 cursor-pointer"
               >
-                Bỏ chọn ô đang lọc
+                Bỏ chọn ô đang lọc ×
               </button>
             )}
           </div>
+
           <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead>
-                <tr className="border-b border-[#EFECE4] text-xs font-medium text-stone-500">
-                  <th className="py-2.5 px-4">Thế hệ</th>
-                  <th className="py-2.5 px-4 text-right">Tổng</th>
-                  <th className="py-2.5 px-4 text-right">Còn sống</th>
-                  <th className="py-2.5 px-4 text-right">Đã mất</th>
+            <table className="w-full text-xs sm:text-sm text-left">
+              <thead className="bg-emerald-50/85 text-emerald-950 text-[11px] sm:text-xs uppercase tracking-wide border-b border-emerald-200/70">
+                <tr>
+                  <th className="py-2.5 px-2.5 sm:px-4 font-bold">Đời / Thế hệ</th>
+                  <th className="py-2.5 px-1.5 sm:px-3 text-center font-bold">Tổng</th>
+                  <th className="py-2.5 px-1.5 sm:px-3 text-center font-bold text-sky-900">Nam</th>
+                  <th className="py-2.5 px-1.5 sm:px-3 text-center font-bold text-rose-900">Nữ</th>
+                  <th className="py-2.5 px-1.5 sm:px-3 text-center font-bold text-emerald-900">
+                    Sống
+                  </th>
+                  <th className="py-2.5 px-1.5 sm:px-3 text-center font-bold text-stone-600">
+                    Mất
+                  </th>
+                  <th className="hidden lg:table-cell py-2.5 px-2.5 text-center font-bold text-amber-950">
+                    ĐX / D-R
+                  </th>
+                  <th className="hidden md:table-cell py-2.5 px-3 text-right font-bold text-stone-600">
+                    Cơ cấu Nam / Nữ
+                  </th>
                 </tr>
               </thead>
+
               <tbody className="divide-y divide-[#EFECE4] tabular-nums">
                 {outcome.generationTable.map((row) => {
-                  const isTotalActive = drillGen === row.generationKey && drillStatus === 'all';
-                  const isLivingActive =
-                    drillGen === row.generationKey && drillStatus === 'living';
-                  const isDeceasedActive =
-                    drillGen === row.generationKey && drillStatus === 'deceased';
+                  const rowIsActive = drillGen === row.generationKey;
+                  const maleWidthPct = Math.round((row.male / maxRowTotal) * 100);
+                  const femaleWidthPct = Math.round((row.female / maxRowTotal) * 100);
+
                   return (
-                    <tr key={row.generationKey} className="hover:bg-[#FAF8F4]/80">
-                      <td className="py-2.5 px-4 font-medium text-stone-900 whitespace-nowrap">
-                        <span>{row.label}</span>
-                        {row.hasMe && (
-                          <span className="ml-2 text-xs font-medium text-amber-900">
-                            ★ Tôi ở đây
+                    <tr
+                      key={row.generationKey}
+                      className={`transition-colors ${
+                        rowIsActive
+                          ? 'bg-amber-50/75'
+                          : row.isExternal
+                            ? 'bg-stone-50/90 hover:bg-stone-100/70'
+                            : row.hasMe
+                              ? 'bg-emerald-50/45 hover:bg-emerald-50/80'
+                              : 'hover:bg-[#FAF8F4]'
+                      }`}
+                    >
+                      {/* Đời */}
+                      <td
+                        className={`py-2 px-2.5 sm:px-4 font-bold ${
+                          row.isExternal ? 'text-stone-600' : 'text-emerald-950'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectDoiCell(row.generationKey, 'all', 'all')}
+                          className="inline-flex flex-wrap items-center gap-1.5 text-left hover:underline cursor-pointer"
+                        >
+                          <span className={row.isExternal ? 'text-xs font-semibold' : 'whitespace-nowrap'}>
+                            {row.label}
                           </span>
-                        )}
+                          {row.hasMe && (
+                            <span
+                              title="Hồ sơ của bạn thuộc thế hệ này"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-800 text-white text-[10px] font-bold leading-none whitespace-nowrap"
+                            >
+                              <Star
+                                className="w-2.5 h-2.5 text-amber-300 fill-amber-300"
+                                aria-hidden="true"
+                              />
+                              <span>Tôi ở đây</span>
+                            </span>
+                          )}
+                          {rowIsActive && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-stone-950 text-[9.5px] font-bold leading-none whitespace-nowrap">
+                              Đang lọc
+                            </span>
+                          )}
+                        </button>
                       </td>
-                      <td className="py-1.5 px-4 text-right">
+
+                      {/* Tổng */}
+                      <td className="py-1.5 px-1.5 sm:px-3 text-center">
                         <button
                           type="button"
                           data-testid={`gen-cell-${row.generationKey}-all`}
-                          onClick={() => handleDrillCell(row.generationKey, 'all')}
-                          className={`px-2.5 py-1 rounded-md font-mono text-xs font-semibold transition-colors cursor-pointer ${
-                            isTotalActive
-                              ? 'bg-emerald-900 text-white'
-                              : 'text-stone-800 hover:bg-stone-200/70'
+                          onClick={() => handleSelectDoiCell(row.generationKey, 'all', 'all')}
+                          className={`min-w-[30px] px-2 py-1 rounded-lg font-mono text-xs font-extrabold transition-colors cursor-pointer ${
+                            isDoiCellActive(row.generationKey, 'all', 'all')
+                              ? 'bg-emerald-900 text-white ring-2 ring-emerald-400/70'
+                              : 'bg-stone-100 hover:bg-emerald-100 text-stone-900'
                           }`}
                         >
                           {row.total}
                         </button>
                       </td>
-                      <td className="py-1.5 px-4 text-right">
+
+                      {/* Nam */}
+                      <td className="py-1.5 px-1.5 sm:px-3 text-center">
+                        <button
+                          type="button"
+                          disabled={row.male === 0}
+                          data-testid={`gen-cell-${row.generationKey}-male`}
+                          onClick={() => handleSelectDoiCell(row.generationKey, 'gender', 'male')}
+                          className={`min-w-[28px] px-2 py-1 rounded-lg font-mono text-xs font-bold transition-colors cursor-pointer disabled:bg-transparent disabled:text-stone-300 disabled:cursor-default ${
+                            isDoiCellActive(row.generationKey, 'gender', 'male')
+                              ? 'bg-sky-700 text-white ring-2 ring-sky-300'
+                              : 'bg-sky-50 hover:bg-sky-100 text-sky-800'
+                          }`}
+                        >
+                          {row.male}
+                        </button>
+                      </td>
+
+                      {/* Nữ */}
+                      <td className="py-1.5 px-1.5 sm:px-3 text-center">
+                        <button
+                          type="button"
+                          disabled={row.female === 0}
+                          data-testid={`gen-cell-${row.generationKey}-female`}
+                          onClick={() => handleSelectDoiCell(row.generationKey, 'gender', 'female')}
+                          className={`min-w-[28px] px-2 py-1 rounded-lg font-mono text-xs font-bold transition-colors cursor-pointer disabled:bg-transparent disabled:text-stone-300 disabled:cursor-default ${
+                            isDoiCellActive(row.generationKey, 'gender', 'female')
+                              ? 'bg-rose-700 text-white ring-2 ring-rose-300'
+                              : 'bg-rose-50 hover:bg-rose-100 text-rose-800'
+                          }`}
+                        >
+                          {row.female}
+                        </button>
+                      </td>
+
+                      {/* Còn sống */}
+                      <td className="py-1.5 px-1.5 sm:px-3 text-center">
                         <button
                           type="button"
                           disabled={row.living === 0}
                           data-testid={`gen-cell-${row.generationKey}-living`}
-                          onClick={() => handleDrillCell(row.generationKey, 'living')}
-                          className={`px-2.5 py-1 rounded-md font-mono text-xs font-semibold transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default ${
-                            isLivingActive
-                              ? 'bg-emerald-900 text-white'
-                              : 'text-emerald-900 hover:bg-emerald-50'
+                          onClick={() => handleSelectDoiCell(row.generationKey, 'status', 'living')}
+                          className={`min-w-[28px] px-2 py-1 rounded-lg font-mono text-xs font-bold transition-colors cursor-pointer disabled:bg-transparent disabled:text-stone-300 disabled:cursor-default ${
+                            isDoiCellActive(row.generationKey, 'status', 'living')
+                              ? 'bg-emerald-700 text-white ring-2 ring-emerald-300'
+                              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
                           }`}
                         >
                           {row.living}
                         </button>
                       </td>
-                      <td className="py-1.5 px-4 text-right">
+
+                      {/* Đã mất */}
+                      <td className="py-1.5 px-1.5 sm:px-3 text-center">
                         <button
                           type="button"
                           disabled={row.deceased === 0}
                           data-testid={`gen-cell-${row.generationKey}-deceased`}
-                          onClick={() => handleDrillCell(row.generationKey, 'deceased')}
-                          className={`px-2.5 py-1 rounded-md font-mono text-xs font-semibold transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default ${
-                            isDeceasedActive
-                              ? 'bg-amber-900 text-white'
-                              : 'text-stone-600 hover:bg-stone-200/70'
+                          onClick={() =>
+                            handleSelectDoiCell(row.generationKey, 'status', 'deceased')
+                          }
+                          className={`min-w-[28px] px-2 py-1 rounded-lg font-mono text-xs font-bold transition-colors cursor-pointer disabled:bg-transparent disabled:text-stone-300 disabled:cursor-default ${
+                            isDoiCellActive(row.generationKey, 'status', 'deceased')
+                              ? 'bg-stone-800 text-white ring-2 ring-stone-400'
+                              : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
                           }`}
                         >
                           {row.deceased}
                         </button>
                       </td>
+
+                      {/* ĐX / Dâu-Rể breakdown (desktop lg+) */}
+                      <td className="hidden lg:table-cell py-2 px-2.5 text-center text-[11px] font-mono text-stone-600 whitespace-nowrap">
+                        {row.isExternal ? (
+                          <span className="text-stone-400">Bên ngoại</span>
+                        ) : (
+                          <span>
+                            <strong className="text-emerald-950">{row.bloodCount}</strong>
+                            <span className="text-stone-400 mx-0.5">/</span>
+                            <span className="text-amber-900 font-semibold">{row.inLawCount}</span>
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Visual Proportion Bar (GAS style, desktop md+) */}
+                      <td className="hidden md:table-cell py-2 px-3">
+                        <div className="flex items-center justify-end gap-2">
+                          <div className="w-24 h-2 rounded-full bg-stone-100 overflow-hidden flex">
+                            {row.male > 0 && (
+                              <div
+                                className="h-full bg-sky-500/85"
+                                style={{ width: `${maleWidthPct}%` }}
+                                title={`Nam: ${row.male}`}
+                              />
+                            )}
+                            {row.female > 0 && (
+                              <div
+                                className="h-full bg-rose-400/85"
+                                style={{ width: `${femaleWidthPct}%` }}
+                                title={`Nữ: ${row.female}`}
+                              />
+                            )}
+                          </div>
+                          <span className="text-[11px] font-mono text-stone-500 w-9 text-right">
+                            {row.sharePercent}%
+                          </span>
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}
               </tbody>
+
+              {/* GAS-Parity Interactive Footer Total Row (<tfoot>) */}
+              <tfoot
+                data-testid="gen-total-row"
+                className="bg-emerald-50/95 border-t-2 border-emerald-200 tabular-nums"
+              >
+                <tr>
+                  <td className="py-2.5 px-2.5 sm:px-4 font-extrabold text-emerald-950 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectDoiCell(null, 'all', 'all')}
+                      title="Bấm để bỏ lọc Đời và xem toàn bộ danh sách hiện tại"
+                      className="hover:underline text-left cursor-pointer"
+                    >
+                      Tổng cộng ({clanGenerationCount} đời{hasExternalGenRow ? ' + ngoại' : ''})
+                    </button>
+                  </td>
+                  <td className="py-2 px-1.5 sm:px-3 text-center">
+                    <button
+                      type="button"
+                      data-testid="gen-total-all"
+                      onClick={() => handleSelectDoiCell(null, 'all', 'all')}
+                      className={`min-w-[30px] px-2 py-1 rounded-lg font-mono text-xs font-extrabold transition-colors cursor-pointer ${
+                        isDoiCellActive(null, 'all', 'all')
+                          ? 'bg-emerald-950 text-white'
+                          : 'bg-emerald-200/80 hover:bg-emerald-300 text-emerald-950'
+                      }`}
+                    >
+                      {generationTotals.total}
+                    </button>
+                  </td>
+                  <td className="py-2 px-1.5 sm:px-3 text-center">
+                    <button
+                      type="button"
+                      data-testid="gen-total-male"
+                      disabled={generationTotals.male === 0}
+                      onClick={() => handleSelectDoiCell(null, 'gender', 'male')}
+                      className={`min-w-[28px] px-2 py-1 rounded-lg font-mono text-xs font-extrabold transition-colors cursor-pointer disabled:bg-transparent disabled:text-stone-300 disabled:cursor-default ${
+                        isDoiCellActive(null, 'gender', 'male')
+                          ? 'bg-sky-700 text-white ring-2 ring-sky-300'
+                          : 'bg-sky-100 hover:bg-sky-200 text-sky-950'
+                      }`}
+                    >
+                      {generationTotals.male}
+                    </button>
+                  </td>
+                  <td className="py-2 px-1.5 sm:px-3 text-center">
+                    <button
+                      type="button"
+                      data-testid="gen-total-female"
+                      disabled={generationTotals.female === 0}
+                      onClick={() => handleSelectDoiCell(null, 'gender', 'female')}
+                      className={`min-w-[28px] px-2 py-1 rounded-lg font-mono text-xs font-extrabold transition-colors cursor-pointer disabled:bg-transparent disabled:text-stone-300 disabled:cursor-default ${
+                        isDoiCellActive(null, 'gender', 'female')
+                          ? 'bg-rose-700 text-white ring-2 ring-rose-300'
+                          : 'bg-rose-100 hover:bg-rose-200 text-rose-950'
+                      }`}
+                    >
+                      {generationTotals.female}
+                    </button>
+                  </td>
+                  <td className="py-2 px-1.5 sm:px-3 text-center">
+                    <button
+                      type="button"
+                      data-testid="gen-total-living"
+                      disabled={generationTotals.living === 0}
+                      onClick={() => handleSelectDoiCell(null, 'status', 'living')}
+                      className={`min-w-[28px] px-2 py-1 rounded-lg font-mono text-xs font-extrabold transition-colors cursor-pointer disabled:bg-transparent disabled:text-stone-300 disabled:cursor-default ${
+                        isDoiCellActive(null, 'status', 'living')
+                          ? 'bg-emerald-700 text-white ring-2 ring-emerald-300'
+                          : 'bg-emerald-200/75 hover:bg-emerald-300 text-emerald-950'
+                      }`}
+                    >
+                      {generationTotals.living}
+                    </button>
+                  </td>
+                  <td className="py-2 px-1.5 sm:px-3 text-center">
+                    <button
+                      type="button"
+                      data-testid="gen-total-deceased"
+                      disabled={generationTotals.deceased === 0}
+                      onClick={() => handleSelectDoiCell(null, 'status', 'deceased')}
+                      className={`min-w-[28px] px-2 py-1 rounded-lg font-mono text-xs font-extrabold transition-colors cursor-pointer disabled:bg-transparent disabled:text-stone-300 disabled:cursor-default ${
+                        isDoiCellActive(null, 'status', 'deceased')
+                          ? 'bg-stone-800 text-white ring-2 ring-stone-400'
+                          : 'bg-stone-200 hover:bg-stone-300 text-stone-800'
+                      }`}
+                    >
+                      {generationTotals.deceased}
+                    </button>
+                  </td>
+                  <td className="hidden lg:table-cell py-2 px-2.5 text-center text-[11px] font-mono font-bold whitespace-nowrap">
+                    <span className="text-emerald-950">{generationTotals.bloodCount}</span>
+                    <span className="text-stone-400 mx-0.5">/</span>
+                    <span className="text-amber-900">{generationTotals.inLawCount}</span>
+                  </td>
+                  <td className="hidden md:table-cell py-2 px-3 text-right text-[11px] font-semibold text-emerald-950">
+                    {generationTotals.livingRate}% còn sống
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </div>
@@ -882,12 +1439,19 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
       {hasDrill && (
         <div
           data-testid="active-drill-bar"
-          className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-emerald-950/[0.05] border border-emerald-900/15 text-xs sm:text-sm text-emerald-950"
+          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-950/[0.05] border border-emerald-900/15 text-xs sm:text-sm text-emerald-950"
         >
           <span>
-            Đang xem theo Bảng Đời:{' '}
+            Đang lọc từ Bảng Đời:{' '}
             <strong>
-              {drillGen === 'unknown' ? 'Chưa rõ đời' : drillGen ? `Đời ${drillGen}` : 'Mọi đời'}
+              {drillGen === 'external'
+                ? 'Hệ bên ngoại / Không tính Đời ĐX'
+                : drillGen === 'unknown'
+                  ? 'Chưa rõ đời'
+                  : drillGen
+                    ? `Đời ${drillGen}`
+                    : 'Mọi đời'}
+              {drillGender === 'male' ? ' · Nam' : drillGender === 'female' ? ' · Nữ' : ''}
               {drillStatus === 'living'
                 ? ' · Còn sống'
                 : drillStatus === 'deceased'
@@ -899,7 +1463,7 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
           <button
             type="button"
             onClick={clearDrill}
-            className="font-medium text-emerald-900 hover:underline cursor-pointer"
+            className="font-semibold text-emerald-900 hover:underline cursor-pointer"
           >
             Bỏ lọc bảng ×
           </button>
@@ -938,19 +1502,19 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-white border border-[#DCD6CA] text-xs sm:text-sm text-stone-700">
             <span>
               Có <strong>{outcome.allTabSearchMatchCount}</strong> hồ sơ khớp từ khóa trong mục{' '}
-              <strong>Tất cả</strong>.
+              <strong>Tất cả</strong> (gồm cả tiên tổ đã mất).
             </span>
             <button
               type="button"
               onClick={() => handleChangeSubTab('all')}
-              className="font-medium text-emerald-900 hover:underline cursor-pointer"
+              className="font-semibold text-emerald-900 hover:underline cursor-pointer"
             >
               Chuyển sang Tất cả →
             </button>
           </div>
         )}
 
-      {/* Member Cards Grid (Streamlined 3-tier hierarchy, 1 primary tap -> Quick Drawer, 1 quiet Tree icon) */}
+      {/* Member Cards Grid */}
       {outcome.finalMembers.length === 0 ? (
         <div className="bg-white border border-[#E7E2D8] rounded-2xl p-10 text-center space-y-3">
           <SlidersHorizontal className="w-7 h-7 text-stone-300 mx-auto" aria-hidden="true" />
@@ -972,7 +1536,7 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
             )}
             <button
               type="button"
-              onClick={resetFilters}
+              onClick={() => resetFilters(true)}
               className="px-4 py-2 rounded-full bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
             >
               Đặt lại bộ lọc
@@ -980,14 +1544,21 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-4">
           <div
             data-testid="member-directory-grid"
-            className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5"
+            className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"
           >
             {visibleMembers.map((member) => {
               const lin = lineageMap[member.id];
-              const doiLabel = lin?.doiLabel ?? `Đời ${member.generation}`;
+              const isExternalMember =
+                hasDinhXuanClan && !lin?.isBloodDinhXuan && !lin?.isInLawDinhXuan;
+              const doiLabel =
+                lin?.doiLabel ??
+                (hasDinhXuanClan ? 'Hệ bên ngoại / Thông gia' : `Đời ${member.generation}`);
+              const showBranch =
+                Boolean(member.branch) &&
+                (!isExternalMember || member.branch !== 'Đinh Xuân');
               const years = member.birthYear
                 ? member.isLiving
                   ? `Sinh ${member.birthYear}`
@@ -1009,17 +1580,17 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
               return (
                 <article
                   key={member.id}
-                  className="bg-white border border-[#E7E2D8] hover:border-emerald-900/45 rounded-2xl p-4 flex items-center justify-between gap-3 transition-colors"
+                  className="bg-white border border-[#E7E2D8] hover:border-emerald-900/45 rounded-2xl p-3.5 sm:p-4 flex items-center justify-between gap-3 transition-colors"
                 >
                   <button
                     type="button"
                     onClick={() => onSelectProfile(member.id)}
-                    className="flex items-center gap-3.5 text-left min-w-0 flex-1 group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-900 rounded-lg"
+                    className="flex items-center gap-3 text-left min-w-0 flex-1 group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-900 rounded-lg"
                   >
                     <MemberAvatar member={member} size="md" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <h3 className="font-serif text-[17px] font-semibold text-stone-900 group-hover:text-emerald-900 transition-colors truncate">
+                        <h3 className="font-serif text-[16px] sm:text-[17px] font-semibold text-stone-900 group-hover:text-emerald-900 transition-colors truncate">
                           {member.fullName}
                         </h3>
                         {member.id === myMemberId && (
@@ -1029,8 +1600,18 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
                         )}
                       </div>
                       <p className="mt-0.5 text-xs text-stone-600 tabular-nums truncate">
-                        <span className="font-medium text-emerald-950">{doiLabel}</span>
-                        {member.branch ? ` · ${member.branch}` : ''}
+                        <span
+                          className={`font-medium ${
+                            isExternalMember
+                              ? 'text-stone-600'
+                              : lin?.isInLawDinhXuan
+                                ? 'text-amber-900'
+                                : 'text-emerald-950'
+                          }`}
+                        >
+                          {doiLabel}
+                        </span>
+                        {showBranch ? ` · ${member.branch}` : ''}
                         {years ? ` · ${years}` : ''}
                       </p>
                       {subDetail && (

@@ -428,4 +428,166 @@ test('evaluateDirectoryFilters preserves Layer 1 Bảng Đời on Layer 2 drill-
   assert.ok(tagOutcome.hiddenTagHint);
   assert.ok(tagOutcome.hiddenTagHint!.hiddenInLaws >= 1);
   assert.ok(tagOutcome.hiddenTagHint!.hiddenOthers >= 1);
+
+  // GAS-parity tfoot reconciliation: sum of all generationTable rows must equal generationTotals
+  const sumTotal = baseOutcome.generationTable.reduce((s, r) => s + r.total, 0);
+  const sumMale = baseOutcome.generationTable.reduce((s, r) => s + r.male, 0);
+  const sumFemale = baseOutcome.generationTable.reduce((s, r) => s + r.female, 0);
+  const sumLiving = baseOutcome.generationTable.reduce((s, r) => s + r.living, 0);
+  const sumDeceased = baseOutcome.generationTable.reduce((s, r) => s + r.deceased, 0);
+  assert.equal(baseOutcome.generationTotals.total, sumTotal);
+  assert.equal(baseOutcome.generationTotals.male, sumMale);
+  assert.equal(baseOutcome.generationTotals.female, sumFemale);
+  assert.equal(baseOutcome.generationTotals.living, sumLiving);
+  assert.equal(baseOutcome.generationTotals.deceased, sumDeceased);
+  assert.equal(sumMale + sumFemale, sumTotal);
+  assert.equal(sumLiving + sumDeceased, sumTotal);
+
+  // Footer gender drill-down (drillGenerationKey: null, drillGender: 'female') keeps generationTable intact
+  const femaleFooterDrill = evaluateDirectoryFilters(
+    members,
+    {
+      search: '',
+      subTab: 'all',
+      includeInLaws: false,
+      generation: 'all',
+      branch: 'all',
+      tagId: 'all',
+      gender: 'all',
+      status: 'all',
+      province: 'all',
+      onlyClanMemorial: false,
+      drillGenerationKey: null,
+      drillStatus: 'all',
+      drillGender: 'female',
+    },
+    lineageMap,
+    isolated,
+    tags
+  );
+  assert.equal(femaleFooterDrill.finalMembers.length, femaleFooterDrill.generationTotals.female);
+  assert.ok(femaleFooterDrill.finalMembers.every((m) => m.gender === 'female'));
 });
+
+test('external/maternal relatives NEVER pollute Đời 1..N stats, Dâu/Rể follow spouse generation (inLawDoi), and default filter returns living Đinh Xuân & Dâu/Rể', () => {
+  const { members: baseMembers, marriages: baseMarriages, tags: baseTags, assignments: baseAssignments } =
+    buildFixture();
+
+  // Add an external clan tag ("Họ Lê") on SUI_DAD (external thông gia parent of G4_WIFE, raw generation=1)
+  // Previously, this caused SUI_DAD -> Đời 1 and G4_WIFE (Dâu Đời 4) -> Đời 2!
+  const tags: ClanTag[] = [
+    ...baseTags,
+    {
+      id: 'THE_HO_LE',
+      name: 'Dòng họ Lê',
+      category: 'DONG_HO',
+      color: '#64748b',
+      inheritance: 'phu_he',
+      autoAssign: false,
+      order: 99,
+      visibility: 'public',
+    },
+  ];
+  const assignments: TagAssignment[] = [
+    ...baseAssignments,
+    { id: 'GT_HO_LE', memberId: 'SUI_DAD', tagId: 'THE_HO_LE', exclude: false, visibility: 'public' },
+  ];
+
+  // Also add an external thông gia without ANY tag (raw generation=1, branch='Đinh Xuân' like importer default)
+  const extraExternal = mkMember({
+    id: 'EXT_NO_TAG',
+    fullName: 'Nguyễn Thị Tư',
+    gender: 'female',
+    generation: 1,
+    branch: 'Đinh Xuân',
+    birthYear: 1928,
+    isLiving: true,
+  });
+  const members = [...baseMembers, extraExternal];
+  const lineageMap = computeLineageAndTagsMap(members, baseMarriages, tags, assignments);
+  const isolated = computeIsolatedMemberIds(members, baseMarriages, 'G1_M');
+
+  // 1) External thông gia MUST have effectiveDoi === null and NEVER show 'Đời 1'
+  assert.equal(lineageMap['SUI_DAD'].effectiveDoi, null);
+  assert.notEqual(lineageMap['SUI_DAD'].doiLabel, 'Đời 1');
+  assert.equal(lineageMap['EXT_NO_TAG'].effectiveDoi, null);
+  assert.equal(lineageMap['EXT_NO_TAG'].doiLabel, 'Hệ bên ngoại / Thông gia');
+
+  // 2) Dâu Đời 4 whose father has external clan p.doi=1 MUST stay Đời 4 (Dâu), NEVER Đời 2!
+  assert.equal(lineageMap['G4_WIFE'].isInLawDinhXuan, true);
+  assert.equal(lineageMap['G4_WIFE'].inLawDoi, 4);
+  assert.equal(lineageMap['G4_WIFE'].effectiveDoi, 4);
+  assert.equal(lineageMap['G4_WIFE'].doiLabel, 'Đời 4 (Dâu)');
+
+  // 3) Maternal grandchild keeps profile label 'Đời 5 (Ngoại)' but effectiveDoi === null so it never pollutes Đời 5
+  assert.equal(lineageMap['G5_MAT_CHILD'].doiLabel, 'Đời 5 (Ngoại)');
+  assert.equal(lineageMap['G5_MAT_CHILD'].effectiveDoi, null);
+
+  // 4) In "Tất cả" view, Đời 1 contains ONLY G1_M (Chính tộc) + his wife (if any), ZERO external parents;
+  //    Đời 2 contains ZERO Dâu Đời 4; external & maternal people sit cleanly in 'external' row!
+  const allOutcome = evaluateDirectoryFilters(
+    members,
+    {
+      search: '',
+      subTab: 'all',
+      includeInLaws: true,
+      generation: 'all',
+      branch: 'all',
+      tagId: 'all',
+      gender: 'all',
+      status: 'all',
+      province: 'all',
+      onlyClanMemorial: false,
+    },
+    lineageMap,
+    isolated,
+    tags
+  );
+  const doi1Row = allOutcome.generationTable.find((r) => r.generationKey === '1');
+  assert.ok(doi1Row);
+  assert.equal(doi1Row.bloodCount, 1); // Only G1_M
+  assert.equal(doi1Row.living, 0); // G1_M is deceased; living external parents MUST NOT appear in Đời 1!
+  const doi4Row = allOutcome.generationTable.find((r) => r.generationKey === '4');
+  assert.ok(doi4Row);
+  assert.ok(doi4Row.inLawCount >= 1); // G4_WIFE is counted in Đời 4!
+  const extRow = allOutcome.generationTable.find((r) => r.generationKey === 'external');
+  assert.ok(extRow);
+  assert.equal(extRow.isExternal, true);
+  assert.ok(extRow.total >= 3); // SUI_DAD, EXT_NO_TAG, G5_MAT_CHILD, ISO_1
+
+  // 5) Default filter (Còn sống + Dòng tộc Đinh Xuân & Dâu/Rể) excludes ALL external & deceased members
+  const defaultOutcome = evaluateDirectoryFilters(
+    members,
+    {
+      search: '',
+      subTab: 'dinhxuan',
+      includeInLaws: true,
+      generation: 'all',
+      branch: 'all',
+      tagId: 'all',
+      gender: 'all',
+      status: 'living',
+      province: 'all',
+      onlyClanMemorial: false,
+    },
+    lineageMap,
+    isolated,
+    tags
+  );
+  assert.ok(defaultOutcome.finalMembers.length > 0);
+  assert.ok(defaultOutcome.finalMembers.every((m) => m.isLiving));
+  assert.ok(
+    defaultOutcome.finalMembers.every(
+      (m) => lineageMap[m.id].isBloodDinhXuan || lineageMap[m.id].isInLawDinhXuan
+    )
+  );
+  assert.equal(
+    defaultOutcome.generationTable.some((r) => r.isExternal),
+    false
+  );
+  assert.equal(defaultOutcome.finalMembers.some((m) => m.id === 'SUI_DAD'), false);
+  assert.equal(defaultOutcome.finalMembers.some((m) => m.id === 'EXT_NO_TAG'), false);
+  assert.equal(defaultOutcome.finalMembers.some((m) => m.id === 'G4_WIFE'), true);
+});
+
+

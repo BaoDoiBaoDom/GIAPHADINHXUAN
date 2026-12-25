@@ -3,6 +3,7 @@ import type {
   ClanTag,
   DirectorySubTab,
   GenerationTableRow,
+  GenerationTableTotals,
   HiddenTagHint,
   LineageInfo,
   Marriage,
@@ -537,31 +538,56 @@ export function computeLineageAndTagsMap(
     }
 
     const isBloodDinhXuan = Boolean(dinhXuanTagId && p.dongHoId === dinhXuanTagId);
-    const matRes = p.doi === null ? resolveMaternalDinhXuan(m.id, new Set<string>()) : null;
+    const matRes = !isBloodDinhXuan && p.doi === null ? resolveMaternalDinhXuan(m.id, new Set<string>()) : null;
     const maternalDoi = matRes && matRes.isMaternal && matRes.doi !== null ? matRes.doi : null;
     const isMaternalDinhXuan = maternalDoi !== null;
-    const finalDoi = p.doi !== null ? p.doi : maternalDoi;
-    const effectiveDoi = finalDoi !== null ? finalDoi : inLawDoi;
-    const isInLawOnly = finalDoi === null && inLawDoi !== null;
+    const finalDoi = isBloodDinhXuan ? p.doi : p.doi !== null ? p.doi : maternalDoi;
+    const isInLawOnly = !isBloodDinhXuan && isInLawDinhXuan;
 
-    let doiLabel = 'Chưa xác định';
-    if (p.doi !== null) {
-      if (p.dongHoName && !isBloodDinhXuan) {
-        doiLabel = `Đời ${p.doi} (${p.dongHoName})`;
+    // Effective generation within Dòng tộc Đinh Xuân:
+    // 1) Chính tộc Đinh Xuân -> p.doi
+    // 2) Dâu / Rể trực tiếp Đinh Xuân -> ALWAYS spouse's generation (inLawDoi), never overridden by an external clan's p.doi
+    // 3) Hệ bên ngoại / Cháu ngoại / Thông gia / Họ khác -> null when dinhXuanTagId exists (never leaks raw m.generation = 1)
+    let effectiveDoi: number | null = null;
+    if (dinhXuanTagId) {
+      if (isBloodDinhXuan) {
+        effectiveDoi = p.doi;
+      } else if (isInLawDinhXuan) {
+        effectiveDoi = inLawDoi;
       } else {
-        doiLabel = `Đời ${p.doi}`;
+        effectiveDoi = null;
       }
+    } else {
+      effectiveDoi = finalDoi ?? inLawDoi ?? (m.generation > 0 ? m.generation : null);
+    }
+
+    let doiLabel = 'Hệ bên ngoại / Thông gia';
+    if (isBloodDinhXuan && p.doi !== null) {
+      doiLabel = `Đời ${p.doi}`;
+    } else if (isInLawDinhXuan) {
+      doiLabel =
+        inLawDoi !== null
+          ? `Đời ${inLawDoi} (${inLawLabel || 'Dâu / Rể'})`
+          : inLawLabel || 'Dâu / Rể Đinh Xuân';
     } else if (maternalDoi !== null) {
       doiLabel = `Đời ${maternalDoi} (Ngoại)`;
-    } else if (inLawDoi !== null) {
-      doiLabel = `Đời ${inLawDoi} (${inLawLabel})`;
-    } else if (m.generation > 0) {
-      doiLabel = `Đời ${m.generation}`;
+    } else if (p.doi !== null && !dinhXuanTagId) {
+      doiLabel = p.dongHoName ? `Đời ${p.doi} (${p.dongHoName})` : `Đời ${p.doi}`;
+    } else if (p.dongHoName) {
+      doiLabel = `Hệ ngoại · ${p.dongHoName}`;
+    } else if (!dinhXuanTagId) {
+      if (inLawDoi !== null) {
+        doiLabel = `Đời ${inLawDoi} (${inLawLabel || 'Dâu / Rể'})`;
+      } else if (m.generation > 0) {
+        doiLabel = `Đời ${m.generation}`;
+      } else {
+        doiLabel = 'Chưa xác định';
+      }
     }
 
     lineageMap[m.id] = {
       doi: finalDoi,
-      effectiveDoi: effectiveDoi ?? (m.generation > 0 ? m.generation : null),
+      effectiveDoi,
       doiLabel,
       dongHoId: p.dongHoId,
       dongHoName: p.dongHoName,
@@ -766,14 +792,30 @@ export function matchMemberSmartSearch(
   };
 }
 
+export interface ClanGenerationBucket {
+  key: string;
+  num: number | null;
+  label: string;
+  isExternal: boolean;
+}
+
 export interface DirectoryFilterOutcome {
   layer1Base: Member[]; // Base list feeding live Bảng theo Đời (Layer 1)
   finalMembers: Member[]; // Final list after Layer 2 Bảng Đời drill-down
   generationTable: GenerationTableRow[];
+  generationTotals: GenerationTableTotals;
   tabCounts: {
     dinhxuan: number;
+    dinhxuanWithInLaws: number;
     inlaws: number;
     living: number;
+    all: number;
+    isolated: number;
+  };
+  statusScopedCounts: {
+    dinhxuan: number;
+    dinhxuanWithInLaws: number;
+    inlaws: number;
     all: number;
     isolated: number;
   };
@@ -781,18 +823,49 @@ export interface DirectoryFilterOutcome {
   hiddenTagHint: HiddenTagHint | null;
 }
 
-function getEffectiveGenerationKey(m: Member, lin?: LineageInfo): { key: string; num: number | null; label: string } {
-  const num = lin?.effectiveDoi ?? (m.generation > 0 ? m.generation : null);
-  if (num !== null && num > 0) {
-    return { key: String(num), num, label: `Đời ${num}` };
+/**
+ * Classifies a member into Dòng tộc Đinh Xuân generation buckets:
+ * - Chính tộc Đinh Xuân -> Đời N (lin.doi)
+ * - Dâu / Rể trực tiếp Đinh Xuân -> Thế hệ theo vợ/chồng Đinh Xuân (lin.inLawDoi)
+ * - Hệ bên ngoại / Cháu ngoại / Thông gia / Họ khác -> NEVER counted into Đời 1..N;
+ *   grouped separately as 'external' ("Hệ bên ngoại / Không tính Đời ĐX").
+ */
+export function getClanGenerationBucket(
+  m: Member,
+  lin: LineageInfo | undefined,
+  hasDinhXuanClan: boolean
+): ClanGenerationBucket {
+  if (hasDinhXuanClan) {
+    if (lin?.isBloodDinhXuan && lin.doi !== null && lin.doi > 0) {
+      return { key: String(lin.doi), num: lin.doi, label: `Đời ${lin.doi}`, isExternal: false };
+    }
+    if (lin?.isInLawDinhXuan && lin.inLawDoi !== null && lin.inLawDoi > 0) {
+      return {
+        key: String(lin.inLawDoi),
+        num: lin.inLawDoi,
+        label: `Đời ${lin.inLawDoi}`,
+        isExternal: false,
+      };
+    }
+    return {
+      key: 'external',
+      num: null,
+      label: 'Hệ bên ngoại / Không tính Đời ĐX',
+      isExternal: true,
+    };
   }
-  return { key: 'unknown', num: null, label: 'Chưa rõ đời' };
+
+  const num = lin ? lin.effectiveDoi : m.generation > 0 ? m.generation : null;
+  if (num !== null && num > 0) {
+    return { key: String(num), num, label: `Đời ${num}`, isExternal: false };
+  }
+  return { key: 'unknown', num: null, label: 'Chưa rõ đời', isExternal: true };
 }
 
 /**
  * 2-Layer Directory Engine (Exact parity with V6.2.0 Home Directory):
- * - Layer 1: Primary SubTab (`Họ ĐX`, `Dâu/rể`, `Còn sống`, `Tất cả`, `Chưa nối`) + Search + Extra Filters -> builds live `Bảng theo Đời`.
- * - Layer 2: Clicking any cell in `Bảng theo Đời` (`drillGenerationKey` + `drillStatus`) narrows the member cards WITHOUT mutating the table rows.
+ * - Layer 1: Primary SubTab (`ĐX & Dâu/Rể`, `Dâu/Rể`, `Còn sống`, `Tất cả`, `Chưa nối`) + Search + Extra Filters -> builds live `Bảng theo Đời`.
+ * - Layer 2: Clicking any cell in `Bảng theo Đời` (`drillGenerationKey` + `drillStatus` + `drillGender`) narrows the member cards WITHOUT mutating the table rows.
  * - Computes 1-tap `hiddenTagHint` when a selected Tag has additional in-laws or maternal descendants hidden by the `Họ ĐX` tab.
  */
 export function evaluateDirectoryFilters(
@@ -809,6 +882,7 @@ export function evaluateDirectoryFilters(
 ): DirectoryFilterOutcome {
   const active = members.filter((m) => !m.isDeleted);
   const memberById = new Map(active.map((m) => [m.id, m]));
+  const hasDinhXuanClan = active.some((m) => Boolean(lineageMap[m.id]?.isBloodDinhXuan));
   const subTab: DirectorySubTab = filter.subTab ?? 'dinhxuan';
   const includeInLaws = Boolean(filter.includeInLaws);
   const hasSearch = filter.search.trim().length > 0;
@@ -819,14 +893,35 @@ export function evaluateDirectoryFilters(
 
   const dxBloodList = active.filter((m) => lineageMap[m.id]?.isBloodDinhXuan);
   const dxInLawsList = active.filter((m) => lineageMap[m.id]?.isInLawDinhXuan);
+  const dxWithInLawsList = active.filter(
+    (m) => lineageMap[m.id]?.isBloodDinhXuan || lineageMap[m.id]?.isInLawDinhXuan
+  );
   const livingList = active.filter((m) => m.isLiving);
 
   const tabCounts = {
     dinhxuan: dxBloodList.length,
+    dinhxuanWithInLaws: dxWithInLawsList.length,
     inlaws: dxInLawsList.length,
     living: livingList.length,
     all: active.length,
     isolated: isolatedIds.size,
+  };
+
+  const statusScopedMembers =
+    filter.status === 'living'
+      ? livingList
+      : filter.status === 'deceased'
+        ? active.filter((m) => !m.isLiving)
+        : active;
+
+  const statusScopedCounts = {
+    dinhxuan: statusScopedMembers.filter((m) => lineageMap[m.id]?.isBloodDinhXuan).length,
+    dinhxuanWithInLaws: statusScopedMembers.filter(
+      (m) => lineageMap[m.id]?.isBloodDinhXuan || lineageMap[m.id]?.isInLawDinhXuan
+    ).length,
+    inlaws: statusScopedMembers.filter((m) => lineageMap[m.id]?.isInLawDinhXuan).length,
+    all: statusScopedMembers.length,
+    isolated: statusScopedMembers.filter((m) => isolatedIds.has(m.id)).length,
   };
 
   const matchesSubTab = (m: Member, tab: DirectorySubTab, withInLaws: boolean): boolean => {
@@ -864,8 +959,8 @@ export function evaluateDirectoryFilters(
 
   const matchesExtraAndSearch = (m: Member, applyTag = true): boolean => {
     const lin = lineageMap[m.id];
-    const effGen = lin?.effectiveDoi ?? m.generation;
-    if (filter.generation !== 'all' && effGen !== filter.generation) return false;
+    const bucket = getClanGenerationBucket(m, lin, hasDinhXuanClan);
+    if (filter.generation !== 'all' && bucket.num !== filter.generation) return false;
     if (filter.branch !== 'all' && m.branch !== filter.branch) return false;
     if (filter.gender !== 'all' && m.gender !== filter.gender) return false;
     if (filter.status === 'living' && !m.isLiving) return false;
@@ -886,8 +981,8 @@ export function evaluateDirectoryFilters(
         const sb = searchScoreMap.get(b.id) ?? 0;
         if (sa !== sb) return sb - sa;
       }
-      const ga = lineageMap[a.id]?.effectiveDoi ?? a.generation ?? 99;
-      const gb = lineageMap[b.id]?.effectiveDoi ?? b.generation ?? 99;
+      const ga = getClanGenerationBucket(a, lineageMap[a.id], hasDinhXuanClan).num ?? 999;
+      const gb = getClanGenerationBucket(b, lineageMap[b.id], hasDinhXuanClan).num ?? 999;
       if (ga !== gb) return ga - gb;
       const ya = getMemberBirthYear(a) ?? 9999;
       const yb = getMemberBirthYear(b) ?? 9999;
@@ -900,10 +995,30 @@ export function evaluateDirectoryFilters(
     active.filter((m) => matchesSubTab(m, subTab, includeInLaws) && matchesExtraAndSearch(m, true))
   );
 
-  // Live Bảng theo Đời built ONLY from Layer 1 base
+  // Live Bảng theo Đời built ONLY from Layer 1 base (GAS-parity detailed metrics + footer totals)
   const rowMap = new Map<string, GenerationTableRow>();
+  let totalMale = 0;
+  let totalFemale = 0;
+  let totalLiving = 0;
+  let totalDeceased = 0;
+  let totalBlood = 0;
+  let totalInLaw = 0;
+
   for (const m of layer1Base) {
-    const g = getEffectiveGenerationKey(m, lineageMap[m.id]);
+    const lin = lineageMap[m.id];
+    const g = getClanGenerationBucket(m, lin, hasDinhXuanClan);
+    const isMale = m.gender === 'male';
+    const isLiving = m.isLiving;
+    const isBlood = Boolean(lin?.isBloodDinhXuan);
+    const isInLaw = Boolean(lin?.isInLawDinhXuan);
+
+    if (isMale) totalMale += 1;
+    else totalFemale += 1;
+    if (isLiving) totalLiving += 1;
+    else totalDeceased += 1;
+    if (isBlood) totalBlood += 1;
+    if (isInLaw) totalInLaw += 1;
+
     const existing = rowMap.get(g.key);
     if (!existing) {
       rowMap.set(g.key, {
@@ -911,36 +1026,67 @@ export function evaluateDirectoryFilters(
         generationNumber: g.num,
         label: g.label,
         total: 1,
-        living: m.isLiving ? 1 : 0,
-        deceased: m.isLiving ? 0 : 1,
+        male: isMale ? 1 : 0,
+        female: isMale ? 0 : 1,
+        living: isLiving ? 1 : 0,
+        deceased: isLiving ? 0 : 1,
+        bloodCount: isBlood ? 1 : 0,
+        inLawCount: isInLaw ? 1 : 0,
+        sharePercent: 0,
+        livingRate: 0,
         hasMe: Boolean(myMemberId && m.id === myMemberId),
+        isExternal: g.isExternal,
       });
     } else {
       existing.total += 1;
-      if (m.isLiving) existing.living += 1;
+      if (isMale) existing.male += 1;
+      else existing.female += 1;
+      if (isLiving) existing.living += 1;
       else existing.deceased += 1;
+      if (isBlood) existing.bloodCount += 1;
+      if (isInLaw) existing.inLawCount += 1;
       if (myMemberId && m.id === myMemberId) existing.hasMe = true;
     }
   }
 
-  const generationTable = [...rowMap.values()].sort((a, b) => {
-    if (a.generationNumber === null) return 1;
-    if (b.generationNumber === null) return -1;
-    return a.generationNumber - b.generationNumber;
-  });
+  const baseTotal = layer1Base.length;
+  const generationTable = [...rowMap.values()]
+    .map((row) => ({
+      ...row,
+      sharePercent: baseTotal > 0 ? Math.round((row.total / baseTotal) * 100) : 0,
+      livingRate: row.total > 0 ? Math.round((row.living / row.total) * 100) : 0,
+    }))
+    .sort((a, b) => {
+      if (a.generationNumber === null) return 1;
+      if (b.generationNumber === null) return -1;
+      return a.generationNumber - b.generationNumber;
+    });
 
-  // Layer 2 drill-down from Bảng Đời
+  const generationTotals: GenerationTableTotals = {
+    total: baseTotal,
+    male: totalMale,
+    female: totalFemale,
+    living: totalLiving,
+    deceased: totalDeceased,
+    bloodCount: totalBlood,
+    inLawCount: totalInLaw,
+    livingRate: baseTotal > 0 ? Math.round((totalLiving / baseTotal) * 100) : 0,
+  };
+
+  // Layer 2 drill-down from Bảng Đời (supports generation, status, and gender cells)
   const drillGen = filter.drillGenerationKey ?? null;
   const drillStatus = filter.drillStatus ?? 'all';
+  const drillGender = filter.drillGender ?? 'all';
   const finalMembers =
-    drillGen || drillStatus !== 'all'
+    drillGen || drillStatus !== 'all' || drillGender !== 'all'
       ? layer1Base.filter((m) => {
           if (drillGen) {
-            const g = getEffectiveGenerationKey(m, lineageMap[m.id]);
+            const g = getClanGenerationBucket(m, lineageMap[m.id], hasDinhXuanClan);
             if (g.key !== drillGen) return false;
           }
           if (drillStatus === 'living' && !m.isLiving) return false;
           if (drillStatus === 'deceased' && m.isLiving) return false;
+          if (drillGender !== 'all' && m.gender !== drillGender) return false;
           return true;
         })
       : layer1Base;
@@ -979,7 +1125,9 @@ export function evaluateDirectoryFilters(
     layer1Base,
     finalMembers,
     generationTable,
+    generationTotals,
     tabCounts,
+    statusScopedCounts,
     allTabSearchMatchCount,
     hiddenTagHint,
   };

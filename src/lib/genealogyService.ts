@@ -55,6 +55,7 @@ import {
   formatVietnamPhoneDisplay,
   getUserAuthPhone,
   isPhoneAuthenticatedUser,
+  isUserAuthVerified,
   makeRoleBindingDocId,
   normalizeEmail,
   normalizeVietnamesePhone,
@@ -143,7 +144,7 @@ function parseLegacyRoleCode(raw: unknown): LegacyRoleCode {
 }
 
 export async function checkIsAdmin(user: User | null): Promise<boolean> {
-  if (!user || !user.emailVerified) return false;
+  if (!user || !isUserAuthVerified(user)) return false;
   if (isBootstrapAdminEmail(user.email)) {
     return true;
   }
@@ -160,6 +161,17 @@ export async function checkIsAdmin(user: User | null): Promise<boolean> {
         return true;
       }
     } catch {
+      // Fall through to phone lookup
+    }
+  }
+  const authPhone = getUserAuthPhone(user);
+  if (authPhone) {
+    try {
+      const rbPhone = await fetchMyRoleBindingByPhone(authPhone);
+      if (rbPhone && rbPhone.status === 'active' && rbPhone.role === 'admin') {
+        return true;
+      }
+    } catch {
       return false;
     }
   }
@@ -167,7 +179,7 @@ export async function checkIsAdmin(user: User | null): Promise<boolean> {
 }
 
 export async function checkIsManager(user: User | null): Promise<boolean> {
-  if (!user || !user.emailVerified) return false;
+  if (!user || !isUserAuthVerified(user)) return false;
   try {
     const snap = await getDoc(doc(db, 'managers', user.uid));
     if (snap.exists()) return true;
@@ -178,6 +190,17 @@ export async function checkIsManager(user: User | null): Promise<boolean> {
     try {
       const rb = await fetchMyRoleBindingByEmail(user.email);
       if (rb && rb.status === 'active' && (rb.role === 'manager' || rb.role === 'editor')) {
+        return true;
+      }
+    } catch {
+      // Fall through to phone lookup
+    }
+  }
+  const authPhone = getUserAuthPhone(user);
+  if (authPhone) {
+    try {
+      const rbPhone = await fetchMyRoleBindingByPhone(authPhone);
+      if (rbPhone && rbPhone.status === 'active' && (rbPhone.role === 'manager' || rbPhone.role === 'editor')) {
         return true;
       }
     } catch {

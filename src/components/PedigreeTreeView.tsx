@@ -818,40 +818,40 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
     if (effectiveV1Compact) {
       const ringCls =
         accent === 'focus'
-          ? 'border-emerald-800 ring-2 ring-emerald-700/25 shadow-sm'
+          ? 'border-emerald-800 ring-2 ring-emerald-700/30 shadow-sm'
           : accent === 'spouse'
-            ? 'border-amber-400'
+            ? 'border-amber-400 ring-1 ring-amber-300/40'
             : accent === 'child'
-              ? 'border-emerald-300'
-              : 'border-[#D9D2C4]';
-      const bgCls =
-        accent === 'focus'
-          ? 'bg-emerald-950/[0.06] border-emerald-700/40'
-          : accent === 'spouse'
-            ? 'bg-amber-50/60 border-amber-200/80'
-            : 'bg-white border-transparent hover:border-[#E7E2D8] hover:bg-[#FAF8F4]';
+              ? 'border-emerald-400'
+              : accent === 'parent'
+                ? 'border-stone-400'
+                : 'border-[#D5CEC0]';
 
       return (
         <div
           key={`${roleTag}-${member.id}`}
           ref={accent === 'focus' ? v1FocusCardRef : undefined}
           data-compact-circle="true"
-          className={`flex flex-col items-center text-center rounded-xl border px-1.5 py-1.5 transition-all select-none ${
-            accent === 'focus' ? 'w-[96px] sm:w-[108px]' : 'w-[82px] sm:w-[94px]'
-          } ${bgCls}`}
+          className={`flex flex-col items-center text-center shrink-0 select-none transition-transform ${
+            accent === 'focus' ? 'w-[66px] sm:w-[78px]' : 'w-[58px] sm:w-[68px]'
+          }`}
         >
           <button
             type="button"
             onClick={() =>
               accent === 'focus' ? onSelectProfile(member.id) : navigateFocusV1(member.id, true)
             }
-            title={`${member.fullName} — ${roleTag}${life ? ` (${life})` : ''}`}
-            className="group flex flex-col items-center cursor-pointer w-full min-h-[44px]"
+            title={`${member.fullName} — ${roleTag}${life ? ` (${life})` : ''} • ${
+              accent === 'focus' ? 'Chạm để mở hồ sơ' : 'Chạm để chọn làm trung tâm'
+            }`}
+            className="group flex flex-col items-center cursor-pointer w-full focus:outline-none"
           >
             <div className="relative">
               <div
                 className={`rounded-full overflow-hidden border-2 bg-[#FAF8F4] flex items-center justify-center transition-transform group-hover:scale-105 ${
-                  accent === 'focus' ? 'w-12 h-12' : 'w-10 h-10'
+                  accent === 'focus'
+                    ? 'w-11 h-11 sm:w-12 sm:h-12'
+                    : 'w-9 h-9 sm:w-10 sm:h-10'
                 } ${ringCls}`}
               >
                 {member.photoUrl ? (
@@ -863,7 +863,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                   />
                 ) : (
                   <span
-                    className={`text-[11px] font-bold ${
+                    className={`text-[10px] sm:text-[11px] font-bold ${
                       accent === 'focus'
                         ? 'text-emerald-900'
                         : member.gender === 'female'
@@ -876,28 +876,21 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                 )}
               </div>
               {lin?.doi && (
-                <span className="absolute -bottom-1 -right-1 px-1 py-0.2 rounded-full bg-white border border-[#E7E2D8] text-[9px] font-bold text-stone-700 leading-tight shadow-xs">
+                <span className="absolute -bottom-0.5 -right-1 px-1 rounded-full bg-white border border-[#E2DDD2] text-[8.5px] font-bold text-stone-700 leading-[13px] shadow-2xs">
                   Đ{lin.doi}
                 </span>
               )}
             </div>
             <span
-              className={`mt-1 text-[10.5px] font-bold leading-tight line-clamp-2 w-full ${
-                accent === 'focus' ? 'text-emerald-950' : 'text-stone-900'
+              className={`mt-1 text-[10px] sm:text-[10.5px] font-bold leading-tight line-clamp-2 w-full ${
+                accent === 'focus' ? 'text-emerald-950' : 'text-stone-800'
               }`}
             >
               {getCompactShortName(member.fullName)}
             </span>
-            <span className="text-[9.5px] text-stone-500 leading-tight truncate max-w-full">
+            <span className="text-[8.5px] sm:text-[9px] text-stone-500 leading-tight truncate max-w-full">
               {roleTag}
             </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onSelectProfile(member.id)}
-            className="mt-0.5 text-[9.5px] font-semibold text-emerald-800 hover:underline cursor-pointer"
-          >
-            Hồ sơ
           </button>
         </div>
       );
@@ -2003,17 +1996,17 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
             </div>
           </div>
 
-          {/* Main 5-Generation Pedigree Canvas — ZERO horizontal overflow on mobile in compact/auto mode */}
+          {/* Main 5-Generation Pedigree Canvas — Clean, box-free circular layout on mobile */}
           <div
             ref={v1ViewportRef}
-            className={`relative p-3 sm:p-5 pb-14 sm:pb-8 ${
-              effectiveV1Compact ? 'overflow-x-hidden' : 'overflow-x-auto'
+            className={`relative ${
+              effectiveV1Compact ? 'px-2 py-3 sm:p-4 pb-10 sm:pb-7 overflow-x-hidden' : 'p-3 sm:p-5 pb-14 sm:pb-8 overflow-x-auto'
             }`}
           >
             <div
               className={
                 effectiveV1Compact
-                  ? 'w-full min-w-0 max-w-2xl mx-auto flex flex-col items-center space-y-2.5'
+                  ? 'w-full min-w-0 max-w-3xl mx-auto flex flex-col items-center space-y-2'
                   : 'w-max min-w-full mx-auto flex flex-col items-center space-y-5 px-2'
               }
               style={
@@ -2031,10 +2024,10 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                 (v1ExtraGen.paternalGreatGrandparents.length > 0 ||
                   v1ExtraGen.maternalGreatGrandparents.length > 0) && (
                   <div className="w-full flex flex-col items-center">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 bg-amber-50 border border-amber-200/70 px-2.5 py-0.5 rounded-full mb-2">
+                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-amber-800 mb-1">
                       Đời -3 · Các Cụ
                     </span>
-                    <div className="flex flex-wrap justify-center gap-2">
+                    <div className="flex flex-nowrap overflow-x-auto max-w-full justify-start sm:justify-center gap-1.5 sm:gap-2 px-1">
                       {v1ExtraGen.paternalGreatGrandparents.map((m) =>
                         renderV1Card(m, 'Cụ (Nội)', 'muted')
                       )}
@@ -2042,7 +2035,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                         renderV1Card(m, 'Cụ (Ngoại)', 'muted')
                       )}
                     </div>
-                    <div className="w-px h-4 bg-amber-300/70 mt-1" />
+                    <div className="w-px h-3 bg-amber-300/70 mt-1" />
                   </div>
                 )}
 
@@ -2050,25 +2043,26 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
               {(tree5.paternalGrandparents.length > 0 ||
                 tree5.maternalGrandparents.length > 0) && (
                 <div className="w-full flex flex-col items-center">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 mb-1.5">
+                  <span className="text-[9.5px] font-semibold uppercase tracking-wider text-stone-400 mb-1">
                     Ông Bà
                   </span>
                   <div
-                    className={`w-full ${
-                      tree5.paternalGrandparents.length > 0 &&
-                      tree5.maternalGrandparents.length > 0
-                        ? effectiveV1Compact
-                          ? 'grid grid-cols-2 gap-2 items-start'
-                          : 'flex flex-wrap justify-center gap-8'
-                        : 'flex justify-center'
+                    className={`w-full flex items-start justify-center ${
+                      effectiveV1Compact ? 'gap-3 sm:gap-6 flex-nowrap overflow-x-auto px-1' : 'flex-wrap gap-8'
                     }`}
                   >
                     {tree5.paternalGrandparents.length > 0 && (
-                      <div className="flex flex-col items-center bg-[#FAF8F4]/70 rounded-xl p-1.5 sm:p-2 border border-[#EFECE4]">
-                        <span className="text-[9.5px] font-semibold text-emerald-900/80 mb-1">
+                      <div
+                        className={
+                          effectiveV1Compact
+                            ? 'flex flex-col items-center shrink-0'
+                            : 'flex flex-col items-center bg-[#FAF8F4]/70 rounded-xl p-1.5 sm:p-2 border border-[#EFECE4]'
+                        }
+                      >
+                        <span className="text-[9px] font-semibold text-emerald-900/75 mb-1">
                           Bên Nội
                         </span>
-                        <div className="flex flex-wrap justify-center gap-1.5 sm:gap-2.5">
+                        <div className="flex flex-nowrap justify-center gap-1 sm:gap-2">
                           {tree5.paternalGrandparents.map((gp) =>
                             renderV1Card(
                               gp,
@@ -2079,12 +2073,23 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                         </div>
                       </div>
                     )}
+                    {effectiveV1Compact &&
+                      tree5.paternalGrandparents.length > 0 &&
+                      tree5.maternalGrandparents.length > 0 && (
+                        <div className="w-px self-stretch my-2 bg-[#E5E0D5] shrink-0" aria-hidden="true" />
+                      )}
                     {tree5.maternalGrandparents.length > 0 && (
-                      <div className="flex flex-col items-center bg-[#FAF8F4]/70 rounded-xl p-1.5 sm:p-2 border border-[#EFECE4]">
-                        <span className="text-[9.5px] font-semibold text-amber-800/80 mb-1">
+                      <div
+                        className={
+                          effectiveV1Compact
+                            ? 'flex flex-col items-center shrink-0'
+                            : 'flex flex-col items-center bg-[#FAF8F4]/70 rounded-xl p-1.5 sm:p-2 border border-[#EFECE4]'
+                        }
+                      >
+                        <span className="text-[9px] font-semibold text-amber-800/75 mb-1">
                           Bên Ngoại
                         </span>
-                        <div className="flex flex-wrap justify-center gap-1.5 sm:gap-2.5">
+                        <div className="flex flex-nowrap justify-center gap-1 sm:gap-2">
                           {tree5.maternalGrandparents.map((gp) =>
                             renderV1Card(
                               gp,
@@ -2096,36 +2101,42 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                       </div>
                     )}
                   </div>
-                  <div className="w-px h-4 bg-[#D6D0C4] mt-1.5" />
+                  <div className={`w-px bg-[#D6D0C4] ${effectiveV1Compact ? 'h-3 mt-1' : 'h-4 mt-1.5'}`} />
                 </div>
               )}
 
               {/* TIER 2 (ĐỜI -1): CHA MẸ & (TÙY CHỌN) CÔ CHÚ BÁC */}
               {(tree5.father || tree5.mother || tree5.parentSiblings.length > 0) && (
                 <div className="w-full flex flex-col items-center">
-                  <div className="flex items-center gap-2 mb-1.5">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-[9.5px] font-semibold uppercase tracking-wider text-stone-400">
                       Cha Mẹ
                     </span>
                     {tree5.parentSiblings.length > 0 && !v1ShowParentSiblings && (
                       <button
                         type="button"
                         onClick={() => setV1ShowParentSiblings(true)}
-                        className="text-[10px] font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full cursor-pointer"
+                        className="text-[9.5px] font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full cursor-pointer"
                       >
                         +{tree5.parentSiblings.length} Cô/Chú/Bác
                       </button>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-start justify-center gap-2 sm:gap-3">
+                  <div className="flex flex-nowrap items-start justify-center gap-2 sm:gap-3">
                     {tree5.father && renderV1Card(tree5.father, 'Cha', 'parent')}
                     {tree5.mother && renderV1Card(tree5.mother, 'Mẹ', 'parent')}
                   </div>
 
                   {v1ShowParentSiblings && tree5.parentSiblings.length > 0 && (
-                    <div className="mt-2 w-full flex flex-col items-center">
-                      <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 bg-[#FAF8F4] rounded-xl px-2 py-1.5 border border-[#EFECE4]">
+                    <div className="mt-1.5 w-full flex flex-col items-center">
+                      <div
+                        className={
+                          effectiveV1Compact
+                            ? 'flex flex-nowrap items-start justify-start sm:justify-center gap-1.5 overflow-x-auto max-w-full px-1 pt-1 border-t border-dashed border-[#E6E1D6]'
+                            : 'flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 bg-[#FAF8F4] rounded-xl px-2 py-1.5 border border-[#EFECE4]'
+                        }
+                      >
                         {v1Budget.parentSiblingsVisible.map((u) =>
                           renderV1Card(u, u.gender === 'female' ? 'Cô / Dì' : 'Chú / Bác', 'muted')
                         )}
@@ -2133,93 +2144,186 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                           <button
                             type="button"
                             onClick={() => setV1ExpandedParentSiblings(true)}
-                            className="min-h-[36px] px-2.5 py-1 rounded-xl border border-dashed border-stone-300 bg-white hover:bg-emerald-50 text-[11px] font-semibold text-emerald-900 cursor-pointer"
+                            className={
+                              effectiveV1Compact
+                                ? 'w-9 h-9 mt-0.5 rounded-full border border-dashed border-stone-400 bg-stone-50 hover:bg-emerald-50 text-[10px] font-bold text-emerald-900 shrink-0 inline-flex items-center justify-center cursor-pointer'
+                                : 'min-h-[36px] px-2.5 py-1 rounded-xl border border-dashed border-stone-300 bg-white hover:bg-emerald-50 text-[11px] font-semibold text-emerald-900 cursor-pointer'
+                            }
+                            title={`Xem thêm ${v1Budget.parentSiblingsHiddenCount} Cô/Chú/Bác`}
                           >
-                            +{v1Budget.parentSiblingsHiddenCount} Cô/Chú/Bác
+                            +{v1Budget.parentSiblingsHiddenCount}
                           </button>
                         )}
                       </div>
                     </div>
                   )}
 
-                  <div className="w-px h-4 bg-[#D6D0C4] mt-1.5" />
+                  <div className={`w-px bg-[#D6D0C4] ${effectiveV1Compact ? 'h-3 mt-1' : 'h-4 mt-1.5'}`} />
                 </div>
               )}
 
-              {/* TIER 3 (ĐỜI 0): NGƯỜI TRUNG TÂM + VỢ/CHỒNG + ANH CHỊ EM (TỰ THU GỌN) */}
+              {/* TIER 3 (ĐỜI 0): NGƯỜI TRUNG TÂM + VỢ/CHỒNG + ANH CHỊ EM — CÙNG 1 HÀNG NGANG */}
               <div className="w-full flex flex-col items-center">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-900 mb-1.5">
-                  Trung tâm &amp; Anh Chị Em
-                </span>
-
-                {/* Focus & Spouse Core Row (Always centered & prominent) */}
-                <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 px-2.5 py-2 rounded-2xl bg-emerald-950/[0.03] border border-emerald-900/15">
-                  {renderV1Card(tree5.focus, 'Trung tâm', 'focus')}
-                  {v1ShowSpouses &&
-                    tree5.spouses.map((sp) =>
-                      renderV1Card(sp, sp.gender === 'female' ? 'Vợ' : 'Chồng', 'spouse')
-                    )}
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="text-[9.5px] font-bold uppercase tracking-wider text-emerald-900">
+                    Trung tâm &amp; Anh Chị Em
+                  </span>
+                  {effectiveV1Compact && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectProfile(tree5.focus.id)}
+                      className="text-[10px] font-semibold text-emerald-800 hover:underline cursor-pointer"
+                    >
+                      Xem hồ sơ ↗
+                    </button>
+                  )}
                 </div>
 
-                {/* Siblings Strip (Auto-capped GAS Z1 style: 2+2 mobile / 3+3 desktop) */}
-                {(tree5.olderSiblings.length > 0 || tree5.youngerSiblings.length > 0) && (
-                  <div className="mt-2.5 w-full flex flex-col items-center">
-                    <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
-                      {v1Budget.olderHiddenCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setV1ExpandedSiblings(true)}
-                          className="min-h-[36px] px-2.5 py-1 rounded-xl border border-dashed border-amber-400 bg-amber-50/70 hover:bg-amber-100 text-[11px] font-semibold text-amber-950 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Plus className="w-3 h-3" aria-hidden="true" />
-                          <span>{v1Budget.olderHiddenCount} anh/chị</span>
-                        </button>
-                      )}
-                      {v1Budget.olderVisible.map((s) =>
-                        renderV1Card(s, s.gender === 'female' ? 'Chị' : 'Anh', 'muted')
-                      )}
-                      {v1Budget.youngerVisible.map((s) => renderV1Card(s, 'Em', 'muted'))}
-                      {v1Budget.youngerHiddenCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setV1ExpandedSiblings(true)}
-                          className="min-h-[36px] px-2.5 py-1 rounded-xl border border-dashed border-amber-400 bg-amber-50/70 hover:bg-amber-100 text-[11px] font-semibold text-amber-950 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Plus className="w-3 h-3" aria-hidden="true" />
-                          <span>{v1Budget.youngerHiddenCount} em</span>
-                        </button>
-                      )}
+                {/* Single Horizontal Generation Row: [Older Siblings] — [Focus + Spouse] — [Younger Siblings] */}
+                <div className="w-full overflow-x-auto pb-1">
+                  <div
+                    className={`flex flex-nowrap items-start justify-center w-max min-w-full mx-auto px-1 ${
+                      effectiveV1Compact ? 'gap-1.5 sm:gap-2.5' : 'gap-2.5 sm:gap-3'
+                    }`}
+                  >
+                    {/* Older Siblings (Left of Focus on the EXACT SAME ROW) */}
+                    {v1Budget.olderHiddenCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setV1ExpandedSiblings(true)}
+                        title={`Xem thêm ${v1Budget.olderHiddenCount} anh/chị`}
+                        className={
+                          effectiveV1Compact
+                            ? 'flex flex-col items-center shrink-0 w-[48px] cursor-pointer group'
+                            : 'self-center min-h-[36px] px-2.5 py-1 rounded-xl border border-dashed border-amber-400 bg-amber-50/70 hover:bg-amber-100 text-[11px] font-semibold text-amber-950 inline-flex items-center gap-1 shrink-0 cursor-pointer'
+                        }
+                      >
+                        {effectiveV1Compact ? (
+                          <>
+                            <span className="w-9 h-9 rounded-full border border-dashed border-amber-500 bg-amber-50/80 group-hover:bg-amber-100 text-[10px] font-bold text-amber-950 inline-flex items-center justify-center">
+                              +{v1Budget.olderHiddenCount}
+                            </span>
+                            <span className="mt-1 text-[8.5px] font-semibold text-amber-900 leading-tight">
+                              Anh/chị
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="w-3 h-3" aria-hidden="true" />
+                            <span>{v1Budget.olderHiddenCount} anh/chị</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    {v1Budget.olderVisible.map((s) =>
+                      renderV1Card(s, s.gender === 'female' ? 'Chị' : 'Anh', 'muted')
+                    )}
+
+                    {/* Subtle divider between Older Siblings and Focus Core */}
+                    {(v1Budget.olderVisible.length > 0 || v1Budget.olderHiddenCount > 0) && (
+                      <div
+                        className="w-3 h-px bg-[#D6D0C4] self-start mt-5 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+
+                    {/* Focus + Spouse Core (No nested box in compact mode!) */}
+                    <div
+                      className={
+                        effectiveV1Compact
+                          ? 'flex flex-nowrap items-start gap-1.5 shrink-0'
+                          : 'flex flex-nowrap items-center gap-2 px-2.5 py-2 rounded-2xl bg-emerald-950/[0.03] border border-emerald-900/15 shrink-0'
+                      }
+                    >
+                      {renderV1Card(tree5.focus, 'Trung tâm', 'focus')}
+                      {v1ShowSpouses &&
+                        tree5.spouses.map((sp) => (
+                          <React.Fragment key={`sp-wrap-${sp.id}`}>
+                            {effectiveV1Compact && (
+                              <span
+                                className="self-start mt-4 text-[10px] font-bold text-amber-600/80 select-none shrink-0"
+                                aria-hidden="true"
+                              >
+                                &amp;
+                              </span>
+                            )}
+                            {renderV1Card(sp, sp.gender === 'female' ? 'Vợ' : 'Chồng', 'spouse')}
+                          </React.Fragment>
+                        ))}
                     </div>
 
-                    {v1ExpandedSiblings &&
-                      (tree5.olderSiblings.length > (isMobile ? 2 : 3) ||
-                        tree5.youngerSiblings.length > (isMobile ? 2 : 3)) && (
-                        <button
-                          type="button"
-                          onClick={() => setV1ExpandedSiblings(false)}
-                          className="mt-1.5 text-[11px] font-semibold text-stone-500 hover:text-stone-800 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <ChevronUp className="w-3 h-3" aria-hidden="true" />
-                          <span>Thu gọn anh chị em</span>
-                        </button>
-                      )}
-                  </div>
-                )}
+                    {/* Subtle divider between Focus Core and Younger Siblings */}
+                    {(v1Budget.youngerVisible.length > 0 || v1Budget.youngerHiddenCount > 0) && (
+                      <div
+                        className="w-3 h-px bg-[#D6D0C4] self-start mt-5 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
 
-                {tree5.children.length > 0 && <div className="w-px h-4 bg-[#D6D0C4] mt-2" />}
+                    {/* Younger Siblings (Right of Focus on the EXACT SAME ROW) */}
+                    {v1Budget.youngerVisible.map((s) => renderV1Card(s, 'Em', 'muted'))}
+
+                    {v1Budget.youngerHiddenCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setV1ExpandedSiblings(true)}
+                        title={`Xem thêm ${v1Budget.youngerHiddenCount} em`}
+                        className={
+                          effectiveV1Compact
+                            ? 'flex flex-col items-center shrink-0 w-[48px] cursor-pointer group'
+                            : 'self-center min-h-[36px] px-2.5 py-1 rounded-xl border border-dashed border-amber-400 bg-amber-50/70 hover:bg-amber-100 text-[11px] font-semibold text-amber-950 inline-flex items-center gap-1 shrink-0 cursor-pointer'
+                        }
+                      >
+                        {effectiveV1Compact ? (
+                          <>
+                            <span className="w-9 h-9 rounded-full border border-dashed border-amber-500 bg-amber-50/80 group-hover:bg-amber-100 text-[10px] font-bold text-amber-950 inline-flex items-center justify-center">
+                              +{v1Budget.youngerHiddenCount}
+                            </span>
+                            <span className="mt-1 text-[8.5px] font-semibold text-amber-900 leading-tight">
+                              em
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="w-3 h-3" aria-hidden="true" />
+                            <span>{v1Budget.youngerHiddenCount} em</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {v1ExpandedSiblings &&
+                  (tree5.olderSiblings.length > (isMobile ? 2 : 3) ||
+                    tree5.youngerSiblings.length > (isMobile ? 2 : 3)) && (
+                    <button
+                      type="button"
+                      onClick={() => setV1ExpandedSiblings(false)}
+                      className="mt-1 text-[10.5px] font-semibold text-stone-500 hover:text-stone-800 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <ChevronUp className="w-3 h-3" aria-hidden="true" />
+                      <span>Thu gọn anh chị em</span>
+                    </button>
+                  )}
+
+                {tree5.children.length > 0 && (
+                  <div className={`w-px bg-[#D6D0C4] ${effectiveV1Compact ? 'h-3 mt-1' : 'h-4 mt-2'}`} />
+                )}
               </div>
 
-              {/* TIER 4 & 5 (ĐỜI +1 & +2): CÁC CON & CÁC CHÁU (TỰ THU GỌN THÔNG MINH) */}
+              {/* TIER 4 & 5 (ĐỜI +1 & +2): CÁC CON & CÁC CHÁU (KHÔNG KHUNG VUÔNG LỒNG NHAU) */}
               {tree5.children.length > 0 && (
                 <div className="w-full flex flex-col items-center">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 mb-2">
+                  <span className="text-[9.5px] font-semibold uppercase tracking-wider text-stone-400 mb-1.5">
                     Các con ({tree5.children.length}) &amp; Các cháu
                   </span>
 
                   <div
                     className={`w-full ${
                       effectiveV1Compact
-                        ? 'grid grid-cols-2 sm:flex sm:flex-wrap justify-center gap-2.5'
+                        ? 'flex flex-wrap items-start justify-center gap-x-4 gap-y-3 pt-1.5 border-t border-[#E6E1D6]/80'
                         : 'flex flex-wrap justify-center gap-4'
                     }`}
                   >
@@ -2232,11 +2336,13 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                       return (
                         <div
                           key={childNode.member.id}
-                          className={`flex flex-col items-center rounded-2xl border border-[#EFECE4] bg-[#FAF8F4]/55 ${
-                            effectiveV1Compact ? 'p-2' : 'p-3'
-                          }`}
+                          className={
+                            effectiveV1Compact
+                              ? 'flex flex-col items-center min-w-[66px]'
+                              : 'flex flex-col items-center rounded-2xl border border-[#EFECE4] bg-[#FAF8F4]/55 p-3'
+                          }
                         >
-                          <div className="flex flex-wrap items-center justify-center gap-1.5">
+                          <div className="flex flex-nowrap items-start justify-center gap-1">
                             {renderV1Card(
                               childNode.member,
                               childNode.member.gender === 'female' ? 'Con gái' : 'Con trai',
@@ -2254,7 +2360,16 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
 
                           {/* Tier 5: Grandchildren — auto-collapsed into tap-to-expand chip when crowded */}
                           {gcCount > 0 && (
-                            <div className="mt-2 pt-2 border-t border-[#E7E2D8]/80 w-full flex flex-col items-center">
+                            <div
+                              className={`flex flex-col items-center ${
+                                effectiveV1Compact
+                                  ? 'mt-1 pt-1'
+                                  : 'mt-2 pt-2 border-t border-[#E7E2D8]/80 w-full'
+                              }`}
+                            >
+                              {effectiveV1Compact && (
+                                <div className="w-px h-2.5 bg-[#D6D0C4] mb-1" aria-hidden="true" />
+                              )}
                               {isGcCollapsed ? (
                                 <button
                                   type="button"
@@ -2264,14 +2379,18 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                                       [childNode.member.id]: true,
                                     }))
                                   }
-                                  className="min-h-[32px] px-2.5 py-1 rounded-full bg-white hover:bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-900 inline-flex items-center gap-1 shadow-xs cursor-pointer"
+                                  className={
+                                    effectiveV1Compact
+                                      ? 'px-2 py-0.5 rounded-full bg-emerald-50/90 hover:bg-emerald-100 border border-emerald-200/80 text-[9.5px] font-semibold text-emerald-900 inline-flex items-center gap-0.5 cursor-pointer'
+                                      : 'min-h-[32px] px-2.5 py-1 rounded-full bg-white hover:bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-900 inline-flex items-center gap-1 shadow-xs cursor-pointer'
+                                  }
                                 >
                                   <ChevronDown className="w-3 h-3" aria-hidden="true" />
-                                  <span>Xem {gcCount} cháu</span>
+                                  <span>{gcCount} cháu</span>
                                 </button>
                               ) : (
                                 <>
-                                  <div className="flex flex-wrap justify-center gap-1.5">
+                                  <div className="flex flex-wrap justify-center gap-1">
                                     {childNode.grandchildren.map((gc) => {
                                       const ggcList =
                                         v1Expand7Gen && v1ExtraGen
@@ -2301,10 +2420,10 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                                           return next;
                                         })
                                       }
-                                      className="mt-1 text-[10px] font-semibold text-stone-500 hover:text-stone-800 inline-flex items-center gap-0.5 cursor-pointer"
+                                      className="mt-1 text-[9.5px] font-semibold text-stone-500 hover:text-stone-800 inline-flex items-center gap-0.5 cursor-pointer"
                                     >
                                       <ChevronUp className="w-3 h-3" aria-hidden="true" />
-                                      <span>Thu gọn cháu</span>
+                                      <span>Thu gọn</span>
                                     </button>
                                   )}
                                 </>

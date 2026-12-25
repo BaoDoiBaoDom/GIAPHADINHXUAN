@@ -27,6 +27,7 @@ import type {
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { clampString, sanitizeId } from '../utils/validation';
 import { sanitizeMessageText } from '../utils/v54Tools';
+import { isUserAuthVerified } from '../utils/rbacTools';
 
 function toIsoString(ts: unknown): string {
   if (!ts) return new Date().toISOString();
@@ -274,7 +275,7 @@ export async function createInboxThreadInFirestore(params: {
 }): Promise<InboxThread> {
   const cleanId = sanitizeId(params.id);
   const path = `inboxThreads/${cleanId}`;
-  const isVerifiedMember = Boolean(params.user && params.user.emailVerified);
+  const isVerifiedMember = isUserAuthVerified(params.user);
   const rawName = clampString(params.senderName, 80);
   const cleanName = rawName.length >= 2 ? rawName : 'Khách thăm';
   const cleanContact = clampString(params.contactInfo, 160);

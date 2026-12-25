@@ -528,7 +528,7 @@ export const AuthSignInModal: React.FC<AuthSignInModalProps> = ({
           <div className="pt-3 border-t border-[#E8E3D8] flex items-start gap-2 text-[11px] text-stone-500 leading-relaxed">
             <ShieldCheck className="w-4 h-4 text-emerald-800 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Sau khi đăng nhập, nếu số điện thoại hoặc Gmail đã được Ban Quản trị gắn với hồ sơ gia phả, hệ thống sẽ tự động nhận diện trang cá nhân và lịch nhắc 5 đời của cô/bác.
+              Có thể đăng nhập bằng <strong>Số điện thoại</strong> hoặc <strong>Gmail</strong>. Nếu cùng định danh một thành viên gia phả, hệ thống tự động <strong>gộp thành một tài khoản</strong> với quyền hạn, hồ sơ và hộp thư giống hệt nhau.
             </span>
           </div>
         </div>
