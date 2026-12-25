@@ -193,7 +193,14 @@ import {
   updateInboxThreadInFirestore,
   V54RulesPendingError,
 } from './lib/v54Service';
-import { sanitizeMessageText } from './utils/v54Tools';
+import {
+  COMMUNITY_SETTINGS_KEY,
+  GUEST_AUTO_APPROVE_SETTING_KEY,
+  parseCommunitySettings,
+  sanitizeMessageText,
+  serializeCommunitySettings,
+  type CommunityInboxSettings,
+} from './utils/v54Tools';
 import { buildAlertsBundle, type AlertScope } from './utils/alerts';
 import {
   getMediaStorageConfig,
@@ -348,7 +355,7 @@ export default function App() {
   // Workspace Drawers, Pickers & Full-Page Sub-State
   const [quickProfileId, setQuickProfileId] = useState<string | null>(null);
   const [alertsDrawerOpen, setAlertsDrawerOpen] = useState(false);
-  const [alertScope, setAlertScope] = useState<AlertScope>('all');
+  const [alertScope, setAlertScope] = useState<AlertScope>('five_gen');
   const [seenAlertIds, setSeenAlertIds] = useState<string[]>(() =>
     loadLocal<string[]>(STORAGE_ALERTS_SEEN_KEY, [])
   );
@@ -791,6 +798,18 @@ export default function App() {
 
   const seenAlertSet = useMemo(() => new Set(seenAlertIds), [seenAlertIds]);
 
+  // Chỉ tài khoản đã đăng nhập & xác minh hồ sơ (hoặc Quản lý/Admin) mới dùng Chuông cảnh báo
+  const canAccessAlerts = Boolean(
+    user && user.emailVerified && (Boolean(effectiveVerifiedMemberId) || canManage)
+  );
+
+  // Thành viên xác minh luôn tập trung trong phạm vi 5 đời; Quản lý/Admin mặc định 5 đời và có thể bật Toàn họ khi cần rà soát
+  const effectiveAlertScope: AlertScope = canManage
+    ? effectiveVerifiedMemberId
+      ? alertScope
+      : 'all'
+    : 'five_gen';
+
   const alertsBundle = useMemo(
     () =>
       buildAlertsBundle({
@@ -800,7 +819,7 @@ export default function App() {
         lineageMap,
         isolatedIds,
         myMemberId: effectiveVerifiedMemberId,
-        scope: alertScope,
+        scope: canAccessAlerts ? effectiveAlertScope : 'all',
         seenIds: seenAlertSet,
       }),
     [
@@ -810,7 +829,8 @@ export default function App() {
       lineageMap,
       isolatedIds,
       effectiveVerifiedMemberId,
-      alertScope,
+      canAccessAlerts,
+      effectiveAlertScope,
       seenAlertSet,
     ]
   );
@@ -835,11 +855,15 @@ export default function App() {
     [settings]
   );
 
-  const guestMessagingEnabled = useMemo(() => {
-    const raw = settings.find((s) => s.key === 'ChoPhepKhachNhanTin')?.value;
-    if (!raw) return true;
-    return raw !== 'false' && raw !== '0';
-  }, [settings]);
+  const communitySettings = useMemo<CommunityInboxSettings>(
+    () =>
+      parseCommunitySettings(
+        settings.find((s) => s.key === COMMUNITY_SETTINGS_KEY)?.value,
+        settings.find((s) => s.key === 'ChoPhepKhachNhanTin')?.value,
+        settings.find((s) => s.key === GUEST_AUTO_APPROVE_SETTING_KEY)?.value
+      ),
+    [settings]
+  );
 
   const ancestralHallAddress = useMemo(
     () => settings.find((s) => s.key === 'DiaChiNhaTho')?.value?.trim() || undefined,
@@ -2637,10 +2661,20 @@ export default function App() {
   };
 
   // v5.4 Handlers: Community Chat, Private Inbox, Funds, Scholarships & AI OCR Import
-  const handleToggleGuestMessaging = async (enabled: boolean) => {
+  const handleSaveCommunitySettings = async (next: CommunityInboxSettings) => {
+    await handleSaveSetting({
+      key: COMMUNITY_SETTINGS_KEY,
+      value: serializeCommunitySettings(next),
+      visibility: 'public',
+    });
     await handleSaveSetting({
       key: 'ChoPhepKhachNhanTin',
-      value: enabled ? 'true' : 'false',
+      value: next.allowGuestChat ? 'true' : 'false',
+      visibility: 'public',
+    });
+    await handleSaveSetting({
+      key: GUEST_AUTO_APPROVE_SETTING_KEY,
+      value: next.guestAutoApprove ? 'true' : 'false',
       visibility: 'public',
     });
   };
@@ -2652,6 +2686,7 @@ export default function App() {
   }) => {
     const cleanId = sanitizeId(`MSG_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
     const isVerifiedUser = Boolean(user && user.emailVerified);
+    const shouldAutoApprove = isVerifiedUser || communitySettings.guestAutoApprove;
     const nowIso = new Date().toISOString();
     const localMsg: ClanMessage = {
       id: cleanId,
@@ -2661,8 +2696,8 @@ export default function App() {
       senderName: payload.senderName.trim() || 'Khách thăm',
       senderGeneration: verifiedIdentityMember?.generation,
       senderBranch: verifiedIdentityMember?.branch,
-      content: sanitizeMessageText(payload.content, 500),
-      status: isVerifiedUser ? 'approved' : 'pending',
+      content: sanitizeMessageText(payload.content, communitySettings.maxMessageLength),
+      status: shouldAutoApprove ? 'approved' : 'pending',
       isPinned: Boolean(payload.isPinned && canManage && isVerifiedUser),
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -2681,6 +2716,7 @@ export default function App() {
         content: localMsg.content,
         isPinned: localMsg.isPinned,
         canManage,
+        guestAutoApprove: communitySettings.guestAutoApprove,
       });
     } catch {
       setCloudErrorToast(
@@ -2770,6 +2806,7 @@ export default function App() {
         'Đã ghi nhận lời nhắn cục bộ. Để gửi trực tiếp lên Cloud cho Ban Quản trị, hãy cập nhật Firestore Rules (v5.4) trong Firebase Console.'
       );
     }
+    return cleanId;
   };
 
   const handleReplyInboxThread = async (threadId: string, replyText: string) => {
@@ -3053,7 +3090,15 @@ export default function App() {
           onQuickViewProfile={openQuickProfile}
           onOpenTree={openTree}
           onNavigateTab={handleNavigateWorkspaceTab}
-          onOpenAlerts={() => setAlertsDrawerOpen(true)}
+          onOpenAlerts={() => {
+            if (canAccessAlerts) {
+              setAlertsDrawerOpen(true);
+            } else {
+              setEventsPageTab('yearly');
+              setActiveTab('events');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          }}
         />
       )}
 
@@ -3281,12 +3326,13 @@ export default function App() {
         <CommunityHubView
           messages={clanMessages}
           inboxThreads={inboxThreads}
+          members={activeMembers}
           user={user}
           roleTier={roleTier}
           verifiedMember={verifiedIdentityMember}
           canManage={canManage}
-          guestMessagingEnabled={guestMessagingEnabled}
-          onToggleGuestMessaging={handleToggleGuestMessaging}
+          communitySettings={communitySettings}
+          onSaveCommunitySettings={handleSaveCommunitySettings}
           onPostMessage={handlePostClanMessage}
           onModerateMessage={handleModerateClanMessage}
           onDeleteMessage={handleDeleteClanMessage}
@@ -3342,7 +3388,8 @@ export default function App() {
       <AppShell
         activeTab={activeTab}
         clanName={clanName}
-        unreadAlertsCount={alertsBundle.unreadCount}
+        showAlertsBell={canAccessAlerts}
+        unreadAlertsCount={canAccessAlerts ? alertsBundle.unreadCount : 0}
         communityBadgeCount={communityBadgeCount}
         a11y={a11y}
         user={user}
@@ -3355,7 +3402,9 @@ export default function App() {
         onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
         onNavigateTab={handleNavigateWorkspaceTab}
         onOpenCommandPalette={() => setShowCommandPalette(true)}
-        onOpenAlerts={() => setAlertsDrawerOpen(true)}
+        onOpenAlerts={() => {
+          if (canAccessAlerts) setAlertsDrawerOpen(true);
+        }}
         onOpenA11y={() => setShowA11yModal(true)}
         onOpenAdmin={() =>
           setAdminModalState({ open: true, tab: 'account', editingMember: null })
@@ -3405,22 +3454,26 @@ export default function App() {
         onClose={() => setQuickProfileId(null)}
       />
 
-      <AlertsDrawer
-        open={alertsDrawerOpen}
-        bundle={alertsBundle}
-        scope={alertScope}
-        hasIdentity={Boolean(effectiveVerifiedMemberId)}
-        identityName={verifiedIdentityMember?.fullName}
-        onChangeScope={setAlertScope}
-        onMarkAllSeen={handleMarkAlertsSeen}
-        onSelectMember={openQuickProfile}
-        onOpenEventsPage={() => {
-          setEventsPageTab('yearly');
-          setActiveTab('events');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        onClose={() => setAlertsDrawerOpen(false)}
-      />
+      {canAccessAlerts && (
+        <AlertsDrawer
+          open={alertsDrawerOpen}
+          bundle={alertsBundle}
+          scope={effectiveAlertScope}
+          hasIdentity={Boolean(effectiveVerifiedMemberId)}
+          identityName={verifiedIdentityMember?.fullName}
+          canToggleAllScope={canManage && Boolean(effectiveVerifiedMemberId)}
+          onChangeScope={setAlertScope}
+          onMarkAllSeen={handleMarkAlertsSeen}
+          onMarkOneSeen={(id) => handleMarkAlertsSeen([id])}
+          onSelectMember={openQuickProfile}
+          onOpenEventsPage={() => {
+            setEventsPageTab('yearly');
+            setActiveTab('events');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onClose={() => setAlertsDrawerOpen(false)}
+        />
+      )}
 
       {/* Focused Utility Modals */}
       {showA11yModal && (

@@ -517,3 +517,119 @@ export function escapeHtml(raw: string | number | undefined | null): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+
+/* ============================================================================
+ * Community Inbox & Group Chat Customization Settings
+ * ============================================================================ */
+
+export interface CommunityInboxSettings {
+  /** Allow unauthenticated guests to post into the public clan chat room */
+  allowGuestChat: boolean;
+  /** When true, guest messages in the public clan chat publish immediately without moderation */
+  guestAutoApprove: boolean;
+  /** Allow unauthenticated guests to send confidential private messages to Managers/Admins */
+  allowGuestPrivateInbox: boolean;
+  /** Display the Messenger-style quick-access circular contacts bar */
+  showQuickPeopleStrip: boolean;
+  /** Display the Zalo-style pinned announcement banner at top of group chat */
+  showPinnedBanner: boolean;
+  /** Compact chat bubbles for denser reading on small screens */
+  compactBubbles: boolean;
+  /** Anti-spam cooldown in seconds between guest posts (0 = disabled) */
+  guestCooldownSeconds: number;
+  /** Maximum characters per public chat message (150–500) */
+  maxMessageLength: number;
+  /** Custom display title for the clan group chat room */
+  groupRoomName: string;
+  /** Optional welcome message / group etiquette notice shown inside the chat room */
+  welcomeNotice: string;
+}
+
+export const COMMUNITY_SETTINGS_KEY = 'CauHinhHopThu';
+export const GUEST_AUTO_APPROVE_SETTING_KEY = 'ChoPhepKhachTuDuyet';
+
+export const DEFAULT_COMMUNITY_SETTINGS: CommunityInboxSettings = {
+  allowGuestChat: true,
+  guestAutoApprove: false,
+  allowGuestPrivateInbox: true,
+  showQuickPeopleStrip: true,
+  showPinnedBanner: true,
+  compactBubbles: false,
+  guestCooldownSeconds: 60,
+  maxMessageLength: 500,
+  groupRoomName: 'Phòng Giao lưu Dòng họ',
+  welcomeNotice: '',
+};
+
+export function parseCommunitySettings(
+  rawJson?: string | null,
+  legacyGuestChatRaw?: string | null,
+  legacyAutoApproveRaw?: string | null
+): CommunityInboxSettings {
+  const base: CommunityInboxSettings = { ...DEFAULT_COMMUNITY_SETTINGS };
+
+  if (legacyGuestChatRaw !== undefined && legacyGuestChatRaw !== null && legacyGuestChatRaw !== '') {
+    base.allowGuestChat = legacyGuestChatRaw !== 'false' && legacyGuestChatRaw !== '0';
+  }
+  if (
+    legacyAutoApproveRaw !== undefined &&
+    legacyAutoApproveRaw !== null &&
+    legacyAutoApproveRaw !== ''
+  ) {
+    base.guestAutoApprove = legacyAutoApproveRaw === 'true' || legacyAutoApproveRaw === '1';
+  }
+
+  if (!rawJson || typeof rawJson !== 'string') return base;
+  try {
+    const parsed = JSON.parse(rawJson) as Partial<CommunityInboxSettings>;
+    if (!parsed || typeof parsed !== 'object') return base;
+
+    const cooldownNum = Number(parsed.guestCooldownSeconds);
+    const maxLenNum = Number(parsed.maxMessageLength);
+
+    return {
+      allowGuestChat:
+        typeof parsed.allowGuestChat === 'boolean' ? parsed.allowGuestChat : base.allowGuestChat,
+      guestAutoApprove:
+        typeof parsed.guestAutoApprove === 'boolean'
+          ? parsed.guestAutoApprove
+          : base.guestAutoApprove,
+      allowGuestPrivateInbox:
+        typeof parsed.allowGuestPrivateInbox === 'boolean'
+          ? parsed.allowGuestPrivateInbox
+          : base.allowGuestPrivateInbox,
+      showQuickPeopleStrip:
+        typeof parsed.showQuickPeopleStrip === 'boolean'
+          ? parsed.showQuickPeopleStrip
+          : base.showQuickPeopleStrip,
+      showPinnedBanner:
+        typeof parsed.showPinnedBanner === 'boolean'
+          ? parsed.showPinnedBanner
+          : base.showPinnedBanner,
+      compactBubbles:
+        typeof parsed.compactBubbles === 'boolean' ? parsed.compactBubbles : base.compactBubbles,
+      guestCooldownSeconds: Number.isFinite(cooldownNum)
+        ? Math.min(300, Math.max(0, Math.round(cooldownNum)))
+        : base.guestCooldownSeconds,
+      maxMessageLength: Number.isFinite(maxLenNum)
+        ? Math.min(500, Math.max(150, Math.round(maxLenNum)))
+        : base.maxMessageLength,
+      groupRoomName:
+        typeof parsed.groupRoomName === 'string' && parsed.groupRoomName.trim().length >= 2
+          ? sanitizeMessageText(parsed.groupRoomName, 60)
+          : base.groupRoomName,
+      welcomeNotice:
+        typeof parsed.welcomeNotice === 'string'
+          ? sanitizeMessageText(parsed.welcomeNotice, 200)
+          : base.welcomeNotice,
+    };
+  } catch {
+    return base;
+  }
+}
+
+export function serializeCommunitySettings(settings: CommunityInboxSettings): string {
+  const clean = parseCommunitySettings(JSON.stringify(settings));
+  return JSON.stringify(clean);
+}
+

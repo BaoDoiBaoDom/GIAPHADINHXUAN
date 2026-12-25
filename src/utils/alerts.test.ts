@@ -79,3 +79,71 @@ test('buildAlertsBundle flags missing data cleanly without polluting unreadCount
     'Chưa gắn quan hệ',
   ]);
 });
+
+test('buildAlertsBundle scopes strictly to 5 generations, adds upcoming birthdays, and suppresses noisy non-milestone longevity', () => {
+  const ref = new Date(2026, 2, 10); // 10/03/2026
+  const customMembers = [
+    {
+      ...SEED_MEMBERS[0],
+      id: 'G10-ANCHOR',
+      fullName: 'Đinh Xuân Gốc',
+      generation: 10,
+      isLiving: true,
+      birthYear: 1986,
+      birthDate: '18/03/1986', // 8 ngày nữa -> vào cả upcoming và fresh
+    },
+    {
+      ...SEED_MEMBERS[0],
+      id: 'G9-FATHER',
+      fullName: 'Đinh Xuân Cha',
+      generation: 9,
+      isLiving: true,
+      birthYear: 1953, // 73 tuổi (không phải mốc chẵn 5 năm) -> có trong upcoming nhưng KHÔNG spam chuông fresh
+      birthDate: '02/04/1953', // 23 ngày nữa -> có trong upcoming (<=30d) nhưng không spam chuông fresh (>14d)
+    },
+    {
+      ...SEED_MEMBERS[0],
+      id: 'G14-FAR',
+      fullName: 'Đinh Xuân Xa Đời',
+      generation: 14,
+      isLiving: true,
+      birthYear: 1946, // 80 tuổi mốc chẵn nhưng ngoài phạm vi 5 đời!
+      birthDate: '12/03/1946',
+    },
+  ];
+  customMembers[0].fatherId = 'G9-FATHER';
+
+  const bundle = buildAlertsBundle({
+    members: customMembers,
+    marriages: [],
+    events: [],
+    myMemberId: 'G10-ANCHOR',
+    scope: 'five_gen',
+    referenceDate: ref,
+  });
+
+  // Chỉ gồm 2 người trong phạm vi 5 đời (loại trừ G14-FAR)
+  assert.equal(bundle.scopeMemberCount, 2);
+  assert.equal(
+    bundle.upcoming.some((item) => item.memberId === 'G14-FAR'),
+    false,
+    'far-generation member must be excluded in five_gen scope'
+  );
+
+  // Sinh nhật 8 ngày nữa của G10-ANCHOR vào cả upcoming và fresh
+  assert.equal(
+    bundle.fresh.some((item) => item.kind === 'birthday' && item.memberId === 'G10-ANCHOR'),
+    true
+  );
+
+  // Sinh nhật 23 ngày nữa & mừng thọ 73 tuổi (không chẵn 5 năm) chỉ nằm ở upcoming, không làm ồn chuông fresh
+  assert.equal(
+    bundle.upcoming.some((item) => item.kind === 'longevity' && item.memberId === 'G9-FATHER'),
+    true
+  );
+  assert.equal(
+    bundle.fresh.some((item) => item.memberId === 'G9-FATHER'),
+    false
+  );
+});
+

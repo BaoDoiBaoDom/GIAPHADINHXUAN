@@ -8,14 +8,17 @@ import type {
   ScholarshipAward,
 } from '../types/genealogy';
 import {
+  DEFAULT_COMMUNITY_SETTINGS,
   aggregateClanGeography,
   buildGoogleMapsSearchUrl,
   buildZaloShareText,
   escapeHtml,
   formatVnd,
   matchVietnamRegion,
+  parseCommunitySettings,
   parseVietnameseGenealogyText,
   sanitizeMessageText,
+  serializeCommunitySettings,
   stripVietnameseDiacritics,
   summarizeClanFunds,
 } from './v54Tools';
@@ -294,3 +297,31 @@ test('v5.4 A4 PDF Book Builder generates safe escaped HTML with requested sectio
   assert.equal(html.includes('<script>bad()</script>'), false);
   assert.match(html, /&lt;script&gt;bad\(\)&lt;\/script&gt;/);
 });
+
+test('v5.4 CommunityInboxSettings parses JSON, clamps numeric limits, and respects legacy flags', () => {
+  const defaults = parseCommunitySettings(undefined, undefined, undefined);
+  assert.deepEqual(defaults, DEFAULT_COMMUNITY_SETTINGS);
+  assert.equal(defaults.guestAutoApprove, false);
+
+  const legacyAuto = parseCommunitySettings(undefined, 'false', 'true');
+  assert.equal(legacyAuto.allowGuestChat, false);
+  assert.equal(legacyAuto.guestAutoApprove, true);
+
+  const serialized = serializeCommunitySettings({
+    ...DEFAULT_COMMUNITY_SETTINGS,
+    guestAutoApprove: true,
+    allowGuestPrivateInbox: false,
+    guestCooldownSeconds: 999,
+    maxMessageLength: 50,
+    groupRoomName: '  Phòng Trà Đinh Xuân  ',
+    compactBubbles: true,
+  });
+  const parsed = parseCommunitySettings(serialized);
+  assert.equal(parsed.guestAutoApprove, true);
+  assert.equal(parsed.allowGuestPrivateInbox, false);
+  assert.equal(parsed.guestCooldownSeconds, 300); // clamped max
+  assert.equal(parsed.maxMessageLength, 150); // clamped min
+  assert.equal(parsed.groupRoomName, 'Phòng Trà Đinh Xuân');
+  assert.equal(parsed.compactBubbles, true);
+});
+

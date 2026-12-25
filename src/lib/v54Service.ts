@@ -122,6 +122,7 @@ export async function postClanMessageToFirestore(params: {
   content: string;
   isPinned?: boolean;
   canManage?: boolean;
+  guestAutoApprove?: boolean;
 }): Promise<ClanMessage> {
   const cleanId = sanitizeId(params.id);
   const path = `clanMessages/${cleanId}`;
@@ -130,7 +131,8 @@ export async function postClanMessageToFirestore(params: {
   const cleanName = rawName.length >= 2 ? rawName : 'Khách thăm';
   const rawContent = sanitizeMessageText(params.content, 500);
   const cleanContent = rawContent.length >= 2 ? rawContent : `${rawContent || 'Xin chào'}.`;
-  const status: ClanMessageStatus = isVerifiedMember ? 'approved' : 'pending';
+  const status: ClanMessageStatus =
+    isVerifiedMember || params.guestAutoApprove ? 'approved' : 'pending';
   const isPinned = Boolean(params.isPinned && params.canManage && isVerifiedMember);
 
   const payload: Record<string, unknown> = {

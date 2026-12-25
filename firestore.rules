@@ -1153,7 +1153,14 @@ service cloud.firestore {
           (
             incoming().senderType == 'guest' &&
             (!('senderUid' in incoming()) || incoming().senderUid == '') &&
-            incoming().status == 'pending' &&
+            (
+              incoming().status == 'pending' ||
+              (
+                incoming().status == 'approved' &&
+                exists(/databases/$(database)/documents/settings/ChoPhepKhachTuDuyet) &&
+                get(/databases/$(database)/documents/settings/ChoPhepKhachTuDuyet).data.value == 'true'
+              )
+            ) &&
             incoming().isPinned == false
           )
         );

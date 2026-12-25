@@ -37,6 +37,7 @@ import { PWAInstallButton } from './PWAControls';
 interface AppShellProps {
   activeTab: ActiveTab;
   clanName?: string;
+  showAlertsBell?: boolean;
   unreadAlertsCount: number;
   communityBadgeCount?: number;
   a11y: A11yConfig;
@@ -90,6 +91,7 @@ const ROLE_PILL_STYLE: Record<UserRoleTier, string> = {
 export const AppShell: React.FC<AppShellProps> = ({
   activeTab,
   clanName = 'Đinh Xuân Tộc Phả',
+  showAlertsBell = false,
   unreadAlertsCount,
   communityBadgeCount = 0,
   a11y,
@@ -554,26 +556,28 @@ export const AppShell: React.FC<AppShellProps> = ({
                 )}
               </button>
 
-              {/* Notification Bell */}
-              <button
-                type="button"
-                onClick={onOpenAlerts}
-                data-testid="open-alerts-drawer-btn"
-                aria-label={
-                  unreadAlertsCount > 0
-                    ? `Thông báo và lịch gia tộc (${unreadAlertsCount} mới)`
-                    : 'Thông báo và lịch gia tộc'
-                }
-                title="Thông báo, giỗ sắp tới & mừng thọ"
-                className="relative min-h-[36px] min-w-[36px] rounded-full border border-transparent hover:bg-white hover:border-[#E7E2D8] flex items-center justify-center text-stone-600 hover:text-emerald-950 shrink-0 transition-colors cursor-pointer"
-              >
-                <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
-                {unreadAlertsCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full bg-red-600 ring-2 ring-[#FAF8F4] text-white text-[9px] font-bold flex items-center justify-center tabular-nums leading-none">
-                    {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
-                  </span>
-                )}
-              </button>
+              {/* Notification Bell — Chỉ hiển thị cho tài khoản đã đăng nhập & xác minh trở lên */}
+              {showAlertsBell && (
+                <button
+                  type="button"
+                  onClick={onOpenAlerts}
+                  data-testid="open-alerts-drawer-btn"
+                  aria-label={
+                    unreadAlertsCount > 0
+                      ? `Thông báo 5 đời (${unreadAlertsCount} mới)`
+                      : 'Thông báo và lịch 5 đời'
+                  }
+                  title="Cảnh báo 5 đời · Giỗ, sinh nhật & mừng thọ"
+                  className="relative min-h-[36px] min-w-[36px] rounded-full border border-transparent hover:bg-white hover:border-[#E7E2D8] flex items-center justify-center text-stone-600 hover:text-emerald-950 shrink-0 transition-colors cursor-pointer"
+                >
+                  <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
+                  {unreadAlertsCount > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full bg-red-600 ring-2 ring-[#FAF8F4] text-white text-[9px] font-bold flex items-center justify-center tabular-nums leading-none">
+                      {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
               {/* PWA Install Button (visible on desktop & tablet when not yet installed) */}
               <div className="hidden sm:block shrink-0">

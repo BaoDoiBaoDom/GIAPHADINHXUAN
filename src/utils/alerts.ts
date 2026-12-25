@@ -3,7 +3,7 @@ import { getActiveMembers, getLongevityTierInfo } from './genealogy';
 import { nextLunarOccurrence } from './lunar';
 
 export type AlertScope = 'all' | 'five_gen';
-export type AlertKind = 'memorial' | 'event' | 'longevity' | 'missing';
+export type AlertKind = 'memorial' | 'birthday' | 'event' | 'longevity' | 'missing';
 
 export interface AlertItem {
   id: string;
@@ -270,17 +270,49 @@ export function buildAlertsBundle(params: {
     });
   }
 
-  // 3. Traditional Vietnamese Longevity celebrations (Mừng thọ >= 60 tuổi: Thọ, Thượng thọ, Đại thọ, Thượng thượng thọ, Bách tuế)
+  // 2b. GAS-inherited: Upcoming birthdays within 30 days for living members in scope
+  const refMonth = referenceDate.getMonth() + 1;
+  const refDay = referenceDate.getDate();
   const currentYear = referenceDate.getFullYear();
+  for (const m of scopedMembers) {
+    if (!m.isLiving || !m.birthDate) continue;
+    const dm = parseDayMonth(m.birthDate);
+    if (!dm) continue;
+    const days = daysUntilMonthDay(dm.month, dm.day, referenceDate);
+    if (days > 30) continue;
+    const hasPassedThisYear = refMonth > dm.month || (refMonth === dm.month && refDay > dm.day);
+    const targetYear = hasPassedThisYear ? currentYear + 1 : currentYear;
+    const turningAge = m.birthYear ? targetYear - m.birthYear : undefined;
+    const doiLabel = lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
+    const solarStr = `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} DL`;
+    upcoming.push({
+      id: `BDAY_${m.id}_${targetYear}`,
+      kind: 'birthday',
+      title: `Sinh nhật ${m.fullName}`,
+      subtitle: [
+        solarStr,
+        turningAge && turningAge > 0 && turningAge <= 130 ? `Tròn ${turningAge} tuổi` : '',
+        doiLabel,
+        m.branch,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      badge: days === 0 ? 'Hôm nay' : `Còn ${days} ngày`,
+      urgency: days,
+      memberId: m.id,
+    });
+  }
+
+  // 3. Traditional Vietnamese Longevity celebrations (Mừng thọ >= 60 tuổi: Thọ, Thượng thọ, Đại thọ, Thượng thượng thọ, Bách tuế)
   for (const m of scopedMembers) {
     if (!m.isLiving || !m.birthYear) continue;
     const age = currentYear - m.birthYear;
     if (age < 60 || age > 130) continue;
     const tier = getLongevityTierInfo(age);
     if (!tier) continue;
-    const isMilestone = age % 5 === 0 || age >= 80;
-    // Surface 60–69 elders on 5-year milestones (60, 65) and all 70+ elders
-    if (age < 70 && !isMilestone) continue;
+    const isMajorMilestone = age % 5 === 0 || age >= 90;
+    // Surface 60–69 elders on 5-year milestones (60, 65) and all 70+ elders in Sắp tới
+    if (age < 70 && !isMajorMilestone) continue;
     const doiLabel = lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
     upcoming.push({
       id: `LONG_${m.id}_${currentYear}`,
@@ -290,7 +322,7 @@ export function buildAlertsBundle(params: {
         .filter(Boolean)
         .join(' · '),
       badge: `${tier.title} · ${age}`,
-      urgency: age >= 90 ? 12 : isMilestone ? 20 : 55,
+      urgency: age >= 90 ? 12 : isMajorMilestone ? 20 : 55,
       memberId: m.id,
     });
   }
@@ -326,10 +358,20 @@ export function buildAlertsBundle(params: {
       a.title.localeCompare(b.title, 'vi')
   );
 
-  // 5. Tab 1: Fresh & Unread (high-priority upcoming items within 45 days or milestone longevity)
-  const freshCandidates = upcoming.filter(
-    (item) => item.urgency <= 45 || item.kind === 'longevity'
-  );
+  // 5. Tab 1: Fresh & Unread — tinh lọc để tránh thông báo thừa, rối
+  // Chỉ bật chuông cho: Giỗ & Sự kiện <= 30 ngày, Sinh nhật <= 14 ngày, Mừng thọ mốc chẵn 5 năm (60/65/70/75/80/85) & >= 90 tuổi
+  const freshCandidates = upcoming.filter((item) => {
+    if (item.kind === 'memorial' || item.kind === 'event') {
+      return item.urgency <= 30;
+    }
+    if (item.kind === 'birthday') {
+      return item.urgency <= 14;
+    }
+    if (item.kind === 'longevity') {
+      return item.urgency <= 20;
+    }
+    return false;
+  });
   const fresh = freshCandidates.filter((item) => !seenIds.has(item.id));
 
   return {

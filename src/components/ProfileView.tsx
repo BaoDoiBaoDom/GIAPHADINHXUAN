@@ -92,7 +92,7 @@ import { MediaUploadModal } from './MediaUploadModal';
 import { MemberAvatar } from './MemberAvatar';
 import { PhotoPickerModal } from './PhotoPickerModal';
 
-type ProfileWallTab = 'about' | 'origin' | 'timeline' | 'media';
+type ProfileSectionId = 'about' | 'family' | 'media' | 'origin' | 'timeline';
 
 const VISIBILITY_LABELS: Record<MediaVisibility, string> = {
   public: 'Công khai',
@@ -228,7 +228,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onSubmitSuggestion,
   onBackHome,
 }) => {
-  const [wallTab, setWallTab] = useState<ProfileWallTab>('about');
+  const [activeSection, setActiveSection] = useState<ProfileSectionId>('about');
+  const [showFullOriginTiers, setShowFullOriginTiers] = useState(false);
+
+  const scrollToProfileSection = (sectionId: ProfileSectionId) => {
+    setActiveSection(sectionId);
+    const el = document.getElementById(`profile-sec-${sectionId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   // Photo Picker Modal state (avatar | cover)
   const [photoPickerState, setPhotoPickerState] = useState<{
@@ -366,7 +375,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setSlideshowPlaying(false);
     setPinEditMode(false);
     setPendingPinCoord(null);
-    setWallTab('about');
+    setActiveSection('about');
+    setShowFullOriginTiers(false);
   }, [member.id]);
 
   // Auto-load GAS Private PII whenever authorized user views this profile!
@@ -1060,11 +1070,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           )}
         </div>
 
-        {/* Identity + Bottom-Right Compact Icon Bar */}
-        <div className="px-5 sm:px-7 pb-4">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-3.5 relative z-10">
-            <div className="flex flex-col sm:flex-row sm:items-end gap-4 min-w-0">
-              <div className="relative -mt-16 sm:-mt-20 w-24 h-24 sm:w-28 sm:h-28 shrink-0">
+        {/* Identity + Symmetrical Action Bar + In-Page Quick Jump Strip */}
+        <div className="px-4 sm:px-7 pb-5">
+          {/* Row 1: Avatar + Name & Core Metadata */}
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-3 relative z-10">
+            <div className="flex items-end gap-3.5 sm:gap-4 min-w-0">
+              <div className="relative -mt-14 sm:-mt-20 w-22 h-22 sm:w-28 sm:h-28 shrink-0">
                 <div className="w-full h-full rounded-full ring-4 ring-white bg-white shadow-md overflow-hidden flex items-center justify-center">
                   <MemberAvatar member={member} size="fill" />
                 </div>
@@ -1077,115 +1088,122 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     }
                     title="Đổi ảnh đại diện"
                     aria-label="Đổi ảnh đại diện"
-                    className="no-print absolute bottom-0.5 right-0.5 w-8 h-8 rounded-full bg-white border border-[#D8D1C4] text-emerald-900 hover:bg-emerald-900 hover:text-white shadow-sm flex items-center justify-center transition-colors cursor-pointer"
+                    className="no-print absolute bottom-0 right-0 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white border border-[#D8D1C4] text-emerald-900 hover:bg-emerald-900 hover:text-white shadow-sm flex items-center justify-center transition-colors cursor-pointer"
                   >
                     <Camera className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 )}
               </div>
 
-              <div className="pt-0.5 space-y-1 min-w-0">
-                <h1 className="font-serif text-2xl sm:text-3xl font-semibold text-stone-950 leading-tight">
+              <div className="pb-0.5 space-y-0.5 min-w-0 flex-1">
+                <h1 className="font-serif text-xl sm:text-3xl font-semibold text-stone-950 leading-tight truncate">
                   {member.fullName}
                 </h1>
                 {member.otherName && (
-                  <p className="text-xs sm:text-sm text-amber-900 font-medium">
+                  <p className="text-xs sm:text-sm text-amber-900 font-medium truncate">
                     Tên húy / Tự: {member.otherName}
                   </p>
                 )}
-                <p className="text-xs sm:text-sm text-stone-600 tabular-nums">
+                <p className="text-xs sm:text-sm text-stone-600 tabular-nums leading-snug">
                   {member.gender === 'male' ? 'Nam' : 'Nữ'} · {ageOrSpan}
                   {member.province ? ` · ${member.province}` : ''}
                   {typeof viewCount === 'number' && viewCount > 0 ? ` · ${viewCount} lượt xem` : ''}
                 </p>
               </div>
             </div>
-
-            {/* Compact Icon Bar */}
-            <div
-              data-testid="profile-action-icons"
-              className="flex items-center justify-end gap-1.5 self-end shrink-0 no-print"
-            >
-              <button
-                type="button"
-                onClick={() => onOpenTree(member.id)}
-                title="Xem trong Cây gia phả"
-                aria-label="Xem trong Cây gia phả"
-                data-testid="profile-icon-tree"
-                className="w-9 h-9 rounded-full bg-emerald-900 text-white hover:bg-emerald-800 flex items-center justify-center shadow-xs transition-colors cursor-pointer"
-              >
-                <GitBranch className="w-4 h-4" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowInlineKinship((prev) => !prev)}
-                title="Phân tích Xưng hô với bạn (tự động)"
-                aria-label="Phân tích Xưng hô với bạn"
-                aria-expanded={showInlineKinship}
-                data-testid="profile-icon-kinship"
-                className={`w-9 h-9 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
-                  showInlineKinship
-                    ? 'bg-emerald-950 border-emerald-950 text-amber-300'
-                    : 'bg-[#FAF8F4] border-[#D8D1C4] text-stone-700 hover:bg-white hover:border-emerald-900/50 hover:text-emerald-950'
-                }`}
-              >
-                <Users className="w-4 h-4" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={handleCopyZalo}
-                title={zaloCopied ? 'Đã sao chép bản tóm tắt Zalo' : 'Sao chép lý lịch gửi Zalo'}
-                aria-label="Sao chép lý lịch gửi Zalo"
-                data-testid="profile-icon-zalo"
-                className={`w-9 h-9 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
-                  zaloCopied
-                    ? 'bg-emerald-50 border-emerald-800 text-emerald-900'
-                    : 'bg-[#FAF8F4] border-[#D8D1C4] text-stone-700 hover:bg-white hover:border-emerald-900/50 hover:text-emerald-950'
-                }`}
-              >
-                {zaloCopied ? (
-                  <Check className="w-4 h-4" aria-hidden="true" />
-                ) : (
-                  <Copy className="w-4 h-4" aria-hidden="true" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                title="In trích lục Lý lịch"
-                aria-label="In trích lục Lý lịch"
-                data-testid="profile-icon-print"
-                className="w-9 h-9 rounded-full border border-[#D8D1C4] bg-[#FAF8F4] text-stone-700 hover:bg-white hover:border-emerald-900/50 hover:text-emerald-950 flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <Printer className="w-4 h-4" aria-hidden="true" />
-              </button>
-              {canSelfManage && (
-                <button
-                  type="button"
-                  onClick={openEditProfileModal}
-                  title="Chỉnh sửa thông tin tổng thể hồ sơ"
-                  aria-label="Chỉnh sửa hồ sơ"
-                  data-testid="profile-icon-edit"
-                  className="w-9 h-9 rounded-full border border-emerald-900/30 bg-emerald-50 text-emerald-900 hover:bg-emerald-900 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
-                >
-                  <Edit3 className="w-4 h-4" aria-hidden="true" />
-                </button>
-              )}
-            </div>
           </div>
 
-          {/* 2-Axis Tags + Origin Strip */}
+          {/* Row 2: Balanced Full-Width Action Bar (Symmetrical on Mobile & Desktop) */}
+          <div
+            data-testid="profile-action-icons"
+            className={`mt-4 grid gap-2 no-print ${
+              canSelfManage ? 'grid-cols-5' : 'grid-cols-4'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => onOpenTree(member.id)}
+              title="Xem trong Cây gia phả"
+              aria-label="Xem trong Cây gia phả"
+              data-testid="profile-icon-tree"
+              className="min-h-[42px] px-2 py-2 rounded-xl bg-emerald-900 text-white hover:bg-emerald-800 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-medium shadow-xs transition-colors cursor-pointer"
+            >
+              <GitBranch className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">Phả đồ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowInlineKinship((prev) => !prev)}
+              title="Phân tích Xưng hô với bạn (tự động)"
+              aria-label="Phân tích Xưng hô với bạn"
+              aria-expanded={showInlineKinship}
+              data-testid="profile-icon-kinship"
+              className={`min-h-[42px] px-2 py-2 rounded-xl border flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-medium transition-colors cursor-pointer ${
+                showInlineKinship
+                  ? 'bg-emerald-950 border-emerald-950 text-amber-300'
+                  : 'bg-[#FAF8F4] border-[#DCD6CA] text-stone-700 hover:bg-white hover:border-emerald-900/50 hover:text-emerald-950'
+              }`}
+            >
+              <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">Xưng hô</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyZalo}
+              title={zaloCopied ? 'Đã sao chép bản tóm tắt Zalo' : 'Sao chép lý lịch gửi Zalo'}
+              aria-label="Sao chép lý lịch gửi Zalo"
+              data-testid="profile-icon-zalo"
+              className={`min-h-[42px] px-2 py-2 rounded-xl border flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-medium transition-colors cursor-pointer ${
+                zaloCopied
+                  ? 'bg-emerald-50 border-emerald-800 text-emerald-900'
+                  : 'bg-[#FAF8F4] border-[#DCD6CA] text-stone-700 hover:bg-white hover:border-emerald-900/50 hover:text-emerald-950'
+              }`}
+            >
+              {zaloCopied ? (
+                <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">{zaloCopied ? 'Đã chép' : 'Zalo'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              title="In trích lục Lý lịch A4"
+              aria-label="In trích lục Lý lịch"
+              data-testid="profile-icon-print"
+              className="min-h-[42px] px-2 py-2 rounded-xl border border-[#DCD6CA] bg-[#FAF8F4] text-stone-700 hover:bg-white hover:border-emerald-900/50 hover:text-emerald-950 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-medium transition-colors cursor-pointer"
+            >
+              <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">In A4</span>
+            </button>
+            {canSelfManage && (
+              <button
+                type="button"
+                onClick={openEditProfileModal}
+                title="Chỉnh sửa thông tin tổng thể hồ sơ"
+                aria-label="Chỉnh sửa hồ sơ"
+                data-testid="profile-icon-edit"
+                className="min-h-[42px] px-2 py-2 rounded-xl border border-emerald-900/30 bg-emerald-50 text-emerald-900 hover:bg-emerald-900 hover:text-white flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <Edit3 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">Sửa</span>
+              </button>
+            )}
+          </div>
+
+          {/* Row 3: 2-Axis Tags + Origin Strip */}
           {(originStatusLabel || displayTags.length > 0) && (
-            <div className="mt-3 pt-3 border-t border-[#F0EDE6] flex flex-wrap items-center gap-2">
+            <div className="mt-3.5 pt-3 border-t border-[#F0EDE6] flex flex-wrap items-center gap-1.5">
               {originStatusLabel && (
-                <span className="text-xs font-medium text-emerald-900 bg-emerald-950/[0.05] px-2.5 py-0.5 rounded-md">
+                <span className="text-xs font-medium text-emerald-900 bg-emerald-950/[0.06] px-2.5 py-0.5 rounded-md">
                   {originStatusLabel}
                 </span>
               )}
               {displayTags.map((tag) => (
                 <span
                   key={tag.id}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded border border-[#E6E1D6] bg-[#FAF8F4] text-xs font-medium text-stone-800"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[#E6E1D6] bg-[#FAF8F4] text-xs font-medium text-stone-800"
                 >
                   <span
                     className="w-2 h-2 rounded-full shrink-0"
@@ -1201,51 +1219,48 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           )}
 
-          {/* 4 Clean Profile Wall Tabs: Giới thiệu | Nguồn gốc | Dòng thời gian | Kho ảnh & Tư liệu */}
-          <div
-            role="tablist"
-            aria-label="Các mục trên tường hồ sơ"
-            className="no-print mt-4 -mb-4 border-t border-[#EFECE4] flex items-center gap-1 overflow-x-auto"
+          {/* Row 4: Clean In-Page Section Jump Bar (No Hidden Tabs, Zero Clipped Labels!) */}
+          <nav
+            aria-label="Chuyển nhanh tới các mục trong hồ sơ"
+            className="no-print mt-3.5 pt-3 border-t border-[#EFECE4] flex flex-wrap items-center gap-1.5"
           >
             {(
               [
-                { id: 'about' as ProfileWallTab, label: 'Giới thiệu', icon: FileText },
-                { id: 'origin' as ProfileWallTab, label: 'Nguồn gốc', icon: GitBranch },
+                { id: 'about' as ProfileSectionId, label: 'Lý lịch', icon: FileText },
+                { id: 'family' as ProfileSectionId, label: 'Gia đình', icon: Users },
+                { id: 'origin' as ProfileSectionId, label: 'Nguồn gốc', icon: GitBranch },
                 {
-                  id: 'timeline' as ProfileWallTab,
-                  label: `Dòng thời gian (${personalTimeline.length})`,
+                  id: 'timeline' as ProfileSectionId,
+                  label: `Thời gian (${personalTimeline.length})`,
                   icon: Clock,
                 },
                 {
-                  id: 'media' as ProfileWallTab,
-                  label: `Kho ảnh & Tư liệu (${memberMedia.length})`,
+                  id: 'media' as ProfileSectionId,
+                  label: `Kho ảnh (${memberMedia.length})`,
                   icon: ImageIcon,
                 },
               ]
-            ).map((t) => {
-              const Icon = t.icon;
-              const active = wallTab === t.id;
+            ).map((sec) => {
+              const Icon = sec.icon;
+              const isSelected = activeSection === sec.id;
               return (
                 <button
-                  key={t.id}
+                  key={sec.id}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
-                  data-testid={`profile-tab-${t.id}`}
-                  onClick={() => setWallTab(t.id)}
-                  className={`relative inline-flex items-center gap-1.5 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    active ? 'text-emerald-950 font-semibold' : 'text-stone-500 hover:text-stone-900'
+                  data-testid={`profile-tab-${sec.id}`}
+                  onClick={() => scrollToProfileSection(sec.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-emerald-900 text-white'
+                      : 'bg-[#F5F2EB] text-stone-700 hover:bg-[#EAE5DA] hover:text-stone-950'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{t.label}</span>
-                  {active && (
-                    <span className="absolute bottom-0 left-2 right-2 h-0.5 rounded-full bg-emerald-900" />
-                  )}
+                  <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{sec.label}</span>
                 </button>
               );
             })}
-          </div>
+          </nav>
         </div>
       </section>
 
@@ -1374,10 +1389,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* TAB 1: GIỚI THIỆU (THÔNG TIN + PII + QUAN HỆ GIA ĐÌNH TRỰC HỆ)    */}
+      {/* MỤC 1: LÝ LỊCH & GIA ĐÌNH TRỰC HỆ (GỘP 1 TRANG CÂN ĐỐI)           */}
       {/* ================================================================= */}
-      {wallTab === 'about' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div id="profile-sec-about" className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Left Column: Biography, Archival Facts & Private PII */}
           <div className="lg:col-span-5 space-y-5">
             {/* Archival Facts + Biography */}
@@ -1664,7 +1678,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
 
           {/* Right Column: Integrated Family Relationships Workbench (GAS Parity: Link / Unlink / Add inline!) */}
-          <div className="lg:col-span-7 space-y-4">
+          <div id="profile-sec-family" className="scroll-mt-20 lg:col-span-7 space-y-4">
             <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
                 <div>
@@ -2529,168 +2543,218 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </section>
           </div>
         </div>
-      )}
 
       {/* ================================================================= */}
-      {/* TAB 2: NGUỒN GỐC (CÂY NGUỒN GỐC TỔ TIÊN CHUẨN GAS)                */}
+      {/* MỤC 2: NGUỒN GỐC & HUYẾT THỐNG TRỰC HỆ (GỌN GÀNG, CÂN ĐỐI)        */}
       {/* ================================================================= */}
-      {wallTab === 'origin' && (
-        <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 sm:p-6 space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFECE4] pb-3.5">
-            <div>
-              <h2 className="font-serif text-xl font-semibold text-stone-900">
-                Cây Nguồn gốc &amp; Huyết thống trực hệ
-              </h2>
-              <p className="text-xs text-stone-500 mt-0.5">
-                Truy ngược 4 bậc tổ tiên (Cha Mẹ · Ông Bà Nội Ngoại · Cụ Kỵ) và tuyến trực hệ từ Thủy Tổ
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onOpenTree(member.id)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
-            >
-              <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Mở Phả đồ đầy đủ</span>
-            </button>
-          </div>
+      {(() => {
+        const hasGreatGrandparents = originTree.greatGrandparents.some((s) => Boolean(s.person));
+        const hasGrandparents = Boolean(
+          originTree.paternalGrandfather ||
+            originTree.paternalGrandmother ||
+            originTree.maternalGrandfather ||
+            originTree.maternalGrandmother
+        );
+        const showGreatTier = hasGreatGrandparents || showFullOriginTiers;
+        const showGrandTier = hasGrandparents || showFullOriginTiers;
+        const hasHiddenEmptyTiers = !hasGreatGrandparents || !hasGrandparents;
 
-          {/* Tier 3: Cụ Kỵ (Great-Grandparents) */}
-          <div className="space-y-2">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-              Bậc 3 · Tứ đường Cụ Nội / Ngoại
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              {originTree.greatGrandparents.map((slot, idx) => (
-                <React.Fragment key={idx}>
-                  {renderOriginNode(slot.person, slot.label, idx < 4 ? 'amber' : 'stone')}
-                </React.Fragment>
-              ))}
-            </div>
-          </div>
-
-          {/* Tier 2: Ông Bà Nội & Ông Bà Ngoại */}
-          <div className="space-y-2 pt-2 border-t border-[#F0ECE4]">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-              Bậc 2 · Ông Bà Nội &amp; Ông Bà Ngoại
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {renderOriginNode(originTree.paternalGrandfather, 'Ông Nội', 'amber')}
-              {renderOriginNode(originTree.paternalGrandmother, 'Bà Nội', 'amber')}
-              {renderOriginNode(originTree.maternalGrandfather, 'Ông Ngoại', 'stone')}
-              {renderOriginNode(originTree.maternalGrandmother, 'Bà Ngoại', 'stone')}
-            </div>
-          </div>
-
-          {/* Tier 1: Cha & Mẹ */}
-          <div className="space-y-2 pt-2 border-t border-[#F0ECE4]">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-              Bậc 1 · Song thân (Cha &amp; Mẹ)
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl mx-auto">
-              {renderOriginNode(originTree.father, 'Cha', 'emerald')}
-              {renderOriginNode(originTree.mother, 'Mẹ', 'emerald')}
-            </div>
-          </div>
-
-          {/* Tier 0: Current Member */}
-          <div className="pt-2 border-t border-[#F0ECE4] flex justify-center">
-            <div className="w-full max-w-sm rounded-2xl border-2 border-emerald-900 bg-emerald-950 text-white p-3.5 flex items-center gap-3 shadow-sm">
-              <MemberAvatar member={member} size="md" />
-              <div className="min-w-0">
-                <p className="text-[10px] uppercase tracking-wider text-emerald-300 font-semibold">
-                  Hồ sơ đang xem · {doiLabel}
+        return (
+          <section
+            id="profile-sec-origin"
+            className="scroll-mt-20 bg-white border border-[#E6E1D6] rounded-2xl p-5 sm:p-6 space-y-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFECE4] pb-3.5">
+              <div>
+                <h2 className="font-serif text-lg sm:text-xl font-semibold text-stone-900">
+                  Nguồn gốc &amp; Huyết thống trực hệ
+                </h2>
+                <p className="text-xs text-stone-500 mt-0.5">
+                  Truy ngược các bậc tổ tiên trực hệ và tuyến huyết thống từ Thủy Tổ
                 </p>
-                <p className="font-serif text-lg font-semibold truncate">{member.fullName}</p>
-                <p className="text-xs text-emerald-100/90 truncate">{member.branch}</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 no-print">
+                {hasHiddenEmptyTiers && (
+                  <button
+                    type="button"
+                    onClick={() => setShowFullOriginTiers((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-stone-700 hover:bg-white text-xs font-medium cursor-pointer"
+                  >
+                    <span>
+                      {showFullOriginTiers ? 'Thu gọn bậc trống' : 'Hiện đủ 4 bậc tổ tiên'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onOpenTree(member.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+                >
+                  <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Mở Phả đồ đầy đủ</span>
+                </button>
               </div>
             </div>
-          </div>
 
-          {/* Full Ancestor Lineage Chain from Founder */}
-          {ancestorChain.length >= 2 && (
-            <div className="rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-4 space-y-2">
-              <p className="text-xs font-semibold text-stone-700">
-                Tuyến trực hệ đầy đủ từ Thủy Tổ ({ancestorChain.length} đời):
-              </p>
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                {ancestorChain.map((anc, idx) => {
-                  const isCurrent = anc.id === member.id;
-                  const ancDoi = lineageMap[anc.id]?.doiLabel ?? `Đời ${anc.generation}`;
-                  return (
-                    <React.Fragment key={anc.id}>
-                      {idx > 0 && (
-                        <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
-                      )}
-                      {isCurrent ? (
-                        <span className="px-2 py-0.5 rounded bg-emerald-900 text-white font-semibold">
-                          {anc.fullName} ({ancDoi})
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onSelectProfile(anc.id)}
-                          className="px-2 py-0.5 rounded bg-white border border-[#DFD8CA] text-stone-800 hover:border-emerald-900 hover:text-emerald-900 cursor-pointer"
-                        >
-                          {anc.fullName} <span className="text-stone-400">({ancDoi})</span>
-                        </button>
-                      )}
+            {/* Tier 3: Cụ Kỵ (chỉ hiện khi có dữ liệu hoặc người dùng mở rộng) */}
+            {showGreatTier && (
+              <div className="space-y-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                  Bậc 3 · Tứ đường Cụ Nội / Ngoại
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {originTree.greatGrandparents.map((slot, idx) => (
+                    <React.Fragment key={idx}>
+                      {renderOriginNode(slot.person, slot.label, idx < 4 ? 'amber' : 'stone')}
                     </React.Fragment>
-                  );
-                })}
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Tier 2: Ông Bà Nội & Ông Bà Ngoại */}
+            {showGrandTier && (
+              <div className={`space-y-2 ${showGreatTier ? 'pt-3 border-t border-[#F0ECE4]' : ''}`}>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                  Bậc 2 · Ông Bà Nội &amp; Ông Bà Ngoại
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {renderOriginNode(originTree.paternalGrandfather, 'Ông Nội', 'amber')}
+                  {renderOriginNode(originTree.paternalGrandmother, 'Bà Nội', 'amber')}
+                  {renderOriginNode(originTree.maternalGrandfather, 'Ông Ngoại', 'stone')}
+                  {renderOriginNode(originTree.maternalGrandmother, 'Bà Ngoại', 'stone')}
+                </div>
+              </div>
+            )}
+
+            {/* Tier 1: Song thân (Cha & Mẹ) + Tier 0 Card cân đối */}
+            <div className={`space-y-2 ${showGrandTier ? 'pt-3 border-t border-[#F0ECE4]' : ''}`}>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                Bậc 1 · Song thân (Cha &amp; Mẹ)
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {renderOriginNode(originTree.father, 'Cha', 'emerald')}
+                {renderOriginNode(originTree.mother, 'Mẹ', 'emerald')}
               </div>
             </div>
-          )}
-        </section>
-      )}
+
+            {/* Full Ancestor Lineage Chain from Founder */}
+            {ancestorChain.length >= 2 && (
+              <div className="rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-4 space-y-2">
+                <p className="text-xs font-semibold text-stone-700">
+                  Tuyến trực hệ từ Thủy Tổ ({ancestorChain.length} đời):
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {ancestorChain.map((anc, idx) => {
+                    const isCurrent = anc.id === member.id;
+                    const ancDoi = lineageMap[anc.id]?.doiLabel ?? `Đời ${anc.generation}`;
+                    return (
+                      <React.Fragment key={anc.id}>
+                        {idx > 0 && (
+                          <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
+                        )}
+                        {isCurrent ? (
+                          <span className="px-2 py-0.5 rounded bg-emerald-900 text-white font-semibold">
+                            {anc.fullName} ({ancDoi})
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onSelectProfile(anc.id)}
+                            className="px-2 py-0.5 rounded bg-white border border-[#DFD8CA] text-stone-800 hover:border-emerald-900 hover:text-emerald-900 cursor-pointer"
+                          >
+                            {anc.fullName} <span className="text-stone-400">({ancDoi})</span>
+                          </button>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* ================================================================= */}
-      {/* TAB 3: DÒNG THỜI GIAN CÁ NHÂN                                     */}
+      {/* MỤC 3: DÒNG THỜI GIAN CUỘC ĐỜI                                    */}
       {/* ================================================================= */}
-      {wallTab === 'timeline' && (
-        <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 sm:p-6 space-y-5">
-          <div className="border-b border-[#EFECE4] pb-3">
-            <h2 className="font-serif text-xl font-semibold text-stone-900">
+      <section
+        id="profile-sec-timeline"
+        className="scroll-mt-20 bg-white border border-[#E6E1D6] rounded-2xl p-5 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
+          <div>
+            <h2 className="font-serif text-lg sm:text-xl font-semibold text-stone-900">
               Dòng thời gian cuộc đời
             </h2>
             <p className="text-xs text-stone-500 mt-0.5">
-              Tổng hợp các cột mốc sinh hạ, thành hôn, tư liệu kỷ niệm và sự kiện gắn với {member.fullName}
+              Các cột mốc sinh hạ, thành hôn, tư liệu kỷ niệm và sự kiện gắn với {member.fullName}
             </p>
           </div>
-
-          {personalTimeline.length === 0 && relatedEvents.length === 0 ? (
-            <p className="text-sm text-stone-500 italic py-6 text-center">
-              Chưa có cột mốc năm cụ thể cho hồ sơ này.
-            </p>
-          ) : (
-            <ol className="relative border-l-2 border-emerald-900/20 ml-3 space-y-5 pl-6">
-              {personalTimeline.map((item, idx) => (
-                <li key={idx} className="relative">
-                  <span className="absolute -left-[31px] top-1.5 w-3 h-3 rounded-full bg-emerald-900 ring-4 ring-white" />
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-mono font-bold text-emerald-900 tabular-nums">
-                      {item.year}
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[#FAF8F4] border border-[#E6E1D6] text-stone-600 font-medium">
-                      {item.label}
-                    </span>
-                  </div>
-                  <p className="font-serif text-base font-semibold text-stone-900 mt-1">
-                    {item.title}
-                  </p>
-                  {item.detail && <p className="text-xs text-stone-600 mt-0.5">{item.detail}</p>}
-                </li>
-              ))}
-            </ol>
+          {personalTimeline.length > 0 && (
+            <span className="text-xs font-medium text-emerald-900 bg-emerald-950/[0.06] px-2.5 py-1 rounded-lg tabular-nums">
+              {personalTimeline.length} cột mốc
+            </span>
           )}
-        </section>
-      )}
+        </div>
+
+        {personalTimeline.length === 0 && relatedEvents.length === 0 ? (
+          <p className="text-sm text-stone-500 italic py-4 text-center">
+            Chưa có cột mốc năm cụ thể cho hồ sơ này.
+          </p>
+        ) : personalTimeline.length >= 4 ? (
+          <ol className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {personalTimeline.map((item, idx) => (
+              <li
+                key={idx}
+                className="rounded-xl border border-[#EFECE4] bg-[#FAF8F4]/70 p-3.5 space-y-1"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono font-bold text-emerald-900 tabular-nums">
+                    {item.year}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-white border border-[#E6E1D6] text-stone-600 font-medium">
+                    {item.label}
+                  </span>
+                </div>
+                <p className="font-serif text-sm sm:text-base font-semibold text-stone-900">
+                  {item.title}
+                </p>
+                {item.detail && <p className="text-xs text-stone-600 leading-relaxed">{item.detail}</p>}
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <ol className="relative border-l-2 border-emerald-900/20 ml-3 space-y-4 pl-6">
+            {personalTimeline.map((item, idx) => (
+              <li key={idx} className="relative">
+                <span className="absolute -left-[31px] top-1.5 w-3 h-3 rounded-full bg-emerald-900 ring-4 ring-white" />
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono font-bold text-emerald-900 tabular-nums">
+                    {item.year}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#FAF8F4] border border-[#E6E1D6] text-stone-600 font-medium">
+                    {item.label}
+                  </span>
+                </div>
+                <p className="font-serif text-base font-semibold text-stone-900 mt-1">
+                  {item.title}
+                </p>
+                {item.detail && <p className="text-xs text-stone-600 mt-0.5">{item.detail}</p>}
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
 
       {/* ================================================================= */}
-      {/* TAB 4: KHO ẢNH, VIDEO & TƯ LIỆU CÁ NHÂN (CÓ ALBUM RIÊNG + 2-STEP) */}
+      {/* MỤC 4: KHO ẢNH, VIDEO & TƯ LIỆU CÁ NHÂN (CÓ ALBUM RIÊNG + 2-STEP) */}
       {/* ================================================================= */}
-      {wallTab === 'media' && (
-        <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 sm:p-6 space-y-5">
+      <section
+        id="profile-sec-media"
+        className="scroll-mt-20 bg-white border border-[#E6E1D6] rounded-2xl p-5 sm:p-6 space-y-5"
+      >
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFECE4] pb-3.5">
             <div>
               <h2 className="font-serif text-xl font-semibold text-stone-900">
@@ -3068,8 +3132,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               })}
             </div>
           )}
-        </section>
-      )}
+      </section>
 
       {/* ================================================================= */}
       {/* COMPREHENSIVE EDIT PROFILE MODAL (ALL PUBLIC + GAS PII FIELDS)    */}
