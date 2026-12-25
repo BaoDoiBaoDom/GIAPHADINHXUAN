@@ -1,14 +1,15 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  RecaptchaVerifier,
-  signInWithPhoneNumber,
-  type ConfirmationResult,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
   AlertCircle,
-  ArrowLeft,
   CheckCircle2,
+  Eye,
+  EyeOff,
   KeyRound,
   LogIn,
   Mail,
@@ -16,11 +17,16 @@ import {
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  User as UserIcon,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { auth, formatFriendlyCloudError } from '../lib/firebase';
 import {
+  buildPhonePinSecret,
+  buildSyntheticPhoneEmail,
   formatVietnamPhoneDisplay,
+  isValidSixDigitPin,
   normalizeVietnamesePhone,
   toE164VietnamPhone,
 } from '../utils/rbacTools';
@@ -35,7 +41,7 @@ interface AuthSignInModalProps {
 }
 
 type AuthTabMode = 'phone' | 'google';
-type PhoneStep = 'enter_phone' | 'enter_otp';
+type PhoneFlowMode = 'login' | 'register';
 
 export const AuthSignInModal: React.FC<AuthSignInModalProps> = ({
   open,
@@ -45,71 +51,29 @@ export const AuthSignInModal: React.FC<AuthSignInModalProps> = ({
   onPhoneSignInSuccess,
 }) => {
   const [mode, setMode] = useState<AuthTabMode>('phone');
-  const [phoneStep, setPhoneStep] = useState<PhoneStep>('enter_phone');
+  const [phoneFlow, setPhoneFlow] = useState<PhoneFlowMode>('login');
   const [phoneInput, setPhoneInput] = useState('');
-  const [otpInput, setOtpInput] = useState('');
+  const [pinInput, setPinInput] = useState('');
+  const [confirmPinInput, setConfirmPinInput] = useState('');
+  const [fullNameInput, setFullNameInput] = useState('');
+  const [showPin, setShowPin] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [infoMsg, setInfoMsg] = useState<string | null>(null);
-  const [resendCooldown, setResendCooldown] = useState(0);
 
-  const confirmationRef = useRef<ConfirmationResult | null>(null);
-  const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
-  const recaptchaHostRef = useRef<HTMLDivElement | null>(null);
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
-  const otpInputRef = useRef<HTMLInputElement | null>(null);
 
-  const clearRecaptcha = useCallback(() => {
-    if (recaptchaRef.current) {
-      try {
-        recaptchaRef.current.clear();
-      } catch {
-        // Ignore if already cleared by Firebase SDK
-      }
-      recaptchaRef.current = null;
-    }
-    if (recaptchaHostRef.current) {
-      recaptchaHostRef.current.innerHTML = '';
-    }
-  }, []);
-
-  const resetPhoneFlow = useCallback(() => {
-    confirmationRef.current = null;
-    setPhoneStep('enter_phone');
-    setOtpInput('');
-    setErrorMsg(null);
-    setInfoMsg(null);
-    setResendCooldown(0);
-    clearRecaptcha();
-  }, [clearRecaptcha]);
-
-  // Reset state cleanly whenever modal opens/closes
   useEffect(() => {
-    if (!open) {
-      clearRecaptcha();
-      confirmationRef.current = null;
-      return;
-    }
+    if (!open) return;
     setErrorMsg(null);
-    setInfoMsg(null);
     setBusy(false);
     const timer = window.setTimeout(() => {
       if (mode === 'phone') {
-        if (phoneStep === 'enter_phone') phoneInputRef.current?.focus();
-        else otpInputRef.current?.focus();
+        phoneInputRef.current?.focus();
       }
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [open, mode, phoneStep, clearRecaptcha]);
+  }, [open, mode, phoneFlow]);
 
-  // Cleanup reCAPTCHA on unmount
-  useEffect(() => {
-    return () => {
-      clearRecaptcha();
-    };
-  }, [clearRecaptcha]);
-
-  // ESC key closes modal when not actively submitting
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -121,111 +85,72 @@ export const AuthSignInModal: React.FC<AuthSignInModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, busy, onClose]);
 
-  // Countdown for OTP resend
-  useEffect(() => {
-    if (resendCooldown <= 0) return;
-    const id = window.setInterval(() => {
-      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [resendCooldown]);
-
-  const e164Phone = useMemo(() => toE164VietnamPhone(phoneInput), [phoneInput]);
+  const normalizedPhone = useMemo(() => normalizeVietnamesePhone(phoneInput), [phoneInput]);
+  const isPhoneValid = useMemo(() => Boolean(toE164VietnamPhone(phoneInput)), [phoneInput]);
   const displayPhone = useMemo(
-    () => formatVietnamPhoneDisplay(phoneInput) || normalizeVietnamesePhone(phoneInput),
-    [phoneInput]
+    () => formatVietnamPhoneDisplay(phoneInput) || normalizedPhone,
+    [phoneInput, normalizedPhone]
   );
 
-  const ensureRecaptcha = useCallback(async (): Promise<RecaptchaVerifier> => {
-    clearRecaptcha();
-    const host = recaptchaHostRef.current;
-    if (!host) {
-      throw new Error('Không tìm thấy khung xác minh reCAPTCHA.');
-    }
-    // Create a fresh child container each attempt to prevent "reCAPTCHA has already been rendered"
-    const mountNode = document.createElement('div');
-    mountNode.id = `recaptcha-phone-${Date.now().toString(36)}`;
-    host.appendChild(mountNode);
-
-    const verifier = new RecaptchaVerifier(auth, mountNode, {
-      size: 'invisible',
-      callback: () => {
-        // reCAPTCHA solved automatically
-      },
-      'expired-callback': () => {
-        setErrorMsg('Phiên xác minh bảo mật đã hết hạn. Vui lòng bấm gửi mã lại.');
-      },
-    });
-    await verifier.render();
-    recaptchaRef.current = verifier;
-    return verifier;
-  }, [clearRecaptcha]);
-
-  const handleSendOtp = async (e?: React.FormEvent) => {
-    e?.preventDefault();
+  const handlePhoneSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMsg(null);
-    setInfoMsg(null);
 
-    const targetE164 = toE164VietnamPhone(phoneInput);
-    if (!targetE164) {
+    if (!isPhoneValid) {
       setErrorMsg(
-        'Vui lòng nhập số điện thoại di động hợp lệ (ví dụ: 0912 345 678 hoặc +84912345678).'
+        'Vui lòng nhập số điện thoại di động hợp lệ (ví dụ: 0944 274 008).'
       );
       phoneInputRef.current?.focus();
       return;
     }
 
-    setBusy(true);
-    try {
-      const verifier = await ensureRecaptcha();
-      const confirmation = await signInWithPhoneNumber(auth, targetE164, verifier);
-      confirmationRef.current = confirmation;
-      setPhoneStep('enter_otp');
-      setOtpInput('');
-      setResendCooldown(60);
-      setInfoMsg(
-        `Đã gửi mã xác nhận 6 số qua tin nhắn SMS tới số ${formatVietnamPhoneDisplay(targetE164) || targetE164}.`
-      );
-    } catch (err) {
-      clearRecaptcha();
-      setErrorMsg(
-        formatFriendlyCloudError(
-          err,
-          'Không thể gửi mã SMS lúc này. Vui lòng kiểm tra lại số điện thoại và kết nối mạng.'
-        )
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    const cleanCode = otpInput.replace(/\D/g, '').slice(0, 6);
-    if (cleanCode.length !== 6) {
-      setErrorMsg('Vui lòng nhập đủ 6 chữ số trong tin nhắn SMS vừa nhận.');
-      otpInputRef.current?.focus();
+    const cleanPin = pinInput.replace(/\D/g, '');
+    if (!isValidSixDigitPin(cleanPin)) {
+      setErrorMsg('Vui lòng nhập đủ 6 chữ số Mã PIN (ví dụ: 195601).');
       return;
     }
-    if (!confirmationRef.current) {
-      setErrorMsg('Phiên gửi mã đã hết hiệu lực. Vui lòng quay lại gửi mã mới.');
-      setPhoneStep('enter_phone');
+
+    if (phoneFlow === 'register') {
+      const cleanConfirm = confirmPinInput.replace(/\D/g, '');
+      if (cleanConfirm !== cleanPin) {
+        setErrorMsg('Mã PIN nhập lại chưa khớp. Cô/bác vui lòng kiểm tra lại 6 chữ số.');
+        return;
+      }
+    }
+
+    const syntheticEmail = buildSyntheticPhoneEmail(normalizedPhone);
+    const secret = buildPhonePinSecret(cleanPin);
+    if (!syntheticEmail || !secret) {
+      setErrorMsg('Số điện thoại hoặc Mã PIN 6 số chưa hợp lệ.');
       return;
     }
 
     setBusy(true);
     try {
-      const cred = await confirmationRef.current.confirm(cleanCode);
-      clearRecaptcha();
-      confirmationRef.current = null;
-      onPhoneSignInSuccess?.(cred.user);
-      onClose();
+      if (phoneFlow === 'register') {
+        const cred = await createUserWithEmailAndPassword(auth, syntheticEmail, secret);
+        const cleanName = fullNameInput.trim().slice(0, 80);
+        if (cleanName) {
+          await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+        }
+        onPhoneSignInSuccess?.(cred.user);
+        onClose();
+      } else {
+        const cred = await signInWithEmailAndPassword(auth, syntheticEmail, secret);
+        onPhoneSignInSuccess?.(cred.user);
+        onClose();
+      }
     } catch (err) {
+      const errCode = String((err as { code?: string } | null)?.code ?? '').toLowerCase();
+      if (errCode === 'auth/email-already-in-use') {
+        setPhoneFlow('login');
+      }
       setErrorMsg(
         formatFriendlyCloudError(
           err,
-          'Mã xác nhận chưa đúng hoặc đã hết hạn. Vui lòng kiểm tra lại tin nhắn SMS.'
+          phoneFlow === 'register'
+            ? 'Không thể tạo tài khoản bằng số điện thoại lúc này. Vui lòng thử lại.'
+            : 'Đăng nhập chưa thành công. Vui lòng kiểm tra lại Số điện thoại và Mã PIN 6 số.'
         )
       );
     } finally {
@@ -235,7 +160,6 @@ export const AuthSignInModal: React.FC<AuthSignInModalProps> = ({
 
   const handleGoogleLogin = async () => {
     setErrorMsg(null);
-    setInfoMsg(null);
     setBusy(true);
     try {
       await onSignInGoogle();
@@ -273,7 +197,7 @@ export const AuthSignInModal: React.FC<AuthSignInModalProps> = ({
                 Đăng nhập {clanName}
               </h2>
               <p className="text-xs text-emerald-100/85 mt-0.5">
-                Hỗ trợ Số điện thoại (SMS) &amp; Tài khoản Google
+                Số điện thoại (Mã PIN 6 số) &amp; Tài khoản Google
               </p>
             </div>
           </div>
@@ -348,167 +272,225 @@ export const AuthSignInModal: React.FC<AuthSignInModalProps> = ({
             </div>
           )}
 
-          {infoMsg && !errorMsg && (
-            <div
-              role="status"
-              className="rounded-xl border border-emerald-900/20 bg-emerald-50 px-3.5 py-3 text-sm text-emerald-950 flex items-start gap-2.5 leading-relaxed"
-            >
-              <CheckCircle2 className="w-5 h-5 text-emerald-800 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{infoMsg}</span>
-            </div>
-          )}
-
           {mode === 'phone' ? (
-            phoneStep === 'enter_phone' ? (
-              <form onSubmit={handleSendOtp} className="space-y-4">
-                <div className="rounded-xl bg-amber-50/80 border border-amber-900/15 px-3.5 py-3 text-sm text-amber-950 leading-relaxed flex items-start gap-2.5">
-                  <Smartphone className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
-                  <div>
-                    <p className="font-semibold">Dành cho cô/bác không dùng Gmail</p>
-                    <p className="text-xs text-amber-900/90 mt-0.5">
-                      Chỉ cần nhập số điện thoại di động đang dùng, hệ thống sẽ gửi tin nhắn SMS chứa mã 6 chữ số để vào xem gia phả và lịch giỗ 5 đời.
-                    </p>
-                  </div>
+            <form onSubmit={handlePhoneSubmit} className="space-y-3.5">
+              {/* Friendly intro card */}
+              <div className="rounded-xl bg-amber-50/85 border border-amber-900/15 px-3.5 py-2.5 text-sm text-amber-950 leading-relaxed flex items-start gap-2.5">
+                <Smartphone className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <p className="font-semibold">Dành cho cô/bác không dùng Gmail</p>
+                  <p className="text-xs text-amber-900/90 mt-0.5">
+                    Chỉ cần nhập <strong>Số điện thoại</strong> và <strong>Mã PIN 6 số</strong> dễ nhớ (ví dụ ngày tháng năm sinh). Không cần chờ tin nhắn SMS, đăng nhập 1 lần là máy tự nhớ.
+                  </p>
                 </div>
+              </div>
 
-                <div className="space-y-1.5">
+              {/* Login vs First-Time Register Sub-toggle */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-testid="phone-flow-login-btn"
+                  onClick={() => {
+                    setPhoneFlow('login');
+                    setErrorMsg(null);
+                  }}
+                  className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    phoneFlow === 'login'
+                      ? 'bg-emerald-50 border-emerald-900/35 text-emerald-950'
+                      : 'bg-white border-[#DFD9CC] text-stone-600 hover:bg-stone-50'
+                  }`}
+                >
+                  Đã có mã PIN — Đăng nhập
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-testid="phone-flow-register-btn"
+                  onClick={() => {
+                    setPhoneFlow('register');
+                    setErrorMsg(null);
+                  }}
+                  className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    phoneFlow === 'register'
+                      ? 'bg-emerald-50 border-emerald-900/35 text-emerald-950'
+                      : 'bg-white border-[#DFD9CC] text-stone-600 hover:bg-stone-50'
+                  }`}
+                >
+                  Đăng ký lần đầu
+                </button>
+              </div>
+
+              {/* Optional Name field when registering for the first time */}
+              {phoneFlow === 'register' && (
+                <div className="space-y-1">
                   <label
-                    htmlFor="phone-auth-number-input"
+                    htmlFor="phone-auth-name-input"
                     className="block text-sm font-semibold text-stone-800"
                   >
-                    Bước 1: Nhập số điện thoại của cô/bác
+                    Họ và tên cô/bác
                   </label>
                   <div className="relative">
-                    <Phone
+                    <UserIcon
                       className="w-5 h-5 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                       aria-hidden="true"
                     />
                     <input
-                      ref={phoneInputRef}
-                      id="phone-auth-number-input"
-                      data-testid="phone-auth-input"
-                      type="tel"
-                      inputMode="tel"
-                      autoComplete="tel"
-                      value={phoneInput}
-                      onChange={(e) => {
-                        setPhoneInput(e.target.value);
-                        if (errorMsg) setErrorMsg(null);
-                      }}
-                      placeholder="Ví dụ: 0912 345 678"
+                      id="phone-auth-name-input"
+                      type="text"
+                      value={fullNameInput}
+                      onChange={(e) => setFullNameInput(e.target.value)}
+                      placeholder="Ví dụ: Đinh Xuân Minh"
                       disabled={busy}
-                      className="w-full min-h-[52px] pl-11 pr-4 rounded-xl border-2 border-[#D4CEC0] bg-white text-lg font-mono tracking-wide text-stone-950 placeholder:text-stone-400 placeholder:font-sans focus:outline-none focus:border-emerald-800 focus:ring-2 focus:ring-emerald-900/15"
+                      className="w-full min-h-[48px] pl-11 pr-4 rounded-xl border-2 border-[#D4CEC0] bg-white text-base text-stone-950 placeholder:text-stone-400 focus:outline-none focus:border-emerald-800 focus:ring-2 focus:ring-emerald-900/15"
                     />
                   </div>
-                  <div className="flex items-center justify-between text-xs text-stone-600 px-0.5">
-                    <span>Tự động nhận diện đầu số Việt Nam (+84)</span>
-                    {e164Phone && (
-                      <span className="font-mono font-semibold text-emerald-900">
-                        {displayPhone} ({e164Phone})
-                      </span>
-                    )}
-                  </div>
                 </div>
+              )}
 
-                <button
-                  type="submit"
-                  disabled={busy || !e164Phone}
-                  data-testid="phone-auth-send-otp-btn"
-                  className="w-full min-h-[52px] px-5 rounded-xl bg-emerald-900 text-white text-base font-semibold hover:bg-emerald-800 disabled:opacity-50 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm"
+              {/* Phone input */}
+              <div className="space-y-1">
+                <label
+                  htmlFor="phone-auth-number-input"
+                  className="block text-sm font-semibold text-stone-800"
                 >
-                  {busy ? (
-                    <>
-                      <RefreshCw className="w-5 h-5 animate-spin" aria-hidden="true" />
-                      <span>Đang gửi tin nhắn SMS...</span>
-                    </>
-                  ) : (
-                    <>
-                      <KeyRound className="w-5 h-5" aria-hidden="true" />
-                      <span>Gửi mã xác nhận SMS</span>
-                    </>
-                  )}
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handleVerifyOtp} className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={resetPhoneFlow}
-                    className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-900 hover:underline cursor-pointer"
-                  >
-                    <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-                    <span>Đổi số điện thoại</span>
-                  </button>
-                  <span className="text-xs font-mono font-semibold text-stone-700 bg-[#EFECE4] px-2.5 py-1 rounded-md">
-                    {displayPhone}
-                  </span>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="phone-auth-otp-input"
-                    className="block text-sm font-semibold text-stone-800"
-                  >
-                    Bước 2: Nhập mã 6 số từ tin nhắn SMS
-                  </label>
+                  Số điện thoại
+                </label>
+                <div className="relative">
+                  <Phone
+                    className="w-5 h-5 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
                   <input
-                    ref={otpInputRef}
-                    id="phone-auth-otp-input"
-                    data-testid="phone-auth-otp-input"
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    value={otpInput}
+                    ref={phoneInputRef}
+                    id="phone-auth-number-input"
+                    data-testid="phone-auth-input"
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    value={phoneInput}
                     onChange={(e) => {
-                      const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 6);
-                      setOtpInput(digitsOnly);
+                      setPhoneInput(e.target.value);
                       if (errorMsg) setErrorMsg(null);
                     }}
-                    placeholder="• • • • • •"
+                    placeholder="Ví dụ: 0944 274 008"
                     disabled={busy}
-                    className="w-full min-h-[56px] px-4 rounded-xl border-2 border-emerald-900/40 bg-white text-center text-2xl font-mono font-bold tracking-[0.45em] text-stone-950 placeholder:text-stone-300 focus:outline-none focus:border-emerald-800 focus:ring-2 focus:ring-emerald-900/15"
+                    className="w-full min-h-[50px] pl-11 pr-4 rounded-xl border-2 border-[#D4CEC0] bg-white text-lg font-mono tracking-wide text-stone-950 placeholder:text-stone-400 placeholder:font-sans focus:outline-none focus:border-emerald-800 focus:ring-2 focus:ring-emerald-900/15"
                   />
-                  <p className="text-xs text-stone-600 text-center">
-                    Mở ứng dụng <strong>Tin nhắn (SMS)</strong> trên điện thoại để xem mã gồm 6 chữ số.
-                  </p>
                 </div>
+                {isPhoneValid && (
+                  <p className="text-xs text-emerald-900 font-medium px-0.5 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Số hợp lệ: {displayPhone}</span>
+                  </p>
+                )}
+              </div>
 
-                <button
-                  type="submit"
-                  disabled={busy || otpInput.replace(/\D/g, '').length !== 6}
-                  data-testid="phone-auth-verify-otp-btn"
-                  className="w-full min-h-[52px] px-5 rounded-xl bg-emerald-900 text-white text-base font-semibold hover:bg-emerald-800 disabled:opacity-50 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm"
-                >
-                  {busy ? (
-                    <>
-                      <RefreshCw className="w-5 h-5 animate-spin" aria-hidden="true" />
-                      <span>Đang xác nhận mã...</span>
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
-                      <span>Xác nhận đăng nhập</span>
-                    </>
-                  )}
-                </button>
-
-                <div className="flex items-center justify-center pt-1">
+              {/* 6-digit PIN input */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="phone-auth-pin-input"
+                    className="block text-sm font-semibold text-stone-800"
+                  >
+                    {phoneFlow === 'register' ? 'Đặt Mã PIN 6 số dễ nhớ' : 'Mã PIN 6 số'}
+                  </label>
                   <button
                     type="button"
-                    disabled={busy || resendCooldown > 0}
-                    onClick={() => void handleSendOtp()}
-                    className="text-sm font-medium text-emerald-900 hover:underline disabled:text-stone-400 disabled:no-underline cursor-pointer"
+                    onClick={() => setShowPin((v) => !v)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-emerald-900 hover:underline cursor-pointer"
                   >
-                    {resendCooldown > 0
-                      ? `Chưa nhận được tin nhắn? Gửi lại sau ${resendCooldown} giây`
-                      : 'Gửi lại mã xác nhận SMS'}
+                    {showPin ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>Ẩn số</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Hiện số</span>
+                      </>
+                    )}
                   </button>
                 </div>
-              </form>
-            )
+                <div className="relative">
+                  <KeyRound
+                    className="w-5 h-5 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="phone-auth-pin-input"
+                    data-testid="phone-auth-pin-input"
+                    type={showPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    autoComplete={phoneFlow === 'register' ? 'new-password' : 'current-password'}
+                    maxLength={6}
+                    value={pinInput}
+                    onChange={(e) => {
+                      setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder="Nhập 6 chữ số (vd: 195601)"
+                    disabled={busy}
+                    className="w-full min-h-[50px] pl-11 pr-4 rounded-xl border-2 border-[#D4CEC0] bg-white text-xl font-mono font-bold tracking-[0.28em] text-stone-950 placeholder:text-stone-400 placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal focus:outline-none focus:border-emerald-800 focus:ring-2 focus:ring-emerald-900/15"
+                  />
+                </div>
+              </div>
+
+              {/* Confirm PIN on first-time registration */}
+              {phoneFlow === 'register' && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="phone-auth-pin-confirm-input"
+                    className="block text-sm font-semibold text-stone-800"
+                  >
+                    Nhập lại Mã PIN 6 số
+                  </label>
+                  <input
+                    id="phone-auth-pin-confirm-input"
+                    data-testid="phone-auth-pin-confirm-input"
+                    type={showPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    autoComplete="new-password"
+                    maxLength={6}
+                    value={confirmPinInput}
+                    onChange={(e) => {
+                      setConfirmPinInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder="Gõ lại đúng 6 chữ số ở trên"
+                    disabled={busy}
+                    className="w-full min-h-[48px] px-4 rounded-xl border-2 border-[#D4CEC0] bg-white text-xl font-mono font-bold tracking-[0.28em] text-stone-950 placeholder:text-stone-400 placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal focus:outline-none focus:border-emerald-800 focus:ring-2 focus:ring-emerald-900/15"
+                  />
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy || !isPhoneValid || pinInput.replace(/\D/g, '').length !== 6}
+                data-testid="phone-auth-submit-btn"
+                className="w-full min-h-[52px] px-5 rounded-xl bg-emerald-900 text-white text-base font-semibold hover:bg-emerald-800 disabled:opacity-50 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm"
+              >
+                {busy ? (
+                  <>
+                    <RefreshCw className="w-5 h-5 animate-spin" aria-hidden="true" />
+                    <span>
+                      {phoneFlow === 'register' ? 'Đang tạo tài khoản...' : 'Đang đăng nhập...'}
+                    </span>
+                  </>
+                ) : phoneFlow === 'register' ? (
+                  <>
+                    <UserPlus className="w-5 h-5" aria-hidden="true" />
+                    <span>Tạo tài khoản &amp; Đăng nhập</span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="w-5 h-5" aria-hidden="true" />
+                    <span>Đăng nhập bằng Số điện thoại</span>
+                  </>
+                )}
+              </button>
+            </form>
           ) : (
             <div className="space-y-4">
               <div className="rounded-xl bg-white border border-[#E6E1D6] p-4 space-y-2 text-sm text-stone-700 leading-relaxed">
@@ -550,9 +532,6 @@ export const AuthSignInModal: React.FC<AuthSignInModalProps> = ({
             </span>
           </div>
         </div>
-
-        {/* Dedicated invisible reCAPTCHA mount host */}
-        <div ref={recaptchaHostRef} className="sr-only" aria-hidden="true" />
       </div>
     </div>
   );

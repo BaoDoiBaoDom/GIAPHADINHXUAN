@@ -53,6 +53,8 @@ import type {
 import {
   buildSyntheticPhoneEmail,
   formatVietnamPhoneDisplay,
+  getUserAuthPhone,
+  isPhoneAuthenticatedUser,
   makeRoleBindingDocId,
   normalizeEmail,
   normalizeVietnamesePhone,
@@ -205,11 +207,11 @@ export async function syncUserProfile(
   defaults?: { phone?: string; linkedMemberId?: string }
 ): Promise<void> {
   const path = `users/${user.uid}`;
-  const isPhoneOnlyUser = Boolean(user.phoneNumber && !user.emailVerified);
+  const isPhoneOnlyUser = isPhoneAuthenticatedUser(user) && !user.emailVerified;
   try {
     const ref = doc(db, 'users', user.uid);
     const existing = await getDoc(ref);
-    const normalizedPhone = normalizeVietnamesePhone(defaults?.phone || user.phoneNumber || '');
+    const normalizedPhone = normalizeVietnamesePhone(defaults?.phone || getUserAuthPhone(user));
     const cleanDisplayName = clampString(
       user.displayName ||
         (normalizedPhone ? formatVietnamPhoneDisplay(normalizedPhone) : '') ||

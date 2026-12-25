@@ -556,6 +556,59 @@ export function isSyntheticPhoneEmail(email?: string | null): boolean {
   return Boolean(norm && norm.endsWith(SYNTHETIC_PHONE_EMAIL_DOMAIN));
 }
 
+/**
+ * Extracts normalized phone number from a synthetic phone email
+ * (e.g. "sdt.0944274008@phone.tocpha.local" -> "0944274008").
+ */
+export function extractPhoneFromSyntheticEmail(email?: string | null): string {
+  const norm = normalizeEmail(email);
+  if (!isSyntheticPhoneEmail(norm)) return '';
+  const localPart = norm.slice(0, norm.indexOf('@'));
+  const digits = localPart.replace(/^sdt\./, '').replace(/\D/g, '');
+  return digits ? normalizeVietnamesePhone(digits) : '';
+}
+
+/**
+ * Builds a deterministic Firebase-compliant password from a 6-digit numeric PIN
+ * so elderly users only ever enter 6 simple digits while satisfying strict password policies.
+ */
+export function buildPhonePinSecret(rawPin: string): string {
+  const digits = String(rawPin ?? '').replace(/\D/g, '');
+  if (!/^\d{6}$/.test(digits)) return '';
+  return `DXP#${digits}#v1`;
+}
+
+export function isValidSixDigitPin(rawPin: string): boolean {
+  return /^\d{6}$/.test(String(rawPin ?? '').trim());
+}
+
+/**
+ * Returns the normalized phone number associated with a Firebase Auth user,
+ * supporting both Phone Auth (`user.phoneNumber`) and free Phone+PIN Auth (`sdt.<digits>@phone.tocpha.local`).
+ */
+export function getUserAuthPhone(
+  user?: { email?: string | null; phoneNumber?: string | null } | null
+): string {
+  if (!user) return '';
+  const direct = normalizeVietnamesePhone(user.phoneNumber);
+  if (direct) return direct;
+  return extractPhoneFromSyntheticEmail(user.email);
+}
+
+export function isPhoneAuthenticatedUser(
+  user?: { email?: string | null; phoneNumber?: string | null } | null
+): boolean {
+  if (!user) return false;
+  return Boolean(user.phoneNumber || isSyntheticPhoneEmail(user.email));
+}
+
+export function isUserAuthVerified(
+  user?: { email?: string | null; emailVerified?: boolean; phoneNumber?: string | null } | null
+): boolean {
+  if (!user) return false;
+  return Boolean(user.emailVerified || user.phoneNumber || isSyntheticPhoneEmail(user.email));
+}
+
 export function phonesMatch(a?: string | null, b?: string | null): boolean {
   const na = normalizeVietnamesePhone(a);
   const nb = normalizeVietnamesePhone(b);

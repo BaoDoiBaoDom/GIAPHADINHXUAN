@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildPhonePinSecret,
   buildSyntheticPhoneEmail,
   buildUnifiedAccountDirectory,
+  extractPhoneFromSyntheticEmail,
   filterUnifiedAccounts,
   formatVietnamPhoneDisplay,
+  getUserAuthPhone,
   isSyntheticPhoneEmail,
+  isUserAuthVerified,
+  isValidSixDigitPin,
   makeRoleBindingDocId,
   normalizeVietnamesePhone,
   phonesMatch,
@@ -32,14 +37,30 @@ test('Vietnam phone normalization, E.164 conversion, formatting & matching', () 
   assert.equal(phonesMatch('0912345678', '0987654321'), false);
 });
 
-test('Phone-only senior accounts use synthetic email & deterministic IDs safely', () => {
-  const synth = buildSyntheticPhoneEmail('+84 912 345 678');
-  assert.equal(synth, 'sdt.0912345678@phone.tocpha.local');
+test('Phone-only senior accounts use synthetic email, 6-digit PIN secret & deterministic IDs safely', () => {
+  const synth = buildSyntheticPhoneEmail('+84 944 274 008');
+  assert.equal(synth, 'sdt.0944274008@phone.tocpha.local');
   assert.equal(isSyntheticPhoneEmail(synth), true);
   assert.equal(isSyntheticPhoneEmail('thaidx86@gmail.com'), false);
-  assert.equal(makeRoleBindingDocId(synth), 'rb_sdt_0912345678');
+  assert.equal(extractPhoneFromSyntheticEmail(synth), '0944274008');
+  assert.equal(makeRoleBindingDocId(synth), 'rb_sdt_0944274008');
 
-  // Phone-authenticated user with verified memberId resolves to verified_member
+  assert.equal(isValidSixDigitPin('195601'), true);
+  assert.equal(isValidSixDigitPin('12345'), false);
+  assert.equal(buildPhonePinSecret('195601'), 'DXP#195601#v1');
+  assert.equal(buildPhonePinSecret('1234'), '');
+
+  const phonePinUser = {
+    uid: 'u_phone_pin_1',
+    email: synth,
+    emailVerified: false,
+    phoneNumber: null,
+  };
+  assert.equal(getUserAuthPhone(phonePinUser), '0944274008');
+  assert.equal(isUserAuthVerified(phonePinUser), true);
+  assert.equal(resolveUserRoleTier(phonePinUser, false, 'DX-05-001', false), 'verified_member');
+
+  // Legacy SMS phone-authenticated user also resolves to verified_member
   assert.equal(
     resolveUserRoleTier(
       { uid: 'u_phone_1', emailVerified: false, phoneNumber: '+84912345678' },

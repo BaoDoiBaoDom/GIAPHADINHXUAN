@@ -109,25 +109,30 @@ export function formatFriendlyCloudError(error: unknown, fallbackMessage?: strin
     return `Tên miền "${host}" chưa được cấp phép đăng nhập. Vui lòng thêm "${host}" vào Firebase Console → Authentication → Settings → Authorized domains.`;
   }
   if (lower.includes('auth/operation-not-allowed')) {
-    return 'Đăng nhập bằng Số điện thoại (SMS OTP) chưa được bật trên dự án Firebase. Quản trị viên cần vào Firebase Console → Authentication → Sign-in method → bật "Phone".';
+    return 'Chế độ đăng nhập bằng Số điện thoại (Mã PIN) chưa được bật trên Firebase. Quản trị viên hãy vào Firebase Console → Authentication → Sign-in method → bật "Email/Password" (miễn phí 100%).';
+  }
+  if (
+    lower.includes('auth/invalid-credential') ||
+    lower.includes('auth/wrong-password') ||
+    lower.includes('auth/user-not-found') ||
+    lower.includes('auth/invalid-login-credentials')
+  ) {
+    return 'Số điện thoại chưa được đăng ký hoặc Mã PIN 6 số chưa đúng. Nếu cô/bác mới vào lần đầu, hãy chọn mục "Đăng ký lần đầu" để đặt mã PIN.';
+  }
+  if (lower.includes('auth/email-already-in-use')) {
+    return 'Số điện thoại này đã được đăng ký rồi. Cô/bác hãy chuyển sang mục "Đã có mã PIN — Đăng nhập" và nhập mã PIN 6 số đã đặt.';
+  }
+  if (lower.includes('auth/weak-password')) {
+    return 'Mã PIN chưa hợp lệ. Vui lòng nhập đúng 6 chữ số (ví dụ: 195601).';
   }
   if (lower.includes('auth/billing-not-enabled')) {
-    return 'Dự án Firebase cần kích hoạt gói Blaze (hoặc thêm số điện thoại thử nghiệm trong Firebase Console → Authentication → Sign-in method → Phone) để gửi tin nhắn SMS OTP thực tế.';
+    return 'Tính năng gửi SMS OTP yêu cầu gói trả phí Blaze. Vui lòng dùng chế độ Số điện thoại + Mã PIN 6 số (miễn phí 100%).';
   }
   if (lower.includes('auth/invalid-phone-number')) {
-    return 'Số điện thoại không đúng định dạng. Vui lòng nhập số di động Việt Nam (ví dụ: 0912 345 678) hoặc kèm mã quốc gia (+84...).';
-  }
-  if (lower.includes('auth/invalid-verification-code')) {
-    return 'Mã xác nhận 6 số không đúng. Vui lòng kiểm tra lại tin nhắn SMS và nhập chính xác 6 chữ số.';
-  }
-  if (lower.includes('auth/code-expired')) {
-    return 'Mã xác nhận SMS đã hết hạn. Vui lòng bấm "Gửi lại mã" để nhận mã mới.';
+    return 'Số điện thoại không đúng định dạng. Vui lòng nhập số di động Việt Nam (ví dụ: 0912 345 678).';
   }
   if (lower.includes('auth/too-many-requests') || lower.includes('auth/quota-exceeded')) {
-    return 'Số điện thoại này vừa yêu cầu gửi mã quá nhiều lần. Vui lòng đợi vài phút rồi thử lại.';
-  }
-  if (lower.includes('auth/captcha-check-failed')) {
-    return 'Xác minh bảo mật reCAPTCHA chưa thành công. Vui lòng tải lại trang hoặc thử bấm gửi mã lại.';
+    return 'Thao tác thử đăng nhập quá nhiều lần liên tiếp. Vui lòng đợi vài phút rồi thử lại.';
   }
   if (lower.includes('auth/popup-blocked')) {
     return 'Trình duyệt đang chặn cửa sổ đăng nhập Google. Vui lòng cho phép pop-up cho trang này rồi bấm Đăng nhập lại.';

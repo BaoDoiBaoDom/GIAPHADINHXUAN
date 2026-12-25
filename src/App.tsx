@@ -145,10 +145,11 @@ import {
   canEditMemberRecord,
   canViewMediaItem,
   computeFiveGenScopeIds,
+  getUserAuthPhone,
   isBootstrapAdminEmail,
+  isUserAuthVerified,
   normalizeEmail,
   normalizeRoleTo4Tier,
-  normalizeVietnamesePhone,
   parseHomeCustomization,
   phonesMatch,
   planGasAccountSync,
@@ -619,31 +620,28 @@ export default function App() {
         return;
       }
       try {
+        const authPhone = getUserAuthPhone(nextUser);
         const [adminFlag, managerFlag, emailBinding, phoneBinding] = await Promise.all([
           checkIsAdmin(nextUser),
           checkIsManager(nextUser),
           nextUser.email ? fetchMyRoleBindingByEmail(nextUser.email) : Promise.resolve(null),
-          nextUser.phoneNumber
-            ? fetchMyRoleBindingByPhone(nextUser.phoneNumber)
-            : Promise.resolve(null),
+          authPhone ? fetchMyRoleBindingByPhone(authPhone) : Promise.resolve(null),
         ]);
         const cachedBindings = loadLocal<RoleBindingRecord[]>(STORAGE_ROLE_BINDINGS_KEY, []);
-        const localPhoneBinding =
-          nextUser.phoneNumber
-            ? cachedBindings.find(
-                (rb) => rb.status === 'active' && phonesMatch(rb.phone, nextUser.phoneNumber)
-              ) ?? null
-            : null;
+        const localPhoneBinding = authPhone
+          ? cachedBindings.find(
+              (rb) => rb.status === 'active' && phonesMatch(rb.phone, authPhone)
+            ) ?? null
+          : null;
         const binding = emailBinding ?? phoneBinding ?? localPhoneBinding;
         const canManageFlag = adminFlag || managerFlag;
         setIsAdmin(adminFlag);
         setIsManager(managerFlag);
         setMyRoleBinding(binding);
-        const normalizedAuthPhone = normalizeVietnamesePhone(nextUser.phoneNumber ?? '');
         await syncUserProfile(nextUser, {
           phone:
             (binding?.status === 'active' ? binding.phone : undefined) ||
-            normalizedAuthPhone ||
+            authPhone ||
             undefined,
           linkedMemberId: binding?.status === 'active' ? binding.memberId : undefined,
         }).catch(() => {});
@@ -662,7 +660,7 @@ export default function App() {
           (binding?.status === 'active' ? binding.memberId : undefined) ||
           undefined;
         setVerifiedMemberId(resolvedVerifiedId);
-        setOwnPhone(accountProfile.phone || binding?.phone || normalizedAuthPhone || '');
+        setOwnPhone(accountProfile.phone || binding?.phone || authPhone || '');
         if (resolvedVerifiedId) {
           fetchMemberPrivatePii(resolvedVerifiedId)
             .then((ownPii) => {
@@ -822,11 +820,9 @@ export default function App() {
 
   const seenAlertSet = useMemo(() => new Set(seenAlertIds), [seenAlertIds]);
 
-  // Chỉ tài khoản đã đăng nhập (Google đã xác minh hoặc Số điện thoại OTP) & định danh hồ sơ (hoặc Quản lý/Admin) mới dùng Chuông cảnh báo
+  // Chỉ tài khoản đã đăng nhập (Google đã xác minh hoặc Số điện thoại Mã PIN) & định danh hồ sơ (hoặc Quản lý/Admin) mới dùng Chuông cảnh báo
   const canAccessAlerts = Boolean(
-    user &&
-      (user.emailVerified || Boolean(user.phoneNumber)) &&
-      (Boolean(effectiveVerifiedMemberId) || canManage)
+    isUserAuthVerified(user) && (Boolean(effectiveVerifiedMemberId) || canManage)
   );
 
   // Thành viên xác minh luôn tập trung trong phạm vi 5 đời; Quản lý/Admin mặc định 5 đời và có thể bật Toàn họ khi cần rà soát
@@ -2746,7 +2742,7 @@ export default function App() {
     isPinned?: boolean;
   }) => {
     const cleanId = sanitizeId(`MSG_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
-    const isVerifiedUser = Boolean(user && (user.emailVerified || user.phoneNumber));
+    const isVerifiedUser = isUserAuthVerified(user);
     const shouldAutoApprove = isVerifiedUser || communitySettings.guestAutoApprove;
     const nowIso = new Date().toISOString();
     const localMsg: ClanMessage = {

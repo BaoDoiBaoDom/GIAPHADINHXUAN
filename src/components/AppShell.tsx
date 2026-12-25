@@ -30,7 +30,11 @@ import {
 } from 'lucide-react';
 import type { ActiveTab, Member, UserRoleTier } from '../types/genealogy';
 import { formatRoleTierLabel } from '../utils/syncEngine';
-import { formatVietnamPhoneDisplay, isSyntheticPhoneEmail } from '../utils/rbacTools';
+import {
+  formatVietnamPhoneDisplay,
+  getUserAuthPhone,
+  isSyntheticPhoneEmail,
+} from '../utils/rbacTools';
 import type { A11yConfig } from './AccessibilityModal';
 import { ClanEmblem } from './ClanEmblem';
 import { PWAInstallButton } from './PWAControls';
@@ -622,8 +626,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <span className="hidden sm:inline font-medium max-w-[125px] truncate">
                       {verifiedMember?.fullName ||
                         user?.displayName ||
-                        (user?.phoneNumber
-                          ? formatVietnamPhoneDisplay(user.phoneNumber)
+                        (getUserAuthPhone(user)
+                          ? formatVietnamPhoneDisplay(getUserAuthPhone(user))
                           : undefined) ||
                         (user?.email && !isSyntheticPhoneEmail(user.email)
                           ? user.email.split('@')[0]
@@ -658,7 +662,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                             </span>
                           </div>
                           <p className="text-xs text-stone-600 leading-relaxed">
-                            Đăng nhập bằng <strong>Số điện thoại (tin nhắn SMS)</strong> hoặc{' '}
+                            Đăng nhập bằng <strong>Số điện thoại (Mã PIN 6 số)</strong> hoặc{' '}
                             <strong>tài khoản Google</strong> để xem Trang Hồ sơ cá nhân, lịch giỗ 5 đời và tư liệu nội bộ dòng họ.
                           </p>
                         </div>
@@ -705,15 +709,15 @@ export const AppShell: React.FC<AppShellProps> = ({
                             <p className="text-sm font-semibold text-stone-900 truncate">
                               {verifiedMember?.fullName ||
                                 user?.displayName ||
-                                (user?.phoneNumber
-                                  ? formatVietnamPhoneDisplay(user.phoneNumber)
+                                (getUserAuthPhone(user)
+                                  ? formatVietnamPhoneDisplay(getUserAuthPhone(user))
                                   : 'Thành viên dòng họ')}
                             </p>
                             <p className="text-[11px] font-mono text-stone-500 truncate">
                               {user?.email && !isSyntheticPhoneEmail(user.email)
                                 ? user.email
-                                : user?.phoneNumber
-                                  ? `SĐT: ${formatVietnamPhoneDisplay(user.phoneNumber)}`
+                                : getUserAuthPhone(user)
+                                  ? `SĐT: ${formatVietnamPhoneDisplay(getUserAuthPhone(user))}`
                                   : 'Đã xác thực'}
                             </p>
                             <div className="pt-1 flex flex-wrap items-center gap-1.5">

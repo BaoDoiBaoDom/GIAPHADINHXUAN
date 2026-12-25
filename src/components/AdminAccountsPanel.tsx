@@ -440,7 +440,7 @@ export const AdminAccountsPanel: React.FC<AdminAccountsPanelProps> = ({
             </h3>
           </div>
           <p className="text-xs text-stone-600">
-            Hỗ trợ cả tài khoản <strong>Gmail</strong> và tài khoản <strong>Chỉ dùng Số điện thoại (OTP)</strong> cho cô/bác lớn tuổi không có Gmail.
+            Hỗ trợ cả tài khoản <strong>Gmail</strong> và tài khoản <strong>Chỉ dùng Số điện thoại (Mã PIN 6 số)</strong> cho cô/bác lớn tuổi không có Gmail.
           </p>
         </div>
 
@@ -880,7 +880,7 @@ export const AdminAccountsPanel: React.FC<AdminAccountsPanelProps> = ({
                     : 'Cấp quyền & Định danh tài khoản mới'}
                 </h4>
                 <p className="text-[11px] text-emerald-100/80">
-                  Hỗ trợ đăng nhập bằng Gmail hoặc Số điện thoại (SMS OTP) cho cô/bác lớn tuổi
+                  Hỗ trợ đăng nhập bằng Gmail hoặc Số điện thoại (Mã PIN 6 số) cho cô/bác lớn tuổi
                 </p>
               </div>
               <button
@@ -968,14 +968,14 @@ export const AdminAccountsPanel: React.FC<AdminAccountsPanelProps> = ({
                 ) : (
                   <div className="sm:col-span-6 space-y-1">
                     <label className="text-[11px] font-semibold text-stone-700">
-                      Số điện thoại đăng nhập (SMS OTP) *
+                      Số điện thoại đăng nhập (Mã PIN 6 số) *
                     </label>
                     <input
                       type="tel"
                       required
                       value={formPhone}
                       onChange={(e) => setFormPhone(e.target.value)}
-                      placeholder="vd: 0912 345 678"
+                      placeholder="vd: 0944 274 008"
                       className="w-full min-h-[40px] px-3 rounded-lg border border-amber-900/35 bg-white text-xs text-stone-900 font-mono"
                     />
                   </div>
@@ -990,7 +990,7 @@ export const AdminAccountsPanel: React.FC<AdminAccountsPanelProps> = ({
                       type="tel"
                       value={formPhone}
                       onChange={(e) => setFormPhone(e.target.value)}
-                      placeholder="vd: 0912 345 678"
+                      placeholder="vd: 0944 274 008"
                       className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900 font-mono"
                     />
                   </div>
@@ -1001,7 +1001,7 @@ export const AdminAccountsPanel: React.FC<AdminAccountsPanelProps> = ({
                     </label>
                     <div className="min-h-[40px] px-3 rounded-lg border border-amber-900/20 bg-amber-50/70 text-[11px] text-amber-950 flex items-center gap-1.5">
                       <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                      <span>Cô/bác đăng nhập bằng mã SMS OTP, không cần Gmail</span>
+                      <span>Cô/bác đăng nhập bằng SĐT + Mã PIN 6 số, miễn phí &amp; không cần Gmail</span>
                     </div>
                   </div>
                 )}
