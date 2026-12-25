@@ -792,7 +792,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         <main
           className={`flex-1 w-full pb-mobile-nav md:pb-10 ${
             isTreeFullCanvas
-              ? 'px-3 sm:px-5 py-4'
+              ? 'px-2 sm:px-5 py-2.5 sm:py-4'
               : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-7'
           }`}
         >

@@ -3252,7 +3252,7 @@ export default function App() {
           members={activeMembers}
           marriages={marriages}
           lineageMap={lineageMap}
-          initialMode="v2"
+          initialMode="v1"
           onChangeFocus={setTreeFocusId}
           onSelectProfile={openQuickProfile}
           onOpenKinshipWith={openKinshipWith}

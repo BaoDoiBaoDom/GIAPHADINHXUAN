@@ -1,4 +1,4 @@
-import type { LineageInfo, Marriage, Member } from '../types/genealogy';
+import type { LineageInfo, Marriage, Member, Tree5ChildNode, Tree5Model } from '../types/genealogy';
 import { getActiveMembers, getChildren, getSpouses } from './genealogy';
 
 export type TreeV2Orientation = 'vertical' | 'horizontal';
@@ -717,3 +717,298 @@ export function expandOneMoreLevelMap(
 
   return { nextExpanded, nextCollapsed, addedCount };
 }
+
+/* ============================================================================
+ * Tree V1 (Cây 5 đời) — GAS-Parity Auto-Compact & Branch Auto-Collapse Engine
+ * ============================================================================ */
+
+export type TreeV1DisplayMode = 'auto' | 'compact' | 'full';
+
+export interface TreeV1AutoCollapseOptions {
+  /** True when viewport width < 760px (matches GAS Z1 breakpoint). */
+  isMobile: boolean;
+  /** Tri-state display mode mirroring GAS: auto | compact | full. */
+  displayMode: TreeV1DisplayMode;
+  /** When true, caps dense sibling/children/grandchildren tiers automatically. */
+  autoCollapseEnabled: boolean;
+  expandedSiblings?: boolean;
+  expandedChildren?: boolean;
+  expandedParentSiblings?: boolean;
+  expandedGrandchildrenIds?: Record<string, boolean>;
+}
+
+export interface TreeV1DisplayBudget {
+  effectiveCompact: boolean;
+  olderVisible: Member[];
+  olderHiddenCount: number;
+  youngerVisible: Member[];
+  youngerHiddenCount: number;
+  childrenVisible: Tree5ChildNode[];
+  childrenHiddenCount: number;
+  parentSiblingsVisible: Member[];
+  parentSiblingsHiddenCount: number;
+  /** Child member IDs whose grandchildren are currently auto-collapsed behind a "+N cháu" chip. */
+  collapsedGrandchildrenMap: Record<string, boolean>;
+  collapsedGrandchildrenTotal: number;
+  /** Total hidden nodes across all auto-collapsed groups (siblings, children, parent siblings, grandchildren). */
+  hiddenTotalCount: number;
+}
+
+/**
+ * Computes GAS-parity display mode and auto-collapse budgets for the 5-generation tree.
+ * - Mobile (< 760px) in 'auto' mode automatically switches to compact circular/mini cards so the tree never overflows horizontally.
+ * - Dense sibling rows cap at 2+2 (mobile) or 3+3 (desktop, exact GAS Z1 rule).
+ * - Dense children rows cap at 4 (mobile) or 5 (desktop, exact GAS Z1 rule).
+ * - Dense grandchildren auto-collapse per child into expandable "+N cháu" pills when total grandchildren exceed the screen budget.
+ */
+export function computeTreeV1AutoBudget(
+  tree5: Tree5Model,
+  opts: TreeV1AutoCollapseOptions
+): TreeV1DisplayBudget {
+  const {
+    isMobile,
+    displayMode,
+    autoCollapseEnabled,
+    expandedSiblings = false,
+    expandedChildren = false,
+    expandedParentSiblings = false,
+    expandedGrandchildrenIds = {},
+  } = opts;
+
+  const totalTier3Nodes =
+    1 + tree5.spouses.length + tree5.olderSiblings.length + tree5.youngerSiblings.length;
+  const totalGrandchildren = tree5.children.reduce((acc, ch) => acc + ch.grandchildren.length, 0);
+
+  // GAS Z1 rule: 'compact' forces compact, 'full' forces full, 'auto' activates compact on mobile (<760px)
+  const effectiveCompact =
+    displayMode === 'compact'
+      ? true
+      : displayMode === 'full'
+        ? false
+        : isMobile || (totalTier3Nodes >= 10 && tree5.children.length >= 6);
+
+  const siblingCapEach = isMobile ? 2 : 3;
+  const childrenCap = isMobile ? 4 : 5;
+  const parentSiblingCap = isMobile ? 3 : 6;
+  const grandchildrenGlobalBudget = isMobile ? 3 : 8;
+  const grandchildrenPerChildCap = isMobile ? 1 : 3;
+
+  const capSiblings = autoCollapseEnabled && !expandedSiblings;
+  const olderVisible = capSiblings
+    ? tree5.olderSiblings.slice(-siblingCapEach)
+    : tree5.olderSiblings;
+  const youngerVisible = capSiblings
+    ? tree5.youngerSiblings.slice(0, siblingCapEach)
+    : tree5.youngerSiblings;
+  const olderHiddenCount = Math.max(0, tree5.olderSiblings.length - olderVisible.length);
+  const youngerHiddenCount = Math.max(0, tree5.youngerSiblings.length - youngerVisible.length);
+
+  const capChildren = autoCollapseEnabled && !expandedChildren;
+  const childrenVisible = capChildren ? tree5.children.slice(0, childrenCap) : tree5.children;
+  const childrenHiddenCount = Math.max(0, tree5.children.length - childrenVisible.length);
+
+  const capParentSiblings = autoCollapseEnabled && !expandedParentSiblings;
+  const parentSiblingsVisible = capParentSiblings
+    ? tree5.parentSiblings.slice(0, parentSiblingCap)
+    : tree5.parentSiblings;
+  const parentSiblingsHiddenCount = Math.max(
+    0,
+    tree5.parentSiblings.length - parentSiblingsVisible.length
+  );
+
+  const collapsedGrandchildrenMap: Record<string, boolean> = {};
+  let collapsedGrandchildrenTotal = 0;
+
+  if (autoCollapseEnabled) {
+    const denseGrandchildren = totalGrandchildren > grandchildrenGlobalBudget;
+    for (const childNode of childrenVisible) {
+      const gcCount = childNode.grandchildren.length;
+      if (gcCount === 0) continue;
+      if (expandedGrandchildrenIds[childNode.member.id]) continue;
+      if (denseGrandchildren || gcCount > grandchildrenPerChildCap) {
+        collapsedGrandchildrenMap[childNode.member.id] = true;
+        collapsedGrandchildrenTotal += gcCount;
+      }
+    }
+  }
+
+  const hiddenTotalCount =
+    olderHiddenCount +
+    youngerHiddenCount +
+    childrenHiddenCount +
+    collapsedGrandchildrenTotal;
+
+  return {
+    effectiveCompact,
+    olderVisible,
+    olderHiddenCount,
+    youngerVisible,
+    youngerHiddenCount,
+    childrenVisible,
+    childrenHiddenCount,
+    parentSiblingsVisible,
+    parentSiblingsHiddenCount,
+    collapsedGrandchildrenMap,
+    collapsedGrandchildrenTotal,
+    hiddenTotalCount,
+  };
+}
+
+export interface TreeV1ExtraGen {
+  paternalGreatGrandparents: Member[];
+  maternalGreatGrandparents: Member[];
+  greatGrandchildrenByGrandchildId: Record<string, Member[]>;
+  hasAnyExtraGen: boolean;
+}
+
+/**
+ * Optional 7-generation extension (Cụ -3 & Chắt +3) matching legacy GAS "Mở rộng 7 đời".
+ */
+export function computeTreeV1ExtraGen(tree5: Tree5Model, members: Member[]): TreeV1ExtraGen {
+  const active = getActiveMembers(members);
+  const byId = new Map<string, Member>(active.map((m) => [m.id, m]));
+
+  const collectParents = (list: Member[]): Member[] => {
+    const seen = new Set<string>();
+    const res: Member[] = [];
+    for (const gp of list) {
+      for (const pid of [gp.fatherId, gp.motherId]) {
+        if (!pid || seen.has(pid)) continue;
+        const p = byId.get(pid);
+        if (p) {
+          seen.add(pid);
+          res.push(p);
+        }
+      }
+    }
+    return res;
+  };
+
+  const paternalGreatGrandparents = collectParents(tree5.paternalGrandparents);
+  const maternalGreatGrandparents = collectParents(tree5.maternalGrandparents);
+
+  const greatGrandchildrenByGrandchildId: Record<string, Member[]> = {};
+  let hasGreatGrandchildren = false;
+  for (const ch of tree5.children) {
+    for (const gc of ch.grandchildren) {
+      const ggc = getChildren(gc.id, active);
+      if (ggc.length > 0) {
+        greatGrandchildrenByGrandchildId[gc.id] = ggc;
+        hasGreatGrandchildren = true;
+      }
+    }
+  }
+
+  return {
+    paternalGreatGrandparents,
+    maternalGreatGrandparents,
+    greatGrandchildrenByGrandchildId,
+    hasAnyExtraGen:
+      paternalGreatGrandparents.length > 0 ||
+      maternalGreatGrandparents.length > 0 ||
+      hasGreatGrandchildren,
+  };
+}
+
+/* ============================================================================
+ * Tree V2 (Phả đồ toàn họ) — Smart Mobile / Wide-Branch Auto-Collapse Engine
+ * ============================================================================ */
+
+export interface SmartV2CollapseParams {
+  members: Member[];
+  marriages: Marriage[];
+  rootId: string;
+  focusId?: string;
+  highlightPathIds?: string[];
+  patrilinealOnly?: boolean;
+  isMobile: boolean;
+  maxDepth?: number;
+}
+
+export interface SmartV2CollapseResult {
+  collapsedMap: Record<string, boolean>;
+  autoCollapsedCount: number;
+  recommendedMaxDepth: number;
+}
+
+/**
+ * Automatically collapses off-path wide branches in Phả đồ toàn họ (V2) so mobile screens
+ * never sprawl horizontally across thousands of pixels, while keeping the focused person's
+ * direct lineage (highlightPathIds) 100% open and scannable.
+ */
+export function computeSmartV2CollapsedMap(
+  params: SmartV2CollapseParams
+): SmartV2CollapseResult {
+  const {
+    members,
+    rootId,
+    focusId,
+    highlightPathIds = [],
+    patrilinealOnly = false,
+    isMobile,
+  } = params;
+
+  const active = getActiveMembers(members);
+  const memberMap = new Map<string, Member>(active.map((m) => [m.id, m]));
+  const root = memberMap.get(rootId);
+  const isClanRoot = root ? !root.fatherId && !root.motherId : false;
+
+  const recommendedMaxDepth = isMobile
+    ? isClanRoot
+      ? 2
+      : 3
+    : isClanRoot
+      ? TREE_V2_CFG.DEFAULT_DEPTH_CLAN
+      : TREE_V2_CFG.DEFAULT_DEPTH_NORMAL;
+
+  const effectiveMaxDepth = params.maxDepth ?? recommendedMaxDepth;
+  const collapsedMap: Record<string, boolean> = {};
+
+  if (!root) {
+    return { collapsedMap, autoCollapsedCount: 0, recommendedMaxDepth };
+  }
+
+  const keepOpenSet = new Set<string>([root.id, ...highlightPathIds]);
+  if (focusId) keepOpenSet.add(focusId);
+
+  const visited = new Set<string>([root.id]);
+
+  const walk = (member: Member, depth: number, siblingCountAtLevel: number) => {
+    if (depth >= effectiveMaxDepth) return;
+    if (patrilinealOnly && member.gender === 'female' && depth > 0) return;
+
+    const children = getChildren(member.id, active).filter((c) => !visited.has(c.id));
+    if (children.length === 0) return;
+
+    const isOnFocusLine = keepOpenSet.has(member.id);
+
+    // On mobile: collapse any off-path node at depth >= 1 that has children so side subtrees
+    // appear cleanly as "+N" pills ready to tap, while direct lineage stays fully open.
+    // On desktop: collapse off-path nodes at depth >= 2 when fan-out is wide (>= 2 children or >= 4 siblings).
+    const shouldCollapse =
+      depth >= 1 &&
+      !isOnFocusLine &&
+      (isMobile ? true : depth >= 2 && (children.length >= 2 || siblingCountAtLevel >= 4));
+
+    if (shouldCollapse) {
+      collapsedMap[member.id] = true;
+      return;
+    }
+
+    for (const ch of children) {
+      visited.add(ch.id);
+    }
+    for (const ch of children) {
+      walk(ch, depth + 1, children.length);
+    }
+  };
+
+  walk(root, 0, 1);
+
+  return {
+    collapsedMap,
+    autoCollapsedCount: Object.keys(collapsedMap).length,
+    recommendedMaxDepth,
+  };
+}
+
