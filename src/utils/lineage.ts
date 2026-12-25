@@ -13,6 +13,12 @@ import type {
   TagAssignment,
   TagInheritanceBase,
 } from '../types/genealogy';
+import {
+  buildFamilyRelationIndex,
+  evaluateMemberSmartMatch,
+  parseSmartSearchQuery,
+  type FamilySearchRelations,
+} from './smartSearch';
 
 export function normalizeTextVi(input: unknown): string {
   return String(input ?? '')
@@ -728,18 +734,11 @@ export function memberMatchesTag(
   return false;
 }
 
-function normalizePhoneDigits(raw?: string): string {
-  if (!raw) return '';
-  const digits = raw.replace(/\D/g, '');
-  if (digits.startsWith('84') && digits.length >= 10) {
-    return '0' + digits.slice(2);
-  }
-  return digits;
-}
-
 /**
- * Smart multi-token Vietnamese accent-insensitive search matching name, alt name, ID, birth year,
- * province, hometown, occupation, parents, tags, and (when privatePiiMap is provided for authorized users) phone/email.
+ * Smart multi-token Vietnamese accent-insensitive search (GAS parity + upgraded):
+ * Matches name, alt name, initials, typo-tolerant fuzzy tokens, ID, birth/death/memorial year,
+ * province, hometown, occupation, parents, spouses, children, tags, structured queries ("đời 5", "1980-1990",
+ * "còn sống", "dâu rể", "thượng thọ", "con ông...", "vợ..."), and authorized private PII (phone/email/address/CCCD).
  */
 export function matchMemberSmartSearch(
   m: Member,
@@ -747,88 +746,24 @@ export function matchMemberSmartSearch(
   memberById: Map<string, Member>,
   lineageMap: Record<string, LineageInfo>,
   privatePii?: MemberPrivatePii | null,
-  extraEmails?: string[]
-): { matched: boolean; matchReason: string } {
-  const qNorm = normalizeTextVi(rawQuery);
-  if (!qNorm) return { matched: true, matchReason: '' };
-  const tokens = qNorm.split(/\s+/).filter(Boolean);
-
-  const lin = lineageMap[m.id];
-  const father = m.fatherId ? memberById.get(m.fatherId) : undefined;
-  const mother = m.motherId ? memberById.get(m.motherId) : undefined;
-
-  const phoneNorm = normalizePhoneDigits(privatePii?.phone);
-  const allEmails = [
-    ...(privatePii?.email ? [privatePii.email.trim()] : []),
-    ...(extraEmails ?? []).map((e) => e.trim()).filter(Boolean),
-  ].filter((e, idx, arr) => arr.findIndex((x) => x.toLowerCase() === e.toLowerCase()) === idx);
-  const emailNorm = normalizeTextVi(allEmails.join(' '));
-  const tagText = (lin?.customTags ?? []).map((t) => t.name).join(' ');
-
-  const haystack = normalizeTextVi(
-    [
-      m.id,
-      m.fullName,
-      m.otherName ?? '',
-      m.surnameOverride ?? '',
-      m.branch,
-      lin?.doiLabel ?? `Doi ${m.generation}`,
-      lin?.dongHoName ?? '',
-      tagText,
-      m.hometown ?? '',
-      m.birthPlace ?? '',
-      m.province ?? '',
-      m.burialPlace ?? '',
-      m.occupation ?? '',
-      m.careerHistory ?? '',
-      m.birthYear ? String(m.birthYear) : '',
-      m.lunarMemorialDate ?? '',
-      father?.fullName ?? '',
-      mother?.fullName ?? '',
-      phoneNorm,
-      emailNorm,
-    ].join(' ')
+  extraEmails?: string[],
+  familyRelations?: FamilySearchRelations
+): { matched: boolean; matchReason: string; score?: number; highlightTerms?: string[] } {
+  const res = evaluateMemberSmartMatch(
+    m,
+    rawQuery,
+    memberById,
+    lineageMap,
+    privatePii,
+    extraEmails,
+    familyRelations
   );
-
-  // Also allow phone digit search like "+84 901 234 567" or "0901.234.567"
-  const qDigits = normalizePhoneDigits(rawQuery);
-  const phoneDirectMatch = Boolean(qDigits.length >= 4 && phoneNorm && phoneNorm.includes(qDigits));
-
-  const allTokensMatch = phoneDirectMatch || tokens.every((tok) => haystack.includes(tok));
-  if (!allTokensMatch) return { matched: false, matchReason: '' };
-
-  // Compute helpful secondary match badge when match wasn't purely on fullName
-  const nameNorm = normalizeTextVi(m.fullName);
-  if (tokens.every((tok) => nameNorm.includes(tok))) {
-    return { matched: true, matchReason: '' };
-  }
-  if (phoneDirectMatch || (phoneNorm && tokens.some((tok) => phoneNorm.includes(tok)))) {
-    return { matched: true, matchReason: `Khớp SĐT: ${privatePii?.phone}` };
-  }
-  if (emailNorm && tokens.some((tok) => emailNorm.includes(tok))) {
-    const matchedEmail =
-      allEmails.find((em) => tokens.some((tok) => normalizeTextVi(em).includes(tok))) ?? allEmails[0];
-    return { matched: true, matchReason: `Khớp Gmail: ${matchedEmail}` };
-  }
-  if (m.otherName && tokens.some((tok) => normalizeTextVi(m.otherName).includes(tok))) {
-    return { matched: true, matchReason: `Tên khác: ${m.otherName}` };
-  }
-  if (m.occupation && tokens.some((tok) => normalizeTextVi(m.occupation).includes(tok))) {
-    return { matched: true, matchReason: `Công việc: ${m.occupation}` };
-  }
-  if (m.province && tokens.some((tok) => normalizeTextVi(m.province).includes(tok))) {
-    return { matched: true, matchReason: `Nơi ở: ${m.province}` };
-  }
-  if (father && tokens.some((tok) => normalizeTextVi(father.fullName).includes(tok))) {
-    return { matched: true, matchReason: `Con của: ${father.fullName}` };
-  }
-  if (mother && tokens.some((tok) => normalizeTextVi(mother.fullName).includes(tok))) {
-    return { matched: true, matchReason: `Con của: ${mother.fullName}` };
-  }
-  if (tagText && tokens.some((tok) => normalizeTextVi(tagText).includes(tok))) {
-    return { matched: true, matchReason: `Thẻ: ${tagText}` };
-  }
-  return { matched: true, matchReason: '' };
+  return {
+    matched: res.matched,
+    matchReason: res.matchReason,
+    score: res.score,
+    highlightTerms: res.highlightTerms,
+  };
 }
 
 export interface DirectoryFilterOutcome {
@@ -869,12 +804,18 @@ export function evaluateDirectoryFilters(
   effectiveTagMap?: Map<string, ClanTag[]>,
   myMemberId?: string,
   privatePiiMap?: Record<string, MemberPrivatePii>,
-  memberEmailsMap?: Record<string, string[]>
+  memberEmailsMap?: Record<string, string[]>,
+  marriages?: Marriage[]
 ): DirectoryFilterOutcome {
   const active = members.filter((m) => !m.isDeleted);
   const memberById = new Map(active.map((m) => [m.id, m]));
   const subTab: DirectorySubTab = filter.subTab ?? 'dinhxuan';
   const includeInLaws = Boolean(filter.includeInLaws);
+  const hasSearch = filter.search.trim().length > 0;
+  const parsedSearch = hasSearch ? parseSmartSearchQuery(filter.search) : null;
+  const familyRelations = hasSearch ? buildFamilyRelationIndex(active, marriages) : undefined;
+  const searchScoreMap = new Map<string, number>();
+  const searchMatchCache = new Map<string, boolean>();
 
   const dxBloodList = active.filter((m) => lineageMap[m.id]?.isBloodDinhXuan);
   const dxInLawsList = active.filter((m) => lineageMap[m.id]?.isInLawDinhXuan);
@@ -901,6 +842,26 @@ export function evaluateDirectoryFilters(
     return true;
   };
 
+  const evalSearch = (m: Member): boolean => {
+    if (!parsedSearch) return true;
+    const cached = searchMatchCache.get(m.id);
+    if (cached !== undefined) return cached;
+    const res = evaluateMemberSmartMatch(
+      m,
+      parsedSearch,
+      memberById,
+      lineageMap,
+      privatePiiMap?.[m.id] ?? null,
+      memberEmailsMap?.[m.id],
+      familyRelations
+    );
+    if (res.matched) {
+      searchScoreMap.set(m.id, res.score);
+    }
+    searchMatchCache.set(m.id, res.matched);
+    return res.matched;
+  };
+
   const matchesExtraAndSearch = (m: Member, applyTag = true): boolean => {
     const lin = lineageMap[m.id];
     const effGen = lin?.effectiveDoi ?? m.generation;
@@ -914,22 +875,17 @@ export function evaluateDirectoryFilters(
     if (applyTag && filter.tagId !== 'all') {
       if (!memberMatchesTag(m.id, filter.tagId, lineageMap, effectiveTagMap)) return false;
     }
-    if (filter.search.trim()) {
-      const res = matchMemberSmartSearch(
-        m,
-        filter.search,
-        memberById,
-        lineageMap,
-        privatePiiMap?.[m.id] ?? null,
-        memberEmailsMap?.[m.id]
-      );
-      if (!res.matched) return false;
-    }
+    if (parsedSearch && !evalSearch(m)) return false;
     return true;
   };
 
   const sortMembers = (list: Member[]): Member[] =>
     [...list].sort((a, b) => {
+      if (parsedSearch) {
+        const sa = searchScoreMap.get(a.id) ?? 0;
+        const sb = searchScoreMap.get(b.id) ?? 0;
+        if (sa !== sb) return sb - sa;
+      }
       const ga = lineageMap[a.id]?.effectiveDoi ?? a.generation ?? 99;
       const gb = lineageMap[b.id]?.effectiveDoi ?? b.generation ?? 99;
       if (ga !== gb) return ga - gb;
@@ -990,18 +946,8 @@ export function evaluateDirectoryFilters(
       : layer1Base;
 
   // All-tab search count for escape hatch banner
-  const allTabSearchMatchCount = filter.search.trim()
-    ? active.filter(
-        (m) =>
-          matchMemberSmartSearch(
-            m,
-            filter.search,
-            memberById,
-            lineageMap,
-            privatePiiMap?.[m.id] ?? null,
-            memberEmailsMap?.[m.id]
-          ).matched
-      ).length
+  const allTabSearchMatchCount = parsedSearch
+    ? active.filter((m) => evalSearch(m)).length
     : active.length;
 
   // 1-tap hidden tag hint (Q2): when filtering by a Tag on `dinhxuan` tab hides in-laws or maternal/other profiles
@@ -1038,3 +984,273 @@ export function evaluateDirectoryFilters(
     hiddenTagHint,
   };
 }
+
+export type AncestorBadgeTone = 'root' | 'me' | 'current' | 'near' | 'mid' | 'far' | 'account' | 'muted';
+
+export interface AncestorTitleBadge {
+  text: string;
+  tone: AncestorBadgeTone;
+  title: string;
+}
+
+export interface AncestorChainNode {
+  member: Member;
+  doiText: string;
+  years: string;
+  isCurrent: boolean;
+  isMe: boolean;
+  distFromTarget: number;
+  ancestorBadge: AncestorTitleBadge;
+}
+
+export interface AncestorChainResult {
+  nodes: AncestorChainNode[];
+  brokenNote: string;
+  clanName: string;
+}
+
+/**
+ * Port of GAS `getAncestorBadgeForChain_`:
+ * Classifies each direct ancestor relative to the viewed profile:
+ * Thủy tổ, Cha/Mẹ, Ông/Bà (Tổ), Cụ (Tằng tổ), Kỵ (Cao tổ), Cao cao tổ, Tiên tổ (-N đời).
+ */
+export function getAncestorTitleBadge(
+  dist: number,
+  member: Member | undefined,
+  lin: LineageInfo | undefined,
+  side: 'noi' | 'ngoai',
+  isPerspectiveSelf: boolean
+): AncestorTitleBadge {
+  const isFemale = member?.gender === 'female';
+  const doiNum = lin?.doi ?? member?.generation ?? null;
+  const isRootDoi1 = Boolean(member && !member.fatherId && doiNum === 1);
+  const sideTxt = side === 'ngoai' ? ' ngoại' : '';
+
+  if (dist === 0) {
+    return {
+      text: isPerspectiveSelf ? 'Tôi' : 'Đang xem',
+      tone: isPerspectiveSelf ? 'me' : 'current',
+      title: isPerspectiveSelf ? 'Hồ sơ tài khoản của bạn' : 'Hồ sơ đang xem',
+    };
+  }
+
+  if (isRootDoi1) {
+    const rankSuffix =
+      dist === 1
+        ? ' · Cha'
+        : dist === 2
+          ? ` · Ông${sideTxt}`
+          : dist === 3
+            ? ` · Cụ${sideTxt}`
+            : dist === 4
+              ? ` · Kỵ${sideTxt}`
+              : '';
+    return {
+      text: `Thủy tổ${rankSuffix}`,
+      tone: 'root',
+      title: `Cụ Thủy tổ khởi lập dòng họ (Đời 1 · cách ${dist} đời)`,
+    };
+  }
+
+  if (dist === 1) {
+    return {
+      text: side === 'ngoai' ? 'Mẹ' : isFemale ? 'Mẹ' : 'Cha',
+      tone: 'near',
+      title: 'Cách 1 đời (Phụ mẫu)',
+    };
+  }
+  if (dist === 2) {
+    return {
+      text: `${isFemale ? 'Bà' : 'Ông'}${sideTxt} (Tổ)`,
+      tone: 'near',
+      title: 'Cách 2 đời — Bậc Tổ (Tổ phụ / Tổ mẫu)',
+    };
+  }
+  if (dist === 3) {
+    return {
+      text: `Cụ${sideTxt} (Tằng tổ)`,
+      tone: 'mid',
+      title: 'Cách 3 đời — Bậc Tằng tổ (Cụ / Ông cố)',
+    };
+  }
+  if (dist === 4) {
+    return {
+      text: `Kỵ${sideTxt} (Cao tổ)`,
+      tone: 'mid',
+      title: 'Cách 4 đời — Bậc Cao tổ (Kỵ / Ông sơ)',
+    };
+  }
+  if (dist === 5) {
+    return {
+      text: `Cao cao tổ${sideTxt}`,
+      tone: 'far',
+      title: 'Cách 5 đời — Bậc Cao cao tổ',
+    };
+  }
+  return {
+    text: `Tiên tổ (-${dist} đời)`,
+    tone: 'far',
+    title: `Cách ${dist} đời — Bậc Tiên tổ (tổ tiên đời xa)`,
+  };
+}
+
+function formatChainLifespan(m: Member): string {
+  const by = getMemberBirthYear(m);
+  const dy = getMemberDeathYear(m);
+  if (!by && !dy) return '';
+  if (m.isLiving) return by ? `${by}` : '';
+  return `${by ?? '?'} – ${dy ?? '?'}`;
+}
+
+export function buildPatrilinealChainNodes(
+  memberId: string,
+  members: Member[],
+  lineageMap: Record<string, LineageInfo>,
+  options?: {
+    myMemberId?: string;
+    perspective?: 'profile' | 'me';
+    describeFromMe?: (targetId: string) => { label: string; title: string } | null;
+  }
+): AncestorChainResult {
+  const active = members.filter((m) => !m.isDeleted);
+  const memberMap = new Map(active.map((m) => [m.id, m]));
+  if (!memberId || !memberMap.has(memberId)) {
+    return { nodes: [], brokenNote: '', clanName: '' };
+  }
+
+  const myId = options?.myMemberId ?? '';
+  const perspective = myId && myId !== memberId && options?.perspective === 'me' ? 'me' : 'profile';
+
+  const reversed: Member[] = [];
+  const visited = new Set<string>();
+  let currId: string | undefined = memberId;
+  let hitCycle = false;
+
+  while (currId && memberMap.has(currId)) {
+    if (visited.has(currId)) {
+      hitCycle = true;
+      break;
+    }
+    visited.add(currId);
+    const m: Member = memberMap.get(currId)!;
+    reversed.push(m);
+    if (!m.fatherId || !memberMap.has(m.fatherId)) break;
+    currId = m.fatherId;
+  }
+
+  reversed.reverse();
+  const topMember = reversed[0];
+  const topLin = topMember ? lineageMap[topMember.id] : undefined;
+  const targetLin = lineageMap[memberId];
+
+  const nodes: AncestorChainNode[] = reversed.map((m, idx) => {
+    const lin = lineageMap[m.id];
+    const dist = reversed.length - 1 - idx;
+    const isMe = Boolean(myId && m.id === myId);
+
+    let ancestorBadge: AncestorTitleBadge;
+    if (perspective === 'me' && options?.describeFromMe) {
+      if (isMe) {
+        ancestorBadge = { text: 'Tôi', tone: 'me', title: 'Hồ sơ tài khoản của bạn' };
+      } else {
+        const desc = options.describeFromMe(m.id);
+        const doiNum = lin?.doi ?? m.generation;
+        const isRootDoi1 = !m.fatherId && doiNum === 1;
+        if (desc && desc.label) {
+          ancestorBadge = {
+            text: isRootDoi1 ? `Thủy tổ · ${desc.label}` : desc.label,
+            tone: isRootDoi1 ? 'root' : 'account',
+            title: desc.title,
+          };
+        } else if (isRootDoi1) {
+          ancestorBadge = {
+            text: 'Thủy tổ',
+            tone: 'root',
+            title: 'Cụ Thủy tổ khởi lập dòng họ (Đời 1)',
+          };
+        } else {
+          ancestorBadge = {
+            text: 'Chưa nối',
+            tone: 'muted',
+            title: 'Chưa tìm thấy đường liên kết trực tiếp với tài khoản của bạn',
+          };
+        }
+      }
+    } else {
+      ancestorBadge = getAncestorTitleBadge(dist, m, lin, 'noi', isMe && dist === 0);
+    }
+
+    const doiNum = lin?.doi ?? (m.generation > 0 ? m.generation : null);
+    return {
+      member: m,
+      doiText: doiNum !== null ? `Đời ${doiNum}` : `Bậc ${idx + 1}`,
+      years: formatChainLifespan(m),
+      isCurrent: m.id === memberId,
+      isMe,
+      distFromTarget: dist,
+      ancestorBadge,
+    };
+  });
+
+  let brokenNote = '';
+  if (hitCycle) {
+    brokenNote = 'Phát hiện vòng lặp dữ liệu thân phụ — vui lòng kiểm tra lại liên kết.';
+  } else if (topMember && !topMember.fatherId && topLin?.doi === null) {
+    brokenNote = `Chưa rõ thân phụ của ${topMember.fullName}.`;
+  }
+
+  return {
+    nodes,
+    brokenNote,
+    clanName: targetLin?.dongHoName || '',
+  };
+}
+
+export function buildMaternalChainNodes(
+  memberId: string,
+  members: Member[],
+  lineageMap: Record<string, LineageInfo>,
+  options?: {
+    myMemberId?: string;
+    perspective?: 'profile' | 'me';
+    describeFromMe?: (targetId: string) => { label: string; title: string } | null;
+  }
+): AncestorChainResult & { motherName: string } {
+  const active = members.filter((m) => !m.isDeleted);
+  const memberMap = new Map(active.map((m) => [m.id, m]));
+  const self = memberMap.get(memberId);
+  if (!self || !self.motherId || !memberMap.has(self.motherId)) {
+    return { nodes: [], brokenNote: '', clanName: '', motherName: '' };
+  }
+
+  const mother = memberMap.get(self.motherId)!;
+  const base = buildPatrilinealChainNodes(mother.id, active, lineageMap, options);
+  const myId = options?.myMemberId ?? '';
+  const perspective = myId && myId !== memberId && options?.perspective === 'me' ? 'me' : 'profile';
+  const total = base.nodes.length;
+
+  const nodes: AncestorChainNode[] = base.nodes.map((node, idx) => {
+    const distFromProfile = total - idx; // Mẹ = 1, Ông ngoại = 2, Cụ ngoại = 3, Kỵ ngoại = 4...
+    const lin = lineageMap[node.member.id];
+    const isMe = Boolean(myId && node.member.id === myId);
+    const ancestorBadge =
+      perspective === 'me'
+        ? node.ancestorBadge
+        : getAncestorTitleBadge(distFromProfile, node.member, lin, 'ngoai', isMe && distFromProfile === 0);
+
+    return {
+      ...node,
+      isCurrent: false,
+      distFromTarget: distFromProfile,
+      ancestorBadge,
+    };
+  });
+
+  return {
+    nodes,
+    brokenNote: base.brokenNote,
+    clanName: base.clanName,
+    motherName: mother.fullName,
+  };
+}
+

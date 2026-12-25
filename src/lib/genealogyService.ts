@@ -50,7 +50,14 @@ import type {
   VerificationRequest,
   VerificationStatus,
 } from '../types/genealogy';
-import { makeRoleBindingDocId, normalizeEmail } from '../utils/rbacTools';
+import {
+  buildSyntheticPhoneEmail,
+  formatVietnamPhoneDisplay,
+  makeRoleBindingDocId,
+  normalizeEmail,
+  normalizeVietnamesePhone,
+  phonesMatch,
+} from '../utils/rbacTools';
 import {
   db,
   handleFirestoreError,
@@ -198,16 +205,28 @@ export async function syncUserProfile(
   defaults?: { phone?: string; linkedMemberId?: string }
 ): Promise<void> {
   const path = `users/${user.uid}`;
+  const isPhoneOnlyUser = Boolean(user.phoneNumber && !user.emailVerified);
   try {
     const ref = doc(db, 'users', user.uid);
     const existing = await getDoc(ref);
-    const cleanDisplayName = clampString(user.displayName || user.email || 'Thành viên', 120);
+    const normalizedPhone = normalizeVietnamesePhone(defaults?.phone || user.phoneNumber || '');
+    const cleanDisplayName = clampString(
+      user.displayName ||
+        (normalizedPhone ? formatVietnamPhoneDisplay(normalizedPhone) : '') ||
+        user.email ||
+        'Thành viên',
+      120
+    );
+    const cleanEmail =
+      normalizeEmail(user.email) ||
+      (normalizedPhone ? buildSyntheticPhoneEmail(normalizedPhone) : '');
+
     if (!existing.exists()) {
       await setDoc(ref, {
         uid: user.uid,
         displayName: cleanDisplayName,
-        email: clampString(normalizeEmail(user.email), 160),
-        phone: clampString(defaults?.phone, 32),
+        email: clampString(cleanEmail, 160),
+        phone: clampString(normalizedPhone, 32),
         linkedMemberId: defaults?.linkedMemberId ? sanitizeId(defaults.linkedMemberId) : '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -219,8 +238,8 @@ export async function syncUserProfile(
         displayName: cleanDisplayName,
         updatedAt: serverTimestamp(),
       };
-      if (!existingData?.phone && defaults?.phone) {
-        patch.phone = clampString(defaults.phone, 32);
+      if (!existingData?.phone && normalizedPhone) {
+        patch.phone = clampString(normalizedPhone, 32);
       }
       if (!existingData?.linkedMemberId && defaults?.linkedMemberId) {
         patch.linkedMemberId = sanitizeId(defaults.linkedMemberId);
@@ -228,6 +247,14 @@ export async function syncUserProfile(
       await updateDoc(ref, patch);
     }
   } catch (error) {
+    // Existing firestore.rules gates /users writes on email_verified; avoid crashing phone-only logins
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (
+      isPhoneOnlyUser &&
+      (msg.includes('permission-denied') || msg.includes('missing or insufficient permissions'))
+    ) {
+      return;
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -2066,6 +2093,76 @@ export async function fetchMyRoleBindingByEmail(email: string): Promise<RoleBind
   } catch {
     return null;
   }
+}
+
+export async function fetchMyRoleBindingByPhone(phone: string): Promise<RoleBindingRecord | null> {
+  const norm = normalizeVietnamesePhone(phone);
+  if (!norm) return null;
+  try {
+    const q = query(
+      collection(db, 'roleBindings'),
+      where('phone', '==', norm),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const d = snap.docs[0];
+      const data = d.data();
+      return {
+        id: String(data.id ?? d.id),
+        email: normalizeEmail(String(data.email ?? buildSyntheticPhoneEmail(norm))),
+        phone: data.phone ? String(data.phone) : norm,
+        displayName: data.displayName ? String(data.displayName) : undefined,
+        role: parseLegacyRoleCode(data.role),
+        memberId: data.memberId ? String(data.memberId) : undefined,
+        branchScope: data.branchScope ? String(data.branchScope) : undefined,
+        status: data.status === 'revoked' ? 'revoked' : 'active',
+        note: data.note ? String(data.note) : undefined,
+        updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+        createdAt: toIsoTimestamp(data.createdAt),
+        updatedAt: toIsoTimestamp(data.updatedAt),
+      };
+    }
+    const syntheticEmail = buildSyntheticPhoneEmail(norm);
+    const docRef = doc(db, 'roleBindings', makeRoleBindingDocId(syntheticEmail));
+    const direct = await getDoc(docRef);
+    if (!direct.exists()) return null;
+    const data = direct.data();
+    if (data.phone && !phonesMatch(String(data.phone), norm)) return null;
+    return {
+      id: String(data.id ?? direct.id),
+      email: normalizeEmail(String(data.email ?? syntheticEmail)),
+      phone: data.phone ? String(data.phone) : norm,
+      displayName: data.displayName ? String(data.displayName) : undefined,
+      role: parseLegacyRoleCode(data.role),
+      memberId: data.memberId ? String(data.memberId) : undefined,
+      branchScope: data.branchScope ? String(data.branchScope) : undefined,
+      status: data.status === 'revoked' ? 'revoked' : 'active',
+      note: data.note ? String(data.note) : undefined,
+      updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+      createdAt: toIsoTimestamp(data.createdAt),
+      updatedAt: toIsoTimestamp(data.updatedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function batchImportRoleBindingsToFirestore(
+  bindings: RoleBindingRecord[],
+  adminUid: string
+): Promise<{ imported: number; failed: number }> {
+  let imported = 0;
+  let failed = 0;
+  for (const rb of bindings) {
+    try {
+      await saveRoleBindingToFirestore(rb, adminUid);
+      imported++;
+    } catch {
+      failed++;
+    }
+  }
+  return { imported, failed };
 }
 
 export async function saveRoleBindingToFirestore(

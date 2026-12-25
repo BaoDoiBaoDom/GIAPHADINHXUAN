@@ -26,10 +26,12 @@ import type {
 } from '../types/genealogy';
 import { clampString, LIMITS, sanitizeId, validateMemberInput } from './validation';
 import {
+  buildSyntheticPhoneEmail,
   isValidGmailOrEmail,
   makeRoleBindingDocId,
   normalizeEmail,
   normalizePhoneDigits,
+  normalizeVietnamesePhone,
 } from './rbacTools';
 import {
   normalizeMediaLinkInput,
@@ -714,7 +716,12 @@ export function parseSchemaV42Bundle(rawText: string): FullMigrationReport {
           isMultiSheetBundle = true;
           schemaVersion = String(parsed.schemaVersion ?? '4.2');
           rawSheets = parsed.sheets as Record<string, Record<string, unknown>[]>;
-        } else if (Array.isArray(parsed.ThanhVien)) {
+        } else if (
+          Array.isArray(parsed.ThanhVien) ||
+          Array.isArray(parsed.PhanQuyen) ||
+          Array.isArray(parsed.TaiKhoan) ||
+          Array.isArray(parsed.NguoiDung)
+        ) {
           isMultiSheetBundle = true;
           rawSheets = parsed as Record<string, Record<string, unknown>[]>;
         } else {
@@ -723,7 +730,9 @@ export function parseSchemaV42Bundle(rawText: string): FullMigrationReport {
           if (Array.isArray(single)) {
             rawSheets.ThanhVien = single;
           } else {
-            return empty('JSON không chứa khóa sheets (Schema v4.2) hoặc danh sách thành viên.');
+            return empty(
+              'JSON không chứa khóa sheets (Schema v4.2), PhanQuyen/TaiKhoan hoặc danh sách thành viên.'
+            );
           }
         }
       }
@@ -1125,8 +1134,25 @@ export function parseSchemaV42Bundle(rawText: string): FullMigrationReport {
   const seenRoleEmails = new Set<string>();
   rawRoleRows.forEach((row) => {
     const rawEmail = pickField(row, ['Email', 'Gmail', 'email', 'gmail', 'TaiKhoan']);
-    const cleanEmail = normalizeEmail(String(rawEmail ?? ''));
-    if (!cleanEmail || !isValidGmailOrEmail(cleanEmail) || seenRoleEmails.has(cleanEmail)) return;
+    const rawPhoneEarly = pickField(row, [
+      'SoDienThoai',
+      'DienThoai',
+      'SoDT',
+      'SDT',
+      'SĐT',
+      'phone',
+      'Phone',
+    ]);
+    const normalizedPhoneEarly = normalizeVietnamesePhone(String(rawPhoneEarly ?? ''));
+    let cleanEmail = normalizeEmail(String(rawEmail ?? ''));
+    if (!cleanEmail || !isValidGmailOrEmail(cleanEmail)) {
+      if (normalizedPhoneEarly && normalizedPhoneEarly.replace(/\D/g, '').length >= 9) {
+        cleanEmail = buildSyntheticPhoneEmail(normalizedPhoneEarly);
+      } else {
+        return;
+      }
+    }
+    if (seenRoleEmails.has(cleanEmail)) return;
     seenRoleEmails.add(cleanEmail);
 
     const rawRole = String(

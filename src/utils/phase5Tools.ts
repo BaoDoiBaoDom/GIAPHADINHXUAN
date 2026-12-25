@@ -7,10 +7,16 @@ import type {
   Marriage,
   MediaItem,
   Member,
+  MemberPrivatePii,
   TagAssignment,
 } from '../types/genealogy';
 import { buildEffectiveTagMap, normalizeVietnamese } from './genealogy';
 import { computeLineageAndTagsMap, evaluateDirectoryFilters } from './lineage';
+import {
+  buildFamilyRelationIndex,
+  evaluateMemberSmartMatch,
+  parseSmartSearchQuery,
+} from './smartSearch';
 import { computeTreeV2Layout, type TreeV2LayoutResult } from './treeV2';
 import { analyzeKinshipV6 } from './kinship';
 import { runGenealogyHealthCheck } from './phase3Tools';
@@ -196,6 +202,8 @@ export interface CommandPaletteItem {
   title: string;
   subtitle: string;
   badge?: string;
+  matchReason?: string;
+  highlightTerms?: string[];
   score: number;
 }
 
@@ -206,7 +214,11 @@ export function searchGlobalCommandPalette(
   chronicles: ChronicleChapter[],
   lineageMap?: Record<string, LineageInfo>,
   limit = 14,
-  memberEmailsMap?: Record<string, string[]>
+  memberEmailsMap?: Record<string, string[]>,
+  options?: {
+    marriages?: Marriage[];
+    privatePiiMap?: Record<string, MemberPrivatePii>;
+  }
 ): CommandPaletteItem[] {
   const activeMembers = members.filter((m) => !m.isDeleted);
   const qNorm = normalizeVietnamese(query.trim());
@@ -256,57 +268,38 @@ export function searchGlobalCommandPalette(
     return [...quickMembers, ...quickEvents, ...quickChronicles].slice(0, limit);
   }
 
+  const parsed = parseSmartSearchQuery(query);
+  const memberById = new Map(activeMembers.map((m) => [m.id, m]));
+  const familyRelations = buildFamilyRelationIndex(activeMembers, options?.marriages);
+  const safeLineageMap = lineageMap ?? {};
   const tokens = qNorm.split(/\s+/).filter(Boolean);
   const results: CommandPaletteItem[] = [];
 
   for (const m of activeMembers) {
-    const doi = lineageMap?.[m.id]?.doiLabel ?? `Đời ${m.generation}`;
-    const nameNorm = normalizeVietnamese(m.fullName);
-    const idNorm = normalizeVietnamese(m.id);
-    const emails = memberEmailsMap?.[m.id] ?? [];
-    const emailsNorm = normalizeVietnamese(emails.join(' '));
-    const haystack = normalizeVietnamese(
-      [
-        m.fullName,
-        m.otherName ?? '',
-        m.id,
-        m.branch,
-        doi,
-        m.birthYear ? String(m.birthYear) : '',
-        m.deathYear ? String(m.deathYear) : '',
-        m.province ?? '',
-        m.hometown ?? '',
-        m.birthPlace ?? '',
-        m.occupation ?? '',
-        emails.join(' '),
-      ].join(' ')
+    const res = evaluateMemberSmartMatch(
+      m,
+      parsed,
+      memberById,
+      safeLineageMap,
+      options?.privatePiiMap?.[m.id] ?? null,
+      memberEmailsMap?.[m.id],
+      familyRelations
     );
+    if (!res.matched) continue;
 
-    if (!tokens.every((t) => haystack.includes(t))) continue;
-
-    const matchedEmail =
-      emailsNorm && tokens.some((t) => emailsNorm.includes(t))
-        ? emails.find((em) => tokens.some((t) => normalizeVietnamese(em).includes(t)))
-        : undefined;
-
-    let score = 50;
-    if (nameNorm === qNorm || idNorm === qNorm) score = 120;
-    else if (matchedEmail && normalizeVietnamese(matchedEmail) === qNorm) score = 115;
-    else if (nameNorm.startsWith(qNorm)) score = 100;
-    else if (nameNorm.includes(qNorm)) score = 85;
-    else if (matchedEmail) score = 82;
-    else if (idNorm.includes(qNorm)) score = 75;
-
+    const doi = safeLineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
     results.push({
       id: `cmd-m-${m.id}`,
       category: 'member',
       targetId: m.id,
       title: m.fullName,
       subtitle: `${doi} · ${m.branch}${m.birthYear ? ` · ${m.birthYear}` : ''}${
-        matchedEmail ? ` · Gmail: ${matchedEmail}` : m.province ? ` · ${m.province}` : ''
+        m.province ? ` · ${m.province}` : ''
       }`,
       badge: m.id,
-      score,
+      matchReason: res.matchReason || undefined,
+      highlightTerms: res.highlightTerms,
+      score: res.score,
     });
   }
 

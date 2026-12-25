@@ -1,8 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
-  doc,
-  getDocFromServer,
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
@@ -11,6 +9,12 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+if (!firebaseConfig?.projectId || !firebaseConfig?.apiKey || !firebaseConfig?.authDomain) {
+  console.error(
+    'Thiếu cấu hình Firebase bắt buộc trong firebase-applet-config.json (projectId / apiKey / authDomain).'
+  );
+}
+
 const app = initializeApp(firebaseConfig);
 
 function createPersistentFirestore(): Firestore {
@@ -18,6 +22,7 @@ function createPersistentFirestore(): Firestore {
     return initializeFirestore(
       app,
       {
+        experimentalAutoDetectLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -32,6 +37,7 @@ function createPersistentFirestore(): Firestore {
 
 export const db: Firestore = createPersistentFirestore();
 export const auth = getAuth(app);
+auth.languageCode = 'vi';
 export const googleProvider = new GoogleAuthProvider();
 
 export {
@@ -57,6 +63,7 @@ export interface FirestoreErrorInfo {
   authInfo: {
     userId?: string | null;
     email?: string | null;
+    phoneNumber?: string | null;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
     tenantId?: string | null;
@@ -99,7 +106,28 @@ export function formatFriendlyCloudError(error: unknown, fallbackMessage?: strin
       typeof window !== 'undefined' && window.location?.hostname
         ? window.location.hostname
         : 'tên miền hiện tại';
-    return `Tên miền "${host}" chưa được cấp phép đăng nhập Google. Vui lòng thêm "${host}" vào Firebase Console → Authentication → Settings → Authorized domains.`;
+    return `Tên miền "${host}" chưa được cấp phép đăng nhập. Vui lòng thêm "${host}" vào Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (lower.includes('auth/operation-not-allowed')) {
+    return 'Đăng nhập bằng Số điện thoại (SMS OTP) chưa được bật trên dự án Firebase. Quản trị viên cần vào Firebase Console → Authentication → Sign-in method → bật "Phone".';
+  }
+  if (lower.includes('auth/billing-not-enabled')) {
+    return 'Dự án Firebase cần kích hoạt gói Blaze (hoặc thêm số điện thoại thử nghiệm trong Firebase Console → Authentication → Sign-in method → Phone) để gửi tin nhắn SMS OTP thực tế.';
+  }
+  if (lower.includes('auth/invalid-phone-number')) {
+    return 'Số điện thoại không đúng định dạng. Vui lòng nhập số di động Việt Nam (ví dụ: 0912 345 678) hoặc kèm mã quốc gia (+84...).';
+  }
+  if (lower.includes('auth/invalid-verification-code')) {
+    return 'Mã xác nhận 6 số không đúng. Vui lòng kiểm tra lại tin nhắn SMS và nhập chính xác 6 chữ số.';
+  }
+  if (lower.includes('auth/code-expired')) {
+    return 'Mã xác nhận SMS đã hết hạn. Vui lòng bấm "Gửi lại mã" để nhận mã mới.';
+  }
+  if (lower.includes('auth/too-many-requests') || lower.includes('auth/quota-exceeded')) {
+    return 'Số điện thoại này vừa yêu cầu gửi mã quá nhiều lần. Vui lòng đợi vài phút rồi thử lại.';
+  }
+  if (lower.includes('auth/captcha-check-failed')) {
+    return 'Xác minh bảo mật reCAPTCHA chưa thành công. Vui lòng tải lại trang hoặc thử bấm gửi mã lại.';
   }
   if (lower.includes('auth/popup-blocked')) {
     return 'Trình duyệt đang chặn cửa sổ đăng nhập Google. Vui lòng cho phép pop-up cho trang này rồi bấm Đăng nhập lại.';
@@ -108,7 +136,7 @@ export function formatFriendlyCloudError(error: unknown, fallbackMessage?: strin
     return 'Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.';
   }
   if (lower.includes('auth/network-request-failed')) {
-    return 'Mất kết nối mạng khi đăng nhập Google. Vui lòng kiểm tra Wi-Fi/4G và thử lại.';
+    return 'Mất kết nối mạng khi đăng nhập. Vui lòng kiểm tra Wi-Fi/4G và thử lại.';
   }
 
   let pathSuffix = '';
@@ -151,6 +179,7 @@ export function handleFirestoreError(
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
+      phoneNumber: auth.currentUser?.phoneNumber,
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
@@ -166,15 +195,3 @@ export function handleFirestoreError(
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
-
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-
-testConnection();

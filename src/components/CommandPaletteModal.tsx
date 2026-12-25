@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Calendar,
+  Clock,
   CornerDownLeft,
   GitBranch,
+  History,
   Search,
   User as UserIcon,
   X,
@@ -12,19 +14,25 @@ import type {
   ChronicleChapter,
   ClanEvent,
   LineageInfo,
+  Marriage,
   Member,
+  MemberPrivatePii,
 } from '../types/genealogy';
 import {
   searchGlobalCommandPalette,
   type CommandPaletteItem,
 } from '../utils/phase5Tools';
+import { getRecentSearches, saveRecentSearch } from '../utils/smartSearch';
+import { HighlightedText } from './HighlightedText';
 
 interface CommandPaletteModalProps {
   members: Member[];
+  marriages?: Marriage[];
   events: ClanEvent[];
   chronicles: ChronicleChapter[];
   lineageMap: Record<string, LineageInfo>;
   memberEmailsMap?: Record<string, string[]>;
+  privatePiiMap?: Record<string, MemberPrivatePii>;
   onSelectMember: (memberId: string) => void;
   onOpenMemberTree: (memberId: string) => void;
   onOpenEvents: () => void;
@@ -34,10 +42,12 @@ interface CommandPaletteModalProps {
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   members,
+  marriages,
   events,
   chronicles,
   lineageMap,
   memberEmailsMap,
+  privatePiiMap,
   onSelectMember,
   onOpenMemberTree,
   onOpenEvents,
@@ -46,6 +56,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => getRecentSearches());
   const inputRef = useRef<HTMLInputElement>(null);
 
   const items = useMemo(
@@ -57,9 +68,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         chronicles,
         lineageMap,
         14,
-        memberEmailsMap
+        memberEmailsMap,
+        { marriages, privatePiiMap }
       ),
-    [query, members, events, chronicles, lineageMap, memberEmailsMap]
+    [query, members, marriages, events, chronicles, lineageMap, memberEmailsMap, privatePiiMap]
   );
 
   useEffect(() => {
@@ -71,6 +83,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, []);
 
   const triggerItem = (item: CommandPaletteItem) => {
+    if (query.trim()) {
+      setRecentSearches(saveRecentSearch(query));
+    }
     if (item.category === 'member') {
       onSelectMember(item.targetId);
     } else if (item.category === 'event') {
@@ -129,7 +144,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Tìm nhanh thành viên, Gmail, mã hồ sơ, ngày giỗ hoặc chương sử tộc..."
+            placeholder='Tìm tên, viết tắt, "đời 5", "vợ...", SĐT, Gmail, ngày giỗ...'
             aria-label="Ô tìm nhanh toàn phả hệ"
             className="flex-1 bg-transparent text-sm sm:text-base text-stone-900 placeholder:text-stone-400 focus:outline-none"
           />
@@ -153,6 +168,27 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           </button>
         </div>
 
+        {/* Recent Searches Strip (when empty) */}
+        {!query.trim() && recentSearches.length > 0 && (
+          <div className="px-4 sm:px-5 py-2.5 bg-[#FAF8F4] border-b border-[#EFECE4] flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-500 mr-1">
+              <History className="w-3 h-3" aria-hidden="true" />
+              Gần đây:
+            </span>
+            {recentSearches.map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setQuery(item)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-[#E6E1D6] text-[11.5px] text-stone-700 hover:border-emerald-900/40 cursor-pointer"
+              >
+                <Clock className="w-2.5 h-2.5 text-stone-400" aria-hidden="true" />
+                <span>{item}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Result List */}
         <div className="max-h-[60vh] overflow-y-auto divide-y divide-[#EFECE4]">
           {items.length === 0 ? (
@@ -161,7 +197,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 Không tìm thấy mục phù hợp với “{query}”
               </p>
               <p className="text-xs text-stone-500">
-                Thử gõ không dấu (ví dụ: “Dinh Xuan Minh”, “DX-03”, “Gio To”, “Nam Dan”).
+                Thử gõ không dấu, viết tắt (“dxt”), “đời 5”, “con ông...”, “vợ...”, “1980-1990” hoặc “giỗ 15/8”.
               </p>
             </div>
           ) : (
@@ -197,10 +233,20 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                         <BookOpen className="w-4 h-4" aria-hidden="true" />
                       )}
                     </span>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-stone-900 truncate">
-                        {item.title}
-                      </p>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <p className="text-sm font-semibold text-stone-900 truncate">
+                          <HighlightedText
+                            text={item.title}
+                            query={item.highlightTerms && item.highlightTerms.length > 0 ? item.highlightTerms : query}
+                          />
+                        </p>
+                        {item.matchReason && (
+                          <span className="shrink-0 max-w-[190px] truncate px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200/70 text-[10.5px] font-medium text-sky-900">
+                            {item.matchReason}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-stone-500 truncate">{item.subtitle}</p>
                     </div>
                   </button>

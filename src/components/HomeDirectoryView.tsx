@@ -2,9 +2,12 @@ import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Clock,
   GitBranch,
+  History,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Table2,
   X,
 } from 'lucide-react';
@@ -13,17 +16,29 @@ import type {
   DirectorySubTab,
   Gender,
   LineageInfo,
+  Marriage,
   Member,
   MemberFilter,
   MemberPrivatePii,
 } from '../types/genealogy';
 import { formatLunarShort } from '../utils/alerts';
 import { getActiveMembers } from '../utils/genealogy';
-import { evaluateDirectoryFilters, matchMemberSmartSearch } from '../utils/lineage';
+import { evaluateDirectoryFilters } from '../utils/lineage';
+import {
+  buildFamilyRelationIndex,
+  buildSmartQuickChips,
+  evaluateMemberSmartMatch,
+  formatParentSummaryLine,
+  getRecentSearches,
+  parseSmartSearchQuery,
+  saveRecentSearch,
+} from '../utils/smartSearch';
+import { HighlightedText } from './HighlightedText';
 import { MemberAvatar } from './MemberAvatar';
 
 interface HomeDirectoryViewProps {
   members: Member[];
+  marriages?: Marriage[];
   tags: ClanTag[];
   effectiveTagMap: Map<string, ClanTag[]>;
   lineageMap: Record<string, LineageInfo>;
@@ -41,6 +56,7 @@ const PAGE_SIZE = 36;
 
 export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
   members,
+  marriages,
   tags,
   effectiveTagMap,
   lineageMap,
@@ -56,10 +72,17 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showGenTable, setShowGenTable] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
+  const [activeSuggestIdx, setActiveSuggestIdx] = useState(-1);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => getRecentSearches());
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const activeMembers = useMemo(() => getActiveMembers(members), [members]);
   const memberById = useMemo(() => new Map(activeMembers.map((m) => [m.id, m])), [activeMembers]);
+  const familyRelations = useMemo(
+    () => buildFamilyRelationIndex(activeMembers, marriages),
+    [activeMembers, marriages]
+  );
+  const quickChips = useMemo(() => buildSmartQuickChips(activeMembers), [activeMembers]);
 
   const subTab: DirectorySubTab = filter.subTab ?? 'dinhxuan';
   const includeInLaws = Boolean(filter.includeInLaws);
@@ -129,7 +152,8 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
         effectiveTagMap,
         myMemberId,
         privatePiiMap,
-        memberEmailsMap
+        memberEmailsMap,
+        marriages
       ),
     [
       activeMembers,
@@ -141,6 +165,7 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
       myMemberId,
       privatePiiMap,
       memberEmailsMap,
+      marriages,
     ]
   );
 
@@ -150,25 +175,52 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
   );
   const remainingCount = Math.max(0, outcome.finalMembers.length - visibleMembers.length);
 
+  const parsedSearchQuery = useMemo(
+    () => parseSmartSearchQuery(filter.search),
+    [filter.search]
+  );
+
+  useEffect(() => {
+    setActiveSuggestIdx(-1);
+  }, [filter.search]);
+
   const searchSuggestions = useMemo(() => {
     const q = filter.search.trim();
     if (!q || !searchFocused) return [];
-    const hits: Array<{ member: Member; matchReason: string }> = [];
+    const hits: Array<{
+      member: Member;
+      matchReason: string;
+      highlightTerms: string[];
+      score: number;
+    }> = [];
     for (const m of activeMembers) {
-      const res = matchMemberSmartSearch(
+      const res = evaluateMemberSmartMatch(
         m,
-        q,
+        parsedSearchQuery,
         memberById,
         lineageMap,
         privatePiiMap?.[m.id] ?? null,
-        memberEmailsMap?.[m.id]
+        memberEmailsMap?.[m.id],
+        familyRelations
       );
       if (res.matched) {
-        hits.push({ member: m, matchReason: res.matchReason });
-        if (hits.length >= 6) break;
+        hits.push({
+          member: m,
+          matchReason: res.matchReason,
+          highlightTerms: res.highlightTerms,
+          score: res.score,
+        });
       }
     }
-    return hits;
+    return hits
+      .sort(
+        (a, b) =>
+          b.score - a.score ||
+          (lineageMap[a.member.id]?.effectiveDoi ?? a.member.generation) -
+            (lineageMap[b.member.id]?.effectiveDoi ?? b.member.generation) ||
+          a.member.fullName.localeCompare(b.member.fullName, 'vi')
+      )
+      .slice(0, 8);
   }, [
     filter.search,
     searchFocused,
@@ -177,7 +229,37 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
     lineageMap,
     privatePiiMap,
     memberEmailsMap,
+    familyRelations,
+    parsedSearchQuery,
   ]);
+
+  const handleSelectSuggestion = (memberId: string) => {
+    if (filter.search.trim()) {
+      setRecentSearches(saveRecentSearch(filter.search));
+    }
+    setSearchFocused(false);
+    onSelectProfile(memberId);
+  };
+
+  const handleDirSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      setSearchFocused(false);
+      e.currentTarget.blur();
+      return;
+    }
+    if (searchSuggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveSuggestIdx((idx) => (idx + 1) % searchSuggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveSuggestIdx((idx) => (idx <= 0 ? searchSuggestions.length - 1 : idx - 1));
+    } else if (e.key === 'Enter' && activeSuggestIdx >= 0) {
+      e.preventDefault();
+      const chosen = searchSuggestions[activeSuggestIdx];
+      if (chosen) handleSelectSuggestion(chosen.member.id);
+    }
+  };
 
   const advancedActiveCount =
     (filter.tagId !== 'all' ? 1 : 0) +
@@ -377,7 +459,7 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
         <div className="md:col-span-5 relative">
           <label htmlFor="member-search" className="sr-only">
-            Tìm kiếm trong danh bạ
+            Tìm kiếm thông minh trong danh bạ
           </label>
           <Search
             className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -385,44 +467,139 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
           />
           <input
             id="member-search"
-            type="search"
+            type="text"
+            enterKeyHint="search"
+            autoComplete="off"
             value={filter.search}
             onFocus={() => setSearchFocused(true)}
             onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
-            onChange={(e) => onFilterChange({ ...filter, search: e.target.value })}
-            placeholder="Lọc theo họ tên, Gmail, cha mẹ, năm sinh, quê quán..."
-            className="w-full min-h-[42px] pl-10 pr-4 py-2 rounded-xl bg-white border border-[#DCD6CA] text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-emerald-900"
+            onKeyDown={handleDirSearchKeyDown}
+            onChange={(e) => {
+              onFilterChange({ ...filter, search: e.target.value });
+              setSearchFocused(true);
+            }}
+            placeholder='Tìm tên, viết tắt, "đời 5", "vợ...", SĐT, Gmail...'
+            className="w-full min-h-[42px] pl-10 pr-9 py-2 rounded-xl bg-white border border-[#DCD6CA] text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-emerald-900"
           />
+          {filter.search && (
+            <button
+              type="button"
+              onClick={() => onFilterChange({ ...filter, search: '' })}
+              aria-label="Xóa từ khóa lọc"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center text-stone-400 hover:text-stone-700 hover:bg-stone-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
 
+          {/* Empty Focus: Recent searches & smart quick chips */}
+          {searchFocused && !filter.search.trim() && (
+            <div className="absolute left-0 right-0 top-full mt-1.5 z-20 bg-white border border-[#DCD6CA] rounded-xl shadow-lg p-3 space-y-2.5">
+              {recentSearches.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[10.5px] font-semibold uppercase tracking-wider text-stone-500 inline-flex items-center gap-1">
+                    <History className="w-3 h-3" aria-hidden="true" />
+                    <span>Gần đây</span>
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {recentSearches.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          onFilterChange({ ...filter, search: item });
+                          setSearchFocused(false);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#E6E1D6] bg-[#FAF8F4] text-xs text-stone-700 hover:border-emerald-900/40 cursor-pointer"
+                      >
+                        <Clock className="w-3 h-3 text-stone-400" aria-hidden="true" />
+                        <span>{item}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <p className="text-[10.5px] font-semibold uppercase tracking-wider text-stone-500 inline-flex items-center gap-1">
+                  <Sparkles className="w-3 h-3 text-emerald-900" aria-hidden="true" />
+                  <span>Gợi ý lọc nhanh</span>
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {quickChips.slice(0, 5).map((chip) => (
+                    <button
+                      key={chip.query}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        onFilterChange({ ...filter, search: chip.query });
+                        setRecentSearches(saveRecentSearch(chip.query));
+                        setSearchFocused(false);
+                      }}
+                      className="px-2 py-1 rounded-md border border-[#E6E1D6] bg-white text-xs text-stone-700 hover:bg-emerald-950/[0.04] hover:border-emerald-900/40 cursor-pointer"
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Relevance-Ranked Smart Suggestions Dropdown */}
           {searchSuggestions.length > 0 && (
             <div
               role="listbox"
               aria-label="Gợi ý nhanh"
-              className="absolute left-0 right-0 top-full mt-1.5 z-20 bg-white border border-[#DCD6CA] rounded-xl shadow-lg overflow-hidden divide-y divide-[#EFECE4]"
+              className="absolute left-0 right-0 top-full mt-1.5 z-20 bg-white border border-[#DCD6CA] rounded-xl shadow-lg overflow-hidden divide-y divide-[#EFECE4] max-h-80 overflow-y-auto"
             >
-              {searchSuggestions.map(({ member, matchReason }) => {
+              {searchSuggestions.map(({ member, matchReason, highlightTerms }, idx) => {
                 const doiLabel = lineageMap[member.id]?.doiLabel ?? `Đời ${member.generation}`;
+                const parentLine = formatParentSummaryLine(member, memberById);
+                const isActive = idx === activeSuggestIdx;
                 return (
                   <div
                     key={member.id}
-                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-[#FAF8F4]"
+                    onMouseEnter={() => setActiveSuggestIdx(idx)}
+                    className={`flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors ${
+                      isActive ? 'bg-emerald-50/75' : 'hover:bg-[#FAF8F4]'
+                    }`}
                   >
                     <button
                       type="button"
                       onMouseDown={(e) => {
                         e.preventDefault();
-                        onSelectProfile(member.id);
+                        handleSelectSuggestion(member.id);
                       }}
                       className="flex items-center gap-2.5 text-left min-w-0 flex-1 cursor-pointer"
                     >
                       <MemberAvatar member={member} size="sm" />
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-stone-900 truncate">
-                          {member.fullName}
-                        </p>
-                        <p className="text-xs text-stone-500 truncate">
-                          {doiLabel} · {member.branch}
-                          {matchReason ? ` · ${matchReason}` : ''}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-sm font-semibold text-stone-900 truncate">
+                            <HighlightedText
+                              text={member.fullName}
+                              query={highlightTerms.length > 0 ? highlightTerms : parsedSearchQuery.textTokens}
+                            />
+                          </span>
+                          {member.id === myMemberId && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-900 text-white shrink-0">
+                              Tôi
+                            </span>
+                          )}
+                          <span className="text-[10.5px] font-medium text-amber-900 shrink-0">
+                            {doiLabel}
+                          </span>
+                        </div>
+                        {matchReason && (
+                          <p className="text-[11px] font-medium text-sky-900 truncate">
+                            {matchReason}
+                          </p>
+                        )}
+                        <p className="text-[11.5px] text-stone-500 truncate tabular-nums">
+                          {parentLine ? `${parentLine} · ` : ''}
+                          {member.birthYear ? `SN ${member.birthYear}` : member.branch}
+                          {member.province ? ` · ${member.province}` : ''}
                         </p>
                       </div>
                     </button>
@@ -439,6 +616,19 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {filter.search.trim() && parsedSearchQuery.chips.length > 0 && !searchFocused && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px]">
+              {parsedSearchQuery.chips.map((chip, idx) => (
+                <span
+                  key={`${chip.kind}-${idx}`}
+                  className="px-1.5 py-0.5 rounded bg-emerald-950/[0.06] text-emerald-950 font-medium"
+                >
+                  {chip.label}
+                </span>
+              ))}
             </div>
           )}
         </div>

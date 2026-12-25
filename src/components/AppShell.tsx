@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import type { ActiveTab, Member, UserRoleTier } from '../types/genealogy';
 import { formatRoleTierLabel } from '../utils/syncEngine';
+import { formatVietnamPhoneDisplay, isSyntheticPhoneEmail } from '../utils/rbacTools';
 import type { A11yConfig } from './AccessibilityModal';
 import { ClanEmblem } from './ClanEmblem';
 import { PWAInstallButton } from './PWAControls';
@@ -618,8 +619,15 @@ export const AppShell: React.FC<AppShellProps> = ({
                         {userInitials}
                       </span>
                     )}
-                    <span className="hidden sm:inline font-medium max-w-[110px] truncate">
-                      {verifiedMember?.fullName || user?.displayName || user?.email?.split('@')[0]}
+                    <span className="hidden sm:inline font-medium max-w-[125px] truncate">
+                      {verifiedMember?.fullName ||
+                        user?.displayName ||
+                        (user?.phoneNumber
+                          ? formatVietnamPhoneDisplay(user.phoneNumber)
+                          : undefined) ||
+                        (user?.email && !isSyntheticPhoneEmail(user.email)
+                          ? user.email.split('@')[0]
+                          : 'Thành viên')}
                     </span>
                     <span
                       className={`hidden md:inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold border ${ROLE_PILL_STYLE[roleTier]}`}
@@ -650,7 +658,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                             </span>
                           </div>
                           <p className="text-xs text-stone-600 leading-relaxed">
-                            Đăng nhập bằng tài khoản Google để xem &amp; quản lý Trang Hồ sơ cá nhân, tùy chỉnh trang chủ và xem tư liệu nội bộ dòng họ.
+                            Đăng nhập bằng <strong>Số điện thoại (tin nhắn SMS)</strong> hoặc{' '}
+                            <strong>tài khoản Google</strong> để xem Trang Hồ sơ cá nhân, lịch giỗ 5 đời và tư liệu nội bộ dòng họ.
                           </p>
                         </div>
                         <button
@@ -658,10 +667,12 @@ export const AppShell: React.FC<AppShellProps> = ({
                           disabled={authBusy}
                           onClick={handleSignInClick}
                           data-testid="popover-google-signin-btn"
-                          className="w-full min-h-[40px] px-4 rounded-xl bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
+                          className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60 inline-flex items-center justify-center gap-2 cursor-pointer"
                         >
                           <LogIn className="w-4 h-4" aria-hidden="true" />
-                          <span>{authBusy ? 'Đang kết nối Google...' : 'Đăng nhập bằng Google'}</span>
+                          <span>
+                            {authBusy ? 'Đang mở đăng nhập...' : 'Đăng nhập bằng SĐT hoặc Google'}
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -692,10 +703,18 @@ export const AppShell: React.FC<AppShellProps> = ({
                           )}
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <p className="text-sm font-semibold text-stone-900 truncate">
-                              {user?.displayName || 'Thành viên dòng họ'}
+                              {verifiedMember?.fullName ||
+                                user?.displayName ||
+                                (user?.phoneNumber
+                                  ? formatVietnamPhoneDisplay(user.phoneNumber)
+                                  : 'Thành viên dòng họ')}
                             </p>
                             <p className="text-[11px] font-mono text-stone-500 truncate">
-                              {user?.email}
+                              {user?.email && !isSyntheticPhoneEmail(user.email)
+                                ? user.email
+                                : user?.phoneNumber
+                                  ? `SĐT: ${formatVietnamPhoneDisplay(user.phoneNumber)}`
+                                  : 'Đã xác thực'}
                             </p>
                             <div className="pt-1 flex flex-wrap items-center gap-1.5">
                               <span

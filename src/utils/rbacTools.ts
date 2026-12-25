@@ -466,6 +466,8 @@ export function normalizeRoleTo4Tier(role?: LegacyRoleCode | string): UserRoleTi
   return 'guest';
 }
 
+export const SYNTHETIC_PHONE_EMAIL_DOMAIN = '@phone.tocpha.local';
+
 export function normalizeEmail(raw?: string | null): string {
   return String(raw ?? '').trim().toLowerCase();
 }
@@ -474,17 +476,112 @@ export function normalizePhoneDigits(raw?: string | null): string {
   return String(raw ?? '').replace(/[^0-9+]/g, '').trim();
 }
 
+/**
+ * Normalizes a Vietnamese phone number to local 0xxxxxxxxx format when applicable
+ * (e.g. "+84 912 345 678", "84912345678", "0912.345.678" -> "0912345678").
+ * Preserves international E.164 numbers for overseas relatives (e.g. "+14085551234").
+ */
+export function normalizeVietnamesePhone(raw?: string | null): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  const hasLeadingPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+
+  // Vietnam country code (+84 or 84 followed by 9-10 local digits)
+  if (digits.startsWith('84') && digits.length >= 11 && digits.length <= 12) {
+    return `0${digits.slice(2)}`;
+  }
+  // Already local Vietnamese format (0 followed by 8-10 digits)
+  if (digits.startsWith('0') && digits.length >= 9 && digits.length <= 11) {
+    return digits;
+  }
+  // 9-digit mobile entered without leading 0 (e.g., "912345678")
+  if (!hasLeadingPlus && digits.length === 9 && /^[35789]/.test(digits)) {
+    return `0${digits}`;
+  }
+  return hasLeadingPlus ? `+${digits}` : digits;
+}
+
+/**
+ * Converts a user-entered Vietnamese or international phone number to Firebase E.164 format.
+ * Returns empty string if the input is not a plausible phone number.
+ */
+export function toE164VietnamPhone(raw?: string | null): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  const hasLeadingPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 9 || digits.length > 15) return '';
+
+  if (digits.startsWith('84') && digits.length >= 11 && digits.length <= 12) {
+    return `+${digits}`;
+  }
+  if (digits.startsWith('0') && digits.length >= 9 && digits.length <= 11) {
+    return `+84${digits.slice(1)}`;
+  }
+  if (!hasLeadingPlus && digits.length === 9 && /^[35789]/.test(digits)) {
+    return `+84${digits}`;
+  }
+  if (hasLeadingPlus && digits.length >= 10 && digits.length <= 15) {
+    return `+${digits}`;
+  }
+  return '';
+}
+
+/**
+ * Formats a Vietnamese phone number with clear spaces for elderly legibility:
+ * "+84912345678" / "0912345678" -> "0912 345 678".
+ */
+export function formatVietnamPhoneDisplay(raw?: string | null): string {
+  const norm = normalizeVietnamesePhone(raw);
+  if (!norm) return '';
+  if (norm.startsWith('0') && norm.length === 10) {
+    return `${norm.slice(0, 4)} ${norm.slice(4, 7)} ${norm.slice(7)}`;
+  }
+  if (norm.startsWith('0') && norm.length === 11) {
+    return `${norm.slice(0, 4)} ${norm.slice(4, 7)} ${norm.slice(7)}`;
+  }
+  return norm;
+}
+
+export function buildSyntheticPhoneEmail(phone: string): string {
+  const norm = normalizeVietnamesePhone(phone).replace(/[^0-9]/g, '');
+  if (!norm) return '';
+  return `sdt.${norm}${SYNTHETIC_PHONE_EMAIL_DOMAIN}`;
+}
+
+export function isSyntheticPhoneEmail(email?: string | null): boolean {
+  const norm = normalizeEmail(email);
+  return Boolean(norm && norm.endsWith(SYNTHETIC_PHONE_EMAIL_DOMAIN));
+}
+
+export function phonesMatch(a?: string | null, b?: string | null): boolean {
+  const na = normalizeVietnamesePhone(a);
+  const nb = normalizeVietnamesePhone(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const da = na.replace(/\D/g, '');
+  const db = nb.replace(/\D/g, '');
+  return Boolean(da && db && da === db);
+}
+
 export function isValidGmailOrEmail(raw: string): boolean {
   const clean = normalizeEmail(raw);
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean);
 }
 
 /**
- * Generates a deterministic Firestore-safe document ID for `/roleBindings/{id}` from an email address.
+ * Generates a deterministic Firestore-safe document ID for `/roleBindings/{id}`
+ * from an email address or a phone-only synthetic email.
  */
-export function makeRoleBindingDocId(email: string): string {
-  const clean = normalizeEmail(email);
+export function makeRoleBindingDocId(emailOrPhone: string): string {
+  const clean = normalizeEmail(emailOrPhone);
   if (!clean) return `rb_${Date.now()}`;
+  if (isSyntheticPhoneEmail(clean)) {
+    const digits = clean.slice(0, clean.indexOf('@')).replace(/[^0-9]/g, '');
+    if (digits) return `rb_sdt_${digits}`.slice(0, 64);
+  }
   const safe = clean.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
   return `rb_${safe}`.slice(0, 64);
 }
@@ -785,18 +882,27 @@ export function buildUnifiedAccountDirectory(params: {
   }
 
   const bindingByEmail = new Map<string, RoleBindingRecord>();
+  const bindingByPhone = new Map<string, RoleBindingRecord>();
   for (const rb of roleBindings) {
     const em = normalizeEmail(rb.email);
     if (em) bindingByEmail.set(em, rb);
+    const normPhone = normalizeVietnamesePhone(rb.phone);
+    if (normPhone) bindingByPhone.set(normPhone, rb);
   }
 
   const rowsByKey = new Map<string, UnifiedAccountRow>();
+  const matchedBindingIds = new Set<string>();
 
   // 1. Signed-in /users records
   for (const acc of userAccounts) {
     const em = normalizeEmail(acc.email);
-    const key = em || `uid:${acc.uid}`;
-    const rb = em ? bindingByEmail.get(em) : undefined;
+    const accNormPhone = normalizeVietnamesePhone(acc.phone);
+    const rb =
+      (em ? bindingByEmail.get(em) : undefined) ??
+      (accNormPhone ? bindingByPhone.get(accNormPhone) : undefined);
+    if (rb) matchedBindingIds.add(rb.id);
+    const effectiveEmail = em || (rb ? normalizeEmail(rb.email) : '') || (accNormPhone ? buildSyntheticPhoneEmail(accNormPhone) : '');
+    const key = effectiveEmail || `uid:${acc.uid}`;
     const adm = adminByUid.get(acc.uid) ?? (em ? adminByEmail.get(em) : undefined);
     const mgr = managerByUid.get(acc.uid) ?? (em ? managerByEmail.get(em) : undefined);
     const isBoot = Boolean(em && bootSet.has(em));
@@ -828,6 +934,9 @@ export function buildUnifiedAccountDirectory(params: {
     const status: 'active' | 'revoked' =
       rb && rb.status === 'revoked' && !isBoot && !hasAdminDoc ? 'revoked' : 'active';
 
+    const resolvedPhone = resolvePhone(acc.phone, rb?.phone, memberId, em);
+    const isPhoneOnlyAccount = !em || isSyntheticPhoneEmail(effectiveEmail);
+
     const sourceLabel = isBoot
       ? 'Quản trị gốc hệ thống'
       : hasAdminDoc
@@ -835,17 +944,27 @@ export function buildUnifiedAccountDirectory(params: {
         : hasManagerDoc
           ? 'Quản lý (/managers)'
           : rb && acc.uid
-            ? 'Đã đăng nhập & Có phân quyền'
+            ? isPhoneOnlyAccount
+              ? 'Đăng nhập SĐT & Có phân quyền'
+              : 'Đã đăng nhập & Có phân quyền'
             : acc.verifiedMemberId
               ? 'Người dùng đã xác thực chính chủ'
-              : 'Tài khoản Google đã đăng nhập';
+              : isPhoneOnlyAccount
+                ? 'Tài khoản Số điện thoại (OTP)'
+                : 'Tài khoản Google đã đăng nhập';
 
     rowsByKey.set(key, {
       key,
       uid: acc.uid,
-      email: em || acc.uid,
-      phone: resolvePhone(acc.phone, rb?.phone, memberId, em),
-      displayName: acc.displayName || rb?.displayName || memberObj?.fullName || em || acc.uid,
+      email: effectiveEmail || acc.uid,
+      phone: resolvedPhone,
+      displayName:
+        acc.displayName ||
+        rb?.displayName ||
+        memberObj?.fullName ||
+        (resolvedPhone ? formatVietnamPhoneDisplay(resolvedPhone) : '') ||
+        effectiveEmail ||
+        acc.uid,
       effectiveRole,
       role4Tier: normalizeRoleTo4Tier(effectiveRole),
       isBootstrapAdmin: isBoot,
@@ -928,13 +1047,15 @@ export function buildUnifiedAccountDirectory(params: {
     });
   }
 
-  // 4. Pre-authorized /roleBindings (legacy PhanQuyen / TaiKhoan) not yet signed in
+  // 4. Pre-authorized /roleBindings (legacy PhanQuyen / TaiKhoan & SĐT-only bindings) not yet signed in
   for (const rb of roleBindings) {
     const em = normalizeEmail(rb.email);
-    if (!em || rowsByKey.has(em)) continue;
+    if (!em || rowsByKey.has(em) || matchedBindingIds.has(rb.id)) continue;
     const isBoot = bootSet.has(em);
+    const isPhoneOnly = isSyntheticPhoneEmail(em);
     const memberId = rb.memberId || undefined;
     const memberObj = memberId ? memberMap.get(memberId) : undefined;
+    const resolvedPhone = resolvePhone(rb.phone, undefined, memberId, isPhoneOnly ? undefined : em);
     const effectiveRole: LegacyRoleCode = isBoot
       ? 'admin'
       : rb.status === 'revoked'
@@ -944,8 +1065,12 @@ export function buildUnifiedAccountDirectory(params: {
     rowsByKey.set(em, {
       key: em,
       email: em,
-      phone: resolvePhone(rb.phone, undefined, memberId, em),
-      displayName: rb.displayName || memberObj?.fullName || em,
+      phone: resolvedPhone,
+      displayName:
+        rb.displayName ||
+        memberObj?.fullName ||
+        (resolvedPhone ? formatVietnamPhoneDisplay(resolvedPhone) : '') ||
+        em,
       effectiveRole,
       role4Tier: normalizeRoleTo4Tier(effectiveRole),
       isBootstrapAdmin: isBoot,
@@ -958,7 +1083,11 @@ export function buildUnifiedAccountDirectory(params: {
       branchScope: rb.branchScope,
       status: isBoot ? 'active' : rb.status,
       note: rb.note,
-      sourceLabel: isBoot ? 'Quản trị gốc hệ thống' : 'Phân quyền GAS (Chờ đăng nhập)',
+      sourceLabel: isBoot
+        ? 'Quản trị gốc hệ thống'
+        : isPhoneOnly
+          ? 'Đăng ký SĐT (Chờ đăng nhập OTP)'
+          : 'Phân quyền GAS (Chờ đăng nhập)',
       updatedAt: rb.updatedAt || rb.createdAt,
     });
   }
@@ -1015,11 +1144,16 @@ export function filterUnifiedAccounts(
       }
     }
     if (tokens.length === 0) return true;
+    const normPhone = normalizeVietnamesePhone(r.phone);
+    const e164Phone = toE164VietnamPhone(r.phone);
     const hay = normalizeTextVi(
       [
-        r.email,
+        isSyntheticPhoneEmail(r.email) ? 'sdt dien thoai otp' : r.email,
         r.phone ?? '',
         normalizePhoneDigits(r.phone),
+        normPhone,
+        e164Phone,
+        formatVietnamPhoneDisplay(r.phone),
         r.displayName,
         r.memberId ?? '',
         r.memberName ?? '',

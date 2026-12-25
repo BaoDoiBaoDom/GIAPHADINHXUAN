@@ -94,8 +94,11 @@ test('QA-01 & QA-02: Add new member, edit member, and verify downstream lineage/
     new Set(),
     SEED_TAGS
   );
-  assert.equal(filtered.finalMembers.length, 1);
+  assert.ok(filtered.finalMembers.length >= 1 && filtered.finalMembers.length <= 2);
   assert.equal(filtered.finalMembers[0].id, edited.id);
+  for (const item of filtered.finalMembers.slice(1)) {
+    assert.equal(item.id, 'DX-05-001', 'secondary smart-search match may only be direct father');
+  }
 });
 
 test('QA-03: Parent-child relations (ruot, nuoi, ke, rieng) & strict cycle / self-parent rejection', () => {

@@ -77,6 +77,7 @@ import {
   adminUpdateUserVerifiedMember,
   batchImportFullBundleToFirestore,
   batchImportMembersToFirestore,
+  batchImportRoleBindingsToFirestore,
   batchSaveMediaItemsToFirestore,
   bumpSyncManifestInFirestore,
   checkIsAdmin,
@@ -99,6 +100,7 @@ import {
   fetchEditRequests,
   fetchMemberPrivatePii,
   fetchMyRoleBindingByEmail,
+  fetchMyRoleBindingByPhone,
   fetchPublicAlbums,
   fetchPublicChronicles,
   fetchPublicEvents,
@@ -146,11 +148,14 @@ import {
   isBootstrapAdminEmail,
   normalizeEmail,
   normalizeRoleTo4Tier,
+  normalizeVietnamesePhone,
   parseHomeCustomization,
+  phonesMatch,
   planGasAccountSync,
   sanitizeLegacyGasUrl,
 } from './utils/rbacTools';
 import { AppShell } from './components/AppShell';
+import { AuthSignInModal } from './components/AuthSignInModal';
 import { SearchHomeView } from './components/SearchHomeView';
 import { AlertsDrawer } from './components/AlertsDrawer';
 import { QuickProfileDrawer } from './components/QuickProfileDrawer';
@@ -397,6 +402,7 @@ export default function App() {
 
   // Firebase auth, 4-tier RBAC (guest / verified_member / manager / admin) & delta sync state
   const [user, setUser] = useState<User | null>(null);
+  const [showSignInModal, setShowSignInModal] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isManager, setIsManager] = useState(false);
   const [verifiedMemberId, setVerifiedMemberId] = useState<string | undefined>(undefined);
@@ -613,23 +619,41 @@ export default function App() {
         return;
       }
       try {
-        const [adminFlag, managerFlag, binding] = await Promise.all([
+        const [adminFlag, managerFlag, emailBinding, phoneBinding] = await Promise.all([
           checkIsAdmin(nextUser),
           checkIsManager(nextUser),
-          fetchMyRoleBindingByEmail(nextUser.email ?? ''),
+          nextUser.email ? fetchMyRoleBindingByEmail(nextUser.email) : Promise.resolve(null),
+          nextUser.phoneNumber
+            ? fetchMyRoleBindingByPhone(nextUser.phoneNumber)
+            : Promise.resolve(null),
         ]);
+        const cachedBindings = loadLocal<RoleBindingRecord[]>(STORAGE_ROLE_BINDINGS_KEY, []);
+        const localPhoneBinding =
+          nextUser.phoneNumber
+            ? cachedBindings.find(
+                (rb) => rb.status === 'active' && phonesMatch(rb.phone, nextUser.phoneNumber)
+              ) ?? null
+            : null;
+        const binding = emailBinding ?? phoneBinding ?? localPhoneBinding;
         const canManageFlag = adminFlag || managerFlag;
         setIsAdmin(adminFlag);
         setIsManager(managerFlag);
         setMyRoleBinding(binding);
+        const normalizedAuthPhone = normalizeVietnamesePhone(nextUser.phoneNumber ?? '');
         await syncUserProfile(nextUser, {
-          phone: binding?.status === 'active' ? binding.phone : undefined,
+          phone:
+            (binding?.status === 'active' ? binding.phone : undefined) ||
+            normalizedAuthPhone ||
+            undefined,
           linkedMemberId: binding?.status === 'active' ? binding.memberId : undefined,
-        });
+        }).catch(() => {});
         const [reqs, accountProfile, verifReqs] = await Promise.all([
-          fetchEditRequests(nextUser, canManageFlag),
-          fetchUserAccountProfile(nextUser.uid),
-          fetchVerificationRequests(nextUser, canManageFlag),
+          fetchEditRequests(nextUser, canManageFlag).catch(() => []),
+          fetchUserAccountProfile(nextUser.uid).catch(() => ({
+            verifiedMemberId: undefined,
+            phone: undefined,
+          })),
+          fetchVerificationRequests(nextUser, canManageFlag).catch(() => []),
         ]);
         setEditRequests(reqs);
         setVerificationRequests(verifReqs);
@@ -638,7 +662,7 @@ export default function App() {
           (binding?.status === 'active' ? binding.memberId : undefined) ||
           undefined;
         setVerifiedMemberId(resolvedVerifiedId);
-        setOwnPhone(accountProfile.phone || binding?.phone || '');
+        setOwnPhone(accountProfile.phone || binding?.phone || normalizedAuthPhone || '');
         if (resolvedVerifiedId) {
           fetchMemberPrivatePii(resolvedVerifiedId)
             .then((ownPii) => {
@@ -798,9 +822,11 @@ export default function App() {
 
   const seenAlertSet = useMemo(() => new Set(seenAlertIds), [seenAlertIds]);
 
-  // Chỉ tài khoản đã đăng nhập & xác minh hồ sơ (hoặc Quản lý/Admin) mới dùng Chuông cảnh báo
+  // Chỉ tài khoản đã đăng nhập (Google đã xác minh hoặc Số điện thoại OTP) & định danh hồ sơ (hoặc Quản lý/Admin) mới dùng Chuông cảnh báo
   const canAccessAlerts = Boolean(
-    user && user.emailVerified && (Boolean(effectiveVerifiedMemberId) || canManage)
+    user &&
+      (user.emailVerified || Boolean(user.phoneNumber)) &&
+      (Boolean(effectiveVerifiedMemberId) || canManage)
   );
 
   // Thành viên xác minh luôn tập trung trong phạm vi 5 đời; Quản lý/Admin mặc định 5 đời và có thể bật Toàn họ khi cần rà soát
@@ -999,15 +1025,71 @@ export default function App() {
     );
   }, [settings]);
 
-  // Legacy RBAC & Identified Account Management handlers
+  // Legacy RBAC & Identified Account Management handlers (update React state strictly AFTER Firestore succeeds)
   const handleSaveRoleBinding = useCallback(
     async (binding: RoleBindingRecord, linkedUid?: string) => {
       const normalized: RoleBindingRecord = {
         ...binding,
         email: normalizeEmail(binding.email),
         updatedAt: new Date().toISOString(),
-        updatedBy: user?.email ?? 'Quản trị cục bộ',
+        updatedBy: user?.email ?? user?.phoneNumber ?? 'Quản trị cục bộ',
       };
+
+      let nextAdminChange: 'add' | 'remove' | null = null;
+      let nextManagerChange: 'add' | 'remove' | null = null;
+
+      if (user && isAdmin) {
+        try {
+          await saveRoleBindingToFirestore(normalized, user.uid);
+          if (linkedUid) {
+            await adminUpdateUserVerifiedMember(
+              linkedUid,
+              normalized.status === 'active' ? normalized.memberId ?? '' : '',
+              normalized.phone
+            );
+            const targetTier =
+              normalized.status === 'active' ? normalizeRoleTo4Tier(normalized.role) : 'guest';
+            const isBoot = isBootstrapAdminEmail(normalized.email);
+            const hadAdminDoc = adminRecords.some((a) => a.uid === linkedUid);
+            const hadManagerDoc = managerRecords.some((m) => m.uid === linkedUid);
+
+            if (targetTier === 'admin') {
+              if (!hadAdminDoc && !isBoot) {
+                await grantAdminRoleToFirestore(linkedUid, normalized.email);
+                nextAdminChange = 'add';
+              }
+              if (hadManagerDoc) {
+                await revokeManagerRoleFromFirestore(linkedUid).catch(() => {});
+                nextManagerChange = 'remove';
+              }
+            } else if (targetTier === 'manager') {
+              if (!hadManagerDoc) {
+                await grantManagerRoleToFirestore(linkedUid, normalized.email, user.uid);
+                nextManagerChange = 'add';
+              }
+              if (hadAdminDoc && !isBoot) {
+                await revokeAdminRoleFromFirestore(linkedUid).catch(() => {});
+                nextAdminChange = 'remove';
+              }
+            } else {
+              // Downgraded to verified_member / guest or revoked -> cleanly remove elevated role docs
+              if (hadAdminDoc && !isBoot) {
+                await revokeAdminRoleFromFirestore(linkedUid).catch(() => {});
+                nextAdminChange = 'remove';
+              }
+              if (hadManagerDoc) {
+                await revokeManagerRoleFromFirestore(linkedUid).catch(() => {});
+                nextManagerChange = 'remove';
+              }
+            }
+          }
+        } catch (err) {
+          reportCloudError('Lưu phân quyền tài khoản thất bại', err);
+          throw err;
+        }
+      }
+
+      // Commit React state only after Firestore write has succeeded
       setRoleBindings((prev) => {
         const idx = prev.findIndex((b) => b.id === normalized.id);
         if (idx >= 0) {
@@ -1031,62 +1113,23 @@ export default function App() {
               : u
           )
         );
-      }
-
-      if (user && isAdmin) {
-        try {
-          await saveRoleBindingToFirestore(normalized, user.uid);
-          if (linkedUid) {
-            await adminUpdateUserVerifiedMember(
-              linkedUid,
-              normalized.status === 'active' ? normalized.memberId ?? '' : '',
-              normalized.phone
-            );
-            const targetTier =
-              normalized.status === 'active' ? normalizeRoleTo4Tier(normalized.role) : 'guest';
-            const isBoot = isBootstrapAdminEmail(normalized.email);
-            const hadAdminDoc = adminRecords.some((a) => a.uid === linkedUid);
-            const hadManagerDoc = managerRecords.some((m) => m.uid === linkedUid);
-
-            if (targetTier === 'admin') {
-              if (!hadAdminDoc && !isBoot) {
-                await grantAdminRoleToFirestore(linkedUid, normalized.email);
-                setAdminRecords((prev) => [
-                  ...prev,
-                  { uid: linkedUid, email: normalized.email, grantedAt: new Date().toISOString() },
-                ]);
-              }
-              if (hadManagerDoc) {
-                await revokeManagerRoleFromFirestore(linkedUid).catch(() => {});
-                setManagerRecords((prev) => prev.filter((m) => m.uid !== linkedUid));
-              }
-            } else if (targetTier === 'manager') {
-              if (!hadManagerDoc) {
-                await grantManagerRoleToFirestore(linkedUid, normalized.email, user.uid);
-                setManagerRecords((prev) => [
-                  ...prev,
-                  { uid: linkedUid, email: normalized.email, grantedAt: new Date().toISOString() },
-                ]);
-              }
-              if (hadAdminDoc && !isBoot) {
-                await revokeAdminRoleFromFirestore(linkedUid).catch(() => {});
-                setAdminRecords((prev) => prev.filter((a) => a.uid !== linkedUid));
-              }
-            } else {
-              // Downgraded to verified_member / guest or revoked -> cleanly remove elevated role docs
-              if (hadAdminDoc && !isBoot) {
-                await revokeAdminRoleFromFirestore(linkedUid).catch(() => {});
-                setAdminRecords((prev) => prev.filter((a) => a.uid !== linkedUid));
-              }
-              if (hadManagerDoc) {
-                await revokeManagerRoleFromFirestore(linkedUid).catch(() => {});
-                setManagerRecords((prev) => prev.filter((m) => m.uid !== linkedUid));
-              }
-            }
-          }
-        } catch (err) {
-          reportCloudError('Lưu phân quyền tài khoản thất bại', err);
-          throw err;
+        if (nextAdminChange === 'add') {
+          setAdminRecords((prev) =>
+            prev.some((a) => a.uid === linkedUid)
+              ? prev
+              : [...prev, { uid: linkedUid, email: normalized.email, grantedAt: new Date().toISOString() }]
+          );
+        } else if (nextAdminChange === 'remove') {
+          setAdminRecords((prev) => prev.filter((a) => a.uid !== linkedUid));
+        }
+        if (nextManagerChange === 'add') {
+          setManagerRecords((prev) =>
+            prev.some((m) => m.uid === linkedUid)
+              ? prev
+              : [...prev, { uid: linkedUid, email: normalized.email, grantedAt: new Date().toISOString() }]
+          );
+        } else if (nextManagerChange === 'remove') {
+          setManagerRecords((prev) => prev.filter((m) => m.uid !== linkedUid));
         }
       }
 
@@ -1094,9 +1137,9 @@ export default function App() {
         action: 'CHINH_SUA',
         table: 'HeThong',
         targetId: normalized.id,
-        targetLabel: normalized.email,
+        targetLabel: normalized.phone || normalized.email,
         newValue: normalized,
-        note: `Cập nhật phân quyền Gmail ${normalized.email} → ${normalized.role} (${normalized.status})`,
+        note: `Cập nhật phân quyền ${normalized.email} → ${normalized.role} (${normalized.status})`,
       });
     },
     [user, isAdmin, adminRecords, managerRecords, recordAudit, reportCloudError]
@@ -1185,7 +1228,6 @@ export default function App() {
   const handleDeleteRoleBinding = useCallback(
     async (bindingId: string) => {
       const target = roleBindings.find((b) => b.id === bindingId);
-      setRoleBindings((prev) => prev.filter((b) => b.id !== bindingId));
       if (user && isAdmin) {
         try {
           await deleteRoleBindingFromFirestore(bindingId);
@@ -1194,14 +1236,15 @@ export default function App() {
           throw err;
         }
       }
+      setRoleBindings((prev) => prev.filter((b) => b.id !== bindingId));
       if (target) {
         await recordAudit({
           action: 'CHINH_SUA',
           table: 'HeThong',
           targetId: bindingId,
-          targetLabel: target.email,
+          targetLabel: target.phone || target.email,
           oldValue: target,
-          note: `Xóa phân quyền Gmail ${target.email}`,
+          note: `Xóa phân quyền ${target.email}`,
         });
       }
     },
@@ -1211,15 +1254,6 @@ export default function App() {
   const handleToggleAdminGrant = useCallback(
     async (uid: string, email: string, grant: boolean) => {
       const normEmail = normalizeEmail(email);
-      if (grant) {
-        setAdminRecords((prev) =>
-          prev.some((a) => a.uid === uid)
-            ? prev
-            : [...prev, { uid, email: normEmail, grantedAt: new Date().toISOString() }]
-        );
-      } else {
-        setAdminRecords((prev) => prev.filter((a) => a.uid !== uid));
-      }
       if (user && isAdmin) {
         try {
           if (grant) {
@@ -1231,6 +1265,15 @@ export default function App() {
           reportCloudError(grant ? 'Cấp quyền Admin thất bại' : 'Thu hồi quyền Admin thất bại', err);
           throw err;
         }
+      }
+      if (grant) {
+        setAdminRecords((prev) =>
+          prev.some((a) => a.uid === uid)
+            ? prev
+            : [...prev, { uid, email: normEmail, grantedAt: new Date().toISOString() }]
+        );
+      } else {
+        setAdminRecords((prev) => prev.filter((a) => a.uid !== uid));
       }
       await recordAudit({
         action: 'CHINH_SUA',
@@ -1248,15 +1291,6 @@ export default function App() {
   const handleToggleManagerGrant = useCallback(
     async (uid: string, email: string, grant: boolean) => {
       const normEmail = normalizeEmail(email);
-      if (grant) {
-        setManagerRecords((prev) =>
-          prev.some((m) => m.uid === uid)
-            ? prev
-            : [...prev, { uid, email: normEmail, grantedAt: new Date().toISOString() }]
-        );
-      } else {
-        setManagerRecords((prev) => prev.filter((m) => m.uid !== uid));
-      }
       if (user && isAdmin) {
         try {
           if (grant) {
@@ -1271,6 +1305,15 @@ export default function App() {
           );
           throw err;
         }
+      }
+      if (grant) {
+        setManagerRecords((prev) =>
+          prev.some((m) => m.uid === uid)
+            ? prev
+            : [...prev, { uid, email: normEmail, grantedAt: new Date().toISOString() }]
+        );
+      } else {
+        setManagerRecords((prev) => prev.filter((m) => m.uid !== uid));
       }
       await recordAudit({
         action: 'CHINH_SUA',
@@ -1327,8 +1370,8 @@ export default function App() {
     setSeenAlertIds((prev) => [...new Set([...prev, ...ids])]);
   };
 
-  // Auth handlers with graceful Vietnamese error handling
-  const handleSignIn = async () => {
+  // Auth handlers: open unified Phone OTP + Google modal, with graceful Vietnamese error handling
+  const handleSignInGoogle = async () => {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
@@ -1337,7 +1380,12 @@ export default function App() {
         return;
       }
       reportCloudError('Đăng nhập Google không thành công', err);
+      throw err;
     }
+  };
+
+  const handleSignIn = async () => {
+    setShowSignInModal(true);
   };
 
   const handleSignOut = async () => {
@@ -1947,7 +1995,20 @@ export default function App() {
 
     if (user && canManage) {
       try {
-        await batchImportFullBundleToFirestore(bundle, user.uid, { mode });
+        const isStandaloneRoleBindingsOnly =
+          bundle.members.length === 0 &&
+          bundle.marriages.length === 0 &&
+          bundle.media.length === 0 &&
+          bundle.events.length === 0 &&
+          bundle.chronicles.length === 0 &&
+          bundle.settings.length === 0 &&
+          (bundle.roleBindings?.length ?? 0) > 0;
+
+        if (isStandaloneRoleBindingsOnly && isAdmin) {
+          await batchImportRoleBindingsToFirestore(bundle.roleBindings ?? [], user.uid);
+        } else {
+          await batchImportFullBundleToFirestore(bundle, user.uid, { mode });
+        }
         setCloudSynced(true);
       } catch (err) {
         reportCloudError('Đồng bộ nhập dữ liệu lên Firestore thất bại', err);
@@ -2685,7 +2746,7 @@ export default function App() {
     isPinned?: boolean;
   }) => {
     const cleanId = sanitizeId(`MSG_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
-    const isVerifiedUser = Boolean(user && user.emailVerified);
+    const isVerifiedUser = Boolean(user && (user.emailVerified || user.phoneNumber));
     const shouldAutoApprove = isVerifiedUser || communitySettings.guestAutoApprove;
     const nowIso = new Date().toISOString();
     const localMsg: ClanMessage = {
@@ -3105,6 +3166,7 @@ export default function App() {
       {activeTab === 'directory' && (
         <HomeDirectoryView
           members={activeMembers}
+          marriages={marriages}
           tags={tags}
           effectiveTagMap={effectiveTagMap}
           lineageMap={lineageMap}
@@ -3558,10 +3620,12 @@ export default function App() {
       {showCommandPalette && (
         <CommandPaletteModal
           members={activeMembers}
+          marriages={marriages}
           events={events}
           chronicles={chronicles}
           lineageMap={lineageMap}
           memberEmailsMap={memberEmailsMap}
+          privatePiiMap={canManage ? privatePiiMap : undefined}
           onSelectMember={openQuickProfile}
           onOpenMemberTree={openTree}
           onOpenEvents={() => {
@@ -3572,6 +3636,13 @@ export default function App() {
           onClose={() => setShowCommandPalette(false)}
         />
       )}
+
+      <AuthSignInModal
+        open={showSignInModal}
+        clanName={clanName}
+        onClose={() => setShowSignInModal(false)}
+        onSignInGoogle={handleSignInGoogle}
+      />
 
       {cloudErrorToast && (
         <div

@@ -7,9 +7,12 @@ import {
   Calendar,
   Camera,
   Check,
+  Clock,
   CloudUpload,
+  CornerDownLeft,
   EyeOff,
   GitBranch,
+  History,
   Image as ImageIcon,
   Mail,
   MapPin,
@@ -40,7 +43,17 @@ import type {
 import { formatLunarShort, type AlertItem } from '../utils/alerts';
 import { getMemberById, normalizeVietnamese } from '../utils/genealogy';
 import { analyzeKinshipV6 } from '../utils/kinship';
-import { matchMemberSmartSearch } from '../utils/lineage';
+import {
+  buildFamilyRelationIndex,
+  buildSmartQuickChips,
+  clearRecentSearches,
+  evaluateMemberSmartMatch,
+  formatParentSummaryLine,
+  getRecentSearches,
+  parseSmartSearchQuery,
+  removeRecentSearch,
+  saveRecentSearch,
+} from '../utils/smartSearch';
 import type { MediaStorageConfig } from '../utils/mediaTools';
 import {
   buildChronicleQuotePool,
@@ -49,6 +62,7 @@ import {
   sanitizeSafeImageUrl,
 } from '../utils/rbacTools';
 import { ClanEmblem } from './ClanEmblem';
+import { HighlightedText } from './HighlightedText';
 import { MemberAvatar } from './MemberAvatar';
 import { PhotoPickerModal } from './PhotoPickerModal';
 
@@ -138,6 +152,9 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
 }) => {
   const canSaveGlobal = canManage ?? isAdmin;
   const [query, setQuery] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [activeResultIdx, setActiveResultIdx] = useState(-1);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => getRecentSearches());
   const [quickFilter, setQuickFilter] = useState<SearchQuickFilter>('all');
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [studioTab, setStudioTab] = useState<StudioTab>('event');
@@ -174,6 +191,10 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
     setDraftMotto(motto);
   }, [motto]);
 
+  useEffect(() => {
+    setActiveResultIdx(-1);
+  }, [query, quickFilter]);
+
   const deferredQuery = useDeferredValue(query);
   const trimmed = deferredQuery.trim();
   const isSearching = trimmed.length > 0;
@@ -187,61 +208,116 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
   );
 
   const memberById = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
+  const familyRelations = useMemo(
+    () => buildFamilyRelationIndex(members, marriages),
+    [members, marriages]
+  );
+  const parsedQuery = useMemo(() => parseSmartSearchQuery(trimmed), [trimmed]);
+  const quickChips = useMemo(() => buildSmartQuickChips(members), [members]);
+
+  const applyQuickQuery = (nextQ: string) => {
+    setQuery(nextQ);
+    setRecentSearches(saveRecentSearch(nextQ));
+    setSearchFocused(false);
+  };
+
+  const commitRecentAndOpen = (memberId: string) => {
+    if (query.trim()) {
+      setRecentSearches(saveRecentSearch(query));
+    }
+    onQuickViewProfile(memberId);
+  };
 
   const memberMatches = useMemo(() => {
     if (!trimmed) return [];
-    const q = normalizeVietnamese(trimmed);
-    const hits: Array<{ member: Member; matchReason: string; rank: number }> = [];
+    const hits: Array<{
+      member: Member;
+      matchReason: string;
+      highlightTerms: string[];
+      score: number;
+    }> = [];
     for (const m of members) {
       if (quickFilter === 'living' && !m.isLiving) continue;
       if (quickFilter === 'deceased' && m.isLiving) continue;
       if (quickFilter === 'dinhxuan' && !lineageMap[m.id]?.isBloodDinhXuan) continue;
 
-      const match = matchMemberSmartSearch(
+      const match = evaluateMemberSmartMatch(
         m,
-        trimmed,
+        parsedQuery,
         memberById,
         lineageMap,
-        privatePiiMap?.[m.id],
-        memberEmailsMap?.[m.id]
+        privatePiiMap?.[m.id] ?? null,
+        memberEmailsMap?.[m.id],
+        familyRelations
       );
       if (!match.matched) continue;
-      const nameNorm = normalizeVietnamese(m.fullName);
-      const rank = nameNorm.startsWith(q)
-        ? 0
-        : nameNorm.includes(q)
-        ? 1
-        : match.matchReason.startsWith('Khớp Gmail:')
-        ? 2
-        : 3;
       hits.push({
         member: m,
         matchReason: match.matchReason,
-        rank,
+        highlightTerms: match.highlightTerms,
+        score: match.score,
       });
     }
     return hits.sort(
       (a, b) =>
-        a.rank - b.rank ||
-        a.member.generation - b.member.generation ||
+        b.score - a.score ||
+        (lineageMap[a.member.id]?.effectiveDoi ?? a.member.generation) -
+          (lineageMap[b.member.id]?.effectiveDoi ?? b.member.generation) ||
         a.member.fullName.localeCompare(b.member.fullName, 'vi')
     );
-  }, [members, memberById, lineageMap, privatePiiMap, memberEmailsMap, trimmed, quickFilter]);
+  }, [
+    members,
+    memberById,
+    lineageMap,
+    privatePiiMap,
+    memberEmailsMap,
+    familyRelations,
+    parsedQuery,
+    trimmed,
+    quickFilter,
+  ]);
 
   const eventMatches = useMemo(() => {
     if (!trimmed) return [];
     const q = normalizeVietnamese(trimmed);
+    const tokens = q.split(/\s+/).filter(Boolean);
     return events
       .filter((ev) => {
         const hay = normalizeVietnamese(
           `${ev.title} ${ev.lunarDate ?? ''} ${ev.location ?? ''} ${ev.description ?? ''}`
         );
-        return hay.includes(q);
+        return tokens.every((t) => hay.includes(t));
       })
       .slice(0, 4);
   }, [events, trimmed]);
 
   const visibleMembers = memberMatches.slice(0, 24);
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      if (searchFocused) {
+        setSearchFocused(false);
+        e.currentTarget.blur();
+      } else if (query) {
+        setQuery('');
+      }
+      return;
+    }
+    if (!isSearching || visibleMembers.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveResultIdx((idx) => (idx + 1) % visibleMembers.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveResultIdx((idx) => (idx <= 0 ? visibleMembers.length - 1 : idx - 1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = visibleMembers[activeResultIdx >= 0 ? activeResultIdx : 0];
+      if (target) {
+        commitRecentAndOpen(target.member.id);
+      }
+    }
+  };
 
   const kinshipLabelMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -1099,13 +1175,13 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
           </div>
         )}
 
-        {/* Prominent Google-style Universal Search Input */}
+        {/* Prominent Smart Universal Search Input (GAS Parity + Structured Query & History) */}
         <div
-          className={`w-full space-y-3 ${showExtendedBlocks && !isSearching ? 'max-w-3xl mx-auto' : ''}`}
+          className={`w-full space-y-2.5 ${showExtendedBlocks && !isSearching ? 'max-w-3xl mx-auto' : ''}`}
         >
-          <div className="relative group">
+          <div className="relative group z-20">
             <label htmlFor="home-universal-search" className="sr-only">
-              Tra cứu nhanh thành viên theo họ tên, Gmail, ngày giỗ, chi nhánh, mộ phần
+              Tra cứu thông minh thành viên theo họ tên, cha mẹ, vợ chồng, SĐT, Gmail, ngày giỗ, đời, năm sinh
             </label>
             <Search
               className="w-5 h-5 text-stone-400 group-focus-within:text-emerald-900 absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors"
@@ -1114,18 +1190,32 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             <input
               id="home-universal-search"
               data-testid="home-search-input"
-              type="search"
+              type="text"
+              enterKeyHint="search"
               autoComplete="off"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Nhập họ tên, Gmail, tên tự, năm sinh, ngày giỗ hoặc chi nhánh..."
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
+              onKeyDown={handleSearchKeyDown}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setSearchFocused(true);
+              }}
+              placeholder={
+                canSaveGlobal
+                  ? 'Tìm tên, viết tắt, SĐT, Gmail, "đời 5", "vợ...", "giỗ 15/8"...'
+                  : 'Tìm tên, viết tắt, năm sinh, "đời 5", "con ông...", "giỗ 15/8"...'
+              }
               className="w-full h-13 sm:h-14 pl-12 sm:pl-13 pr-11 sm:pr-24 rounded-full bg-white border border-[#DCD6CA] text-sm sm:text-[15px] text-stone-900 placeholder:text-stone-400 shadow-[0_2px_10px_rgba(28,25,23,0.04)] hover:border-[#C7BFB1] focus:border-emerald-900 focus:shadow-[0_4px_20px_rgba(6,78,59,0.08)] focus:outline-none transition-all"
             />
             <div className="absolute right-3.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
               {query && (
                 <button
                   type="button"
-                  onClick={() => setQuery('')}
+                  onClick={() => {
+                    setQuery('');
+                    setActiveResultIdx(-1);
+                  }}
                   aria-label="Xóa từ khóa tìm kiếm"
                   className="w-8 h-8 rounded-full flex items-center justify-center text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
                 >
@@ -1138,7 +1228,114 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 </kbd>
               )}
             </div>
+
+            {/* Empty-focus Smart Panel: Recent Searches + Contextual Quick Chips */}
+            {searchFocused && !query.trim() && (
+              <div
+                data-testid="home-search-suggestions"
+                className="absolute left-0 right-0 top-full mt-2 bg-white border border-[#DCD6CA] rounded-2xl shadow-xl p-4 space-y-3.5 text-left z-30"
+              >
+                {recentSearches.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                        <History className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Tìm gần đây</span>
+                      </span>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          clearRecentSearches();
+                          setRecentSearches([]);
+                        }}
+                        className="text-[11.5px] font-medium text-stone-500 hover:text-rose-700 cursor-pointer"
+                      >
+                        Xóa lịch sử
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {recentSearches.map((item) => (
+                        <div
+                          key={item}
+                          className="inline-flex items-center rounded-lg border border-[#E6E1D6] bg-[#FAF8F4] text-xs text-stone-800 hover:border-emerald-900/40"
+                        >
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applyQuickQuery(item);
+                            }}
+                            className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 cursor-pointer"
+                          >
+                            <Clock className="w-3 h-3 text-stone-400" aria-hidden="true" />
+                            <span>{item}</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Xóa "${item}" khỏi lịch sử`}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setRecentSearches(removeRecentSearch(item));
+                            }}
+                            className="pr-2 pl-0.5 py-1.5 text-stone-400 hover:text-stone-700 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                    <Sparkles className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                    <span>Gợi ý tra cứu thông minh</span>
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {quickChips.map((chip) => (
+                      <button
+                        key={chip.query}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyQuickQuery(chip.query);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E6E1D6] bg-white hover:bg-emerald-950/[0.04] hover:border-emerald-900/40 text-xs font-medium text-stone-700 hover:text-emerald-950 transition-colors cursor-pointer"
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <p className="pt-2 border-t border-[#EFECE4] text-[11.5px] text-stone-500 leading-relaxed">
+                  Mẹo: gõ không dấu, tên viết tắt (<strong className="text-stone-700">dxt</strong>), lọc{' '}
+                  <strong className="text-stone-700">đời 5</strong>, khoảng năm{' '}
+                  <strong className="text-stone-700">1980-1990</strong>, thân nhân{' '}
+                  <strong className="text-stone-700">con ông...</strong> /{' '}
+                  <strong className="text-stone-700">vợ...</strong> hoặc{' '}
+                  <strong className="text-stone-700">giỗ 15/8</strong>.
+                </p>
+              </div>
+            )}
           </div>
+
+          {/* Live Parsed Smart Filter Understanding Strip */}
+          {isSearching && parsedQuery.chips.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-2 text-[11.5px] text-stone-600">
+              <span className="text-stone-500">Hiểu tự động:</span>
+              {parsedQuery.chips.map((chip, idx) => (
+                <span
+                  key={`${chip.kind}-${idx}`}
+                  className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-950/[0.06] border border-emerald-900/15 text-emerald-950 font-medium"
+                >
+                  {chip.label}
+                </span>
+              ))}
+            </div>
+          )}
 
           {/* Shortcut Bar (respects hiddenFeatures; symmetrical 2-col grid on mobile, inline pills on desktop) */}
           {!isSearching && homeConfig.showShortcuts && (
@@ -1499,50 +1696,74 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               </div>
             ) : (
               <div className="bg-white border border-[#E7E2D8] rounded-2xl divide-y divide-[#EFECE4] overflow-hidden">
-                {visibleMembers.map(({ member, matchReason }) => {
+                {visibleMembers.map(({ member, matchReason, highlightTerms }, idx) => {
                   const info = lineageMap[member.id];
                   const doiLabel = info?.doiLabel ?? `Đời ${member.generation}`;
                   const kinshipLabel = kinshipLabelMap.get(member.id);
                   const lifespan = formatMemberYears(member);
+                  const parentSummary = formatParentSummaryLine(member, memberById);
+                  const isActiveRow = idx === activeResultIdx;
                   const isEmailMatch = Boolean(matchReason?.startsWith('Khớp Gmail:'));
+                  const isPhoneMatch = Boolean(matchReason?.startsWith('Khớp SĐT:'));
                   return (
                     <div
                       key={member.id}
-                      className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-[#FAF8F4]/90 transition-colors"
+                      onMouseEnter={() => setActiveResultIdx(idx)}
+                      className={`flex items-center justify-between gap-3 px-4 py-3 transition-colors ${
+                        isActiveRow ? 'bg-emerald-50/75' : 'hover:bg-[#FAF8F4]/90'
+                      }`}
                     >
                       <button
                         type="button"
-                        onClick={() => onQuickViewProfile(member.id)}
+                        onClick={() => commitRecentAndOpen(member.id)}
                         className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer"
                       >
                         <MemberAvatar member={member} size="md" />
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                             <span className="font-serif text-base sm:text-[17px] font-semibold text-stone-900 truncate">
-                              {member.fullName}
+                              <HighlightedText
+                                text={member.fullName}
+                                query={highlightTerms.length > 0 ? highlightTerms : parsedQuery.textTokens}
+                              />
                             </span>
                             {kinshipLabel && (
-                              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-950/[0.06] text-emerald-900 whitespace-nowrap">
+                              <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-emerald-950/[0.06] text-emerald-900 whitespace-nowrap">
                                 {kinshipLabel}
                               </span>
                             )}
-                            {isEmailMatch && matchReason && (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-950/[0.07] text-amber-900 whitespace-nowrap">
-                                <Mail className="w-3 h-3" aria-hidden="true" />
-                                <span>{matchReason}</span>
+                            {matchReason && (
+                              <span
+                                className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md whitespace-nowrap max-w-full truncate ${
+                                  isEmailMatch || isPhoneMatch
+                                    ? 'bg-amber-950/[0.08] text-amber-950'
+                                    : 'bg-sky-50 text-sky-900 border border-sky-200/70'
+                                }`}
+                              >
+                                {isEmailMatch && <Mail className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                                <span className="truncate">{matchReason}</span>
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-stone-500 mt-0.5 truncate tabular-nums">
-                            <span className="font-medium text-stone-700">{doiLabel}</span>
+                          <p className="text-[12.5px] text-stone-600 mt-0.5 truncate tabular-nums">
+                            <span className="font-medium text-stone-800">{doiLabel}</span>
                             {member.branch ? ` · ${member.branch}` : ''}
                             {lifespan ? ` · ${lifespan}` : ''}
                             {!member.isLiving && member.lunarMemorialDate
                               ? ` · Giỗ ${formatLunarShort(member.lunarMemorialDate, member.isLunarLeapDeath)}`
                               : ''}
+                            {member.id ? ` · ${member.id}` : ''}
                           </p>
-                          {(member.burialPlace || member.occupation || member.hometown) && (
-                            <p className="text-[11px] text-stone-400 mt-0.5 truncate flex items-center gap-1">
+                          {parentSummary && (
+                            <p className="text-[11.5px] text-stone-500 mt-0.5 truncate">
+                              <HighlightedText
+                                text={parentSummary}
+                                query={highlightTerms.length > 0 ? highlightTerms : parsedQuery.textTokens}
+                              />
+                            </p>
+                          )}
+                          {(member.burialPlace || member.occupation || member.province || member.hometown) && (
+                            <p className="text-[11.5px] text-stone-400 mt-0.5 truncate flex items-center gap-1">
                               {member.burialPlace && !member.isLiving ? (
                                 <>
                                   <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -1550,7 +1771,9 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                                 </>
                               ) : (
                                 <span className="truncate">
-                                  {[member.occupation, member.hometown].filter(Boolean).join(' · ')}
+                                  {[member.occupation, member.province || member.hometown]
+                                    .filter(Boolean)
+                                    .join(' · ')}
                                 </span>
                               )}
                             </p>
@@ -1558,15 +1781,22 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                         </div>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onOpenTree(member.id)}
-                        aria-label={`Xem cây gia phả của ${member.fullName}`}
-                        title="Xem trên Cây gia phả"
-                        className="min-h-[38px] min-w-[38px] rounded-lg border border-transparent hover:border-[#E7E2D8] hover:bg-white flex items-center justify-center text-stone-400 hover:text-emerald-900 transition-colors shrink-0 cursor-pointer"
-                      >
-                        <GitBranch className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isActiveRow && (
+                          <span className="hidden sm:inline-flex items-center gap-0.5 text-[10.5px] font-mono text-emerald-900/80 pr-1">
+                            <CornerDownLeft className="w-3 h-3" aria-hidden="true" />
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onOpenTree(member.id)}
+                          aria-label={`Xem cây gia phả của ${member.fullName}`}
+                          title="Xem trên Cây gia phả"
+                          className="min-h-[38px] min-w-[38px] rounded-lg border border-transparent hover:border-[#E7E2D8] hover:bg-white flex items-center justify-center text-stone-400 hover:text-emerald-900 transition-colors shrink-0 cursor-pointer"
+                        >
+                          <GitBranch className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}

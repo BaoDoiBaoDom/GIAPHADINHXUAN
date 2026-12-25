@@ -125,14 +125,15 @@ export function detectVersionConflict(
 }
 
 export function resolveUserRoleTier(
-  user: { uid: string; emailVerified?: boolean } | null,
+  user: { uid: string; emailVerified?: boolean; phoneNumber?: string | null } | null,
   isAdmin: boolean,
   verifiedMemberId?: string,
   isManager = false
 ): UserRoleTier {
   if (isAdmin) return 'admin';
   if (isManager) return 'manager';
-  if (user && user.emailVerified && verifiedMemberId && verifiedMemberId.trim().length > 0) {
+  const isAuthVerified = Boolean(user && (user.emailVerified || user.phoneNumber));
+  if (isAuthVerified && verifiedMemberId && verifiedMemberId.trim().length > 0) {
     return 'verified_member';
   }
   return 'guest';
