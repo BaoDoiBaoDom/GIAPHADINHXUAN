@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CHRONICLE_BORDER_OPTIONS,
+  CHRONICLE_CALLIGRAPHY_FONT_OPTIONS,
+  CHRONICLE_CALLIGRAPHY_FONT_STACKS,
   CHRONICLE_FONT_PRESET_OPTIONS,
   CHRONICLE_FONT_SIZE_OPTIONS,
   CHRONICLE_FONT_STACKS,
@@ -19,6 +21,7 @@ import {
 } from '../constants/themePresets';
 import type {
   ChronicleBorderStyle,
+  ChronicleCalligraphyFontId,
   ChronicleFontPreset,
   ChronicleFontSize,
   ChronicleLineHeight,
@@ -42,6 +45,9 @@ const VALID_WATERMARKS = new Set<ChronicleWatermarkType>(
   CHRONICLE_WATERMARK_OPTIONS.map((o) => o.id)
 );
 const VALID_FONTS = new Set<ChronicleFontPreset>(CHRONICLE_FONT_PRESET_OPTIONS.map((o) => o.id));
+const VALID_CALLIGRAPHY_FONTS = new Set<ChronicleCalligraphyFontId>(
+  CHRONICLE_CALLIGRAPHY_FONT_OPTIONS.map((o) => o.id)
+);
 const VALID_SIZES = new Set<ChronicleFontSize>(CHRONICLE_FONT_SIZE_OPTIONS.map((o) => o.id));
 const VALID_LINE_HEIGHTS = new Set<ChronicleLineHeight>(
   CHRONICLE_LINE_HEIGHT_OPTIONS.map((o) => o.id)
@@ -165,6 +171,9 @@ export function sanitizeChronicleThemeConfig(raw: unknown): ChronicleThemeConfig
     watermarkOpacity: clampNumber(obj.watermarkOpacity, 0.02, 0.4, base.watermarkOpacity),
     watermarkScale: clampNumber(obj.watermarkScale, 0.55, 1.5, base.watermarkScale),
     fontPreset: normalizeFontPreset(obj.fontPreset),
+    titleFont: pickEnum(obj.titleFont, VALID_CALLIGRAPHY_FONTS, base.titleFont),
+    subheadingFont: pickEnum(obj.subheadingFont, VALID_CALLIGRAPHY_FONTS, base.subheadingFont),
+    tocFont: pickEnum(obj.tocFont, VALID_CALLIGRAPHY_FONTS, base.tocFont),
     fontSize: pickEnum(obj.fontSize, VALID_SIZES, base.fontSize),
     lineHeight: pickEnum(obj.lineHeight, VALID_LINE_HEIGHTS, base.lineHeight),
     titleAlign: pickEnum(obj.titleAlign, VALID_TITLE_ALIGNS, base.titleAlign),
@@ -269,8 +278,12 @@ export function formatChroniclePageLabel(
 
 export interface ChronicleTypographyComputed {
   headingFontFamily: string;
+  subheadingFontFamily: string;
+  tocFontFamily: string;
   bodyFontFamily: string;
   isCalligraphyHeading: boolean;
+  isCalligraphySubheading: boolean;
+  isCalligraphyToc: boolean;
   fontSizeClass: string;
   lineHeightClass: string;
   lineHeightNumeric: number;
@@ -281,6 +294,33 @@ export function computeChronicleTypography(
   theme: ChronicleThemeConfig
 ): ChronicleTypographyComputed {
   const stack = CHRONICLE_FONT_STACKS[theme.fontPreset] ?? CHRONICLE_FONT_STACKS['classic-serif'];
+
+  const titleOverride =
+    theme.titleFont && theme.titleFont !== 'inherit'
+      ? CHRONICLE_CALLIGRAPHY_FONT_STACKS[theme.titleFont]
+      : null;
+  const subheadingOverride =
+    theme.subheadingFont && theme.subheadingFont !== 'inherit'
+      ? CHRONICLE_CALLIGRAPHY_FONT_STACKS[theme.subheadingFont]
+      : null;
+  const tocOverride =
+    theme.tocFont && theme.tocFont !== 'inherit'
+      ? CHRONICLE_CALLIGRAPHY_FONT_STACKS[theme.tocFont]
+      : null;
+
+  const headingFontFamily = titleOverride ? titleOverride.fontFamily : stack.heading;
+  const isCalligraphyHeading = titleOverride ? titleOverride.isCalligraphy : stack.isCalligraphy;
+
+  const subheadingFontFamily = subheadingOverride
+    ? subheadingOverride.fontFamily
+    : headingFontFamily;
+  const isCalligraphySubheading = subheadingOverride
+    ? subheadingOverride.isCalligraphy
+    : isCalligraphyHeading;
+
+  const tocFontFamily = tocOverride ? tocOverride.fontFamily : stack.heading;
+  const isCalligraphyToc = tocOverride ? tocOverride.isCalligraphy : stack.isCalligraphy;
+
   const fontSizeClass =
     theme.fontSize === 'sm'
       ? 'text-[14.5px] sm:text-[15px]'
@@ -296,28 +336,32 @@ export function computeChronicleTypography(
   const lineHeightNumeric =
     theme.lineHeight === 'compact' ? 1.62 : theme.lineHeight === 'relaxed' ? 2.08 : 1.84;
 
-  // Calligraphic scripts naturally have smaller x-height, so bump one visual notch for grandeur
+  // Calligraphic scripts have taller diacritics; keep mobile crisp so titles never touch frame borders
   let titleSizeClass: string;
-  if (stack.isCalligraphy) {
+  if (isCalligraphyHeading) {
     titleSizeClass =
       theme.titleScale === 'normal'
-        ? 'text-3xl sm:text-[34px] leading-[1.28]'
+        ? 'text-[26px] sm:text-[34px] leading-[1.32]'
         : theme.titleScale === 'grand'
-          ? 'text-4xl sm:text-[46px] leading-[1.22]'
-          : 'text-[34px] sm:text-[40px] leading-[1.25]';
+          ? 'text-[32px] sm:text-[46px] leading-[1.26]'
+          : 'text-[29px] sm:text-[40px] leading-[1.28]';
   } else {
     titleSizeClass =
       theme.titleScale === 'normal'
         ? 'text-xl sm:text-2xl leading-snug'
         : theme.titleScale === 'grand'
-          ? 'text-3xl sm:text-[38px] leading-[1.2]'
-          : 'text-2xl sm:text-[32px] leading-snug';
+          ? 'text-[26px] sm:text-[38px] leading-[1.22]'
+          : 'text-[22px] sm:text-[32px] leading-snug';
   }
 
   return {
-    headingFontFamily: stack.heading,
+    headingFontFamily,
+    subheadingFontFamily,
+    tocFontFamily,
     bodyFontFamily: stack.body,
-    isCalligraphyHeading: stack.isCalligraphy,
+    isCalligraphyHeading,
+    isCalligraphySubheading,
+    isCalligraphyToc,
     fontSizeClass,
     lineHeightClass,
     lineHeightNumeric,

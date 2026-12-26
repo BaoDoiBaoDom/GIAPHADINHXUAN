@@ -15,6 +15,8 @@ import {
 import {
   CHRONICLE_ACCENT_SWATCHES,
   CHRONICLE_BORDER_OPTIONS,
+  CHRONICLE_CALLIGRAPHY_FONT_OPTIONS,
+  CHRONICLE_CALLIGRAPHY_FONT_STACKS,
   CHRONICLE_FONT_PRESET_OPTIONS,
   CHRONICLE_FONT_SIZE_OPTIONS,
   CHRONICLE_FONT_STACKS,
@@ -30,6 +32,7 @@ import {
   CHRONICLE_WATERMARK_OPTIONS,
 } from '../constants/themePresets';
 import type {
+  ChronicleCalligraphyFontId,
   ChroniclePresetId,
   ChronicleThemeConfig,
 } from '../types/chronicleTheme';
@@ -71,6 +74,9 @@ export const ThemeCustomizerPanel: React.FC<ThemeCustomizerPanelProps> = ({
   onApplyToWholeBook,
 }) => {
   const [activeTab, setActiveTab] = useState<CustomizerTab>('palette');
+  const [fontTarget, setFontTarget] = useState<'titleFont' | 'subheadingFont' | 'tocFont'>(
+    'titleFont'
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -675,11 +681,11 @@ export const ThemeCustomizerPanel: React.FC<ThemeCustomizerPanelProps> = ({
                 <div className="flex items-center gap-2 text-[#3D2618]">
                   <Type className="w-4 h-4 text-[#8C1D18]" aria-hidden="true" />
                   <h4 className="text-xs font-bold uppercase tracking-wider">
-                    Kiểu chữ &amp; Thư pháp Việt (6 bộ)
+                    Bộ chữ tổng thể (Nội dung &amp; Tiêu đề)
                   </h4>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2">
+                <div className="grid grid-cols-2 gap-1.5">
                   {CHRONICLE_FONT_PRESET_OPTIONS.map((opt) => {
                     const active = theme.fontPreset === opt.id;
                     const stack = CHRONICLE_FONT_STACKS[opt.id];
@@ -689,26 +695,142 @@ export const ThemeCustomizerPanel: React.FC<ThemeCustomizerPanelProps> = ({
                         type="button"
                         onClick={() => onUpdateTheme({ fontPreset: opt.id })}
                         aria-pressed={active}
-                        className={`text-left px-3.5 py-2.5 rounded-xl border transition-colors cursor-pointer space-y-1 ${
+                        className={`text-left px-2.5 py-2 rounded-xl border transition-colors cursor-pointer space-y-0.5 ${
                           active
                             ? 'border-[#8C1D18] bg-[#FBF6EC] ring-2 ring-[#8C1D18]/15'
                             : 'border-[#D8C5A2] bg-white/85 hover:bg-white'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-[#2A190F]">{opt.label}</span>
-                          <span className="text-[10.5px] text-[#6D5442]">{opt.hint}</span>
-                        </div>
+                        <span className="block text-[11.5px] font-bold text-[#2A190F] truncate">
+                          {opt.label}
+                        </span>
                         <p
                           className={`truncate leading-snug ${
-                            stack.isCalligraphy ? 'text-xl' : 'text-base font-semibold'
+                            stack.isCalligraphy ? 'text-[17px]' : 'text-[13.5px] font-semibold'
                           }`}
                           style={{
                             fontFamily: stack.heading,
                             color: active ? theme.primaryColor : '#3D2618',
                           }}
                         >
-                          Đinh Xuân Tộc Phả · Nguồn cội lưu truyền
+                          Đinh Xuân Tộc Phả
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Granular Vietnamese Calligraphy Selector for Title, Subheadings, and TOC */}
+              <section className="space-y-2.5 pt-4 border-t border-[#DFCFAF]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[#3D2618] min-w-0">
+                    <Sparkles className="w-4 h-4 text-[#8C1D18] shrink-0" aria-hidden="true" />
+                    <h4 className="text-xs font-bold uppercase tracking-wider truncate">
+                      Font Thư pháp riêng từng mục
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const chosen = theme[fontTarget];
+                      onUpdateTheme({
+                        titleFont: chosen,
+                        subheadingFont: chosen,
+                        tocFont: chosen,
+                      });
+                    }}
+                    className="text-[10.5px] font-semibold text-[#8C1D18] hover:underline shrink-0 cursor-pointer"
+                  >
+                    Áp cả 3 mục
+                  </button>
+                </div>
+
+                {/* Target switcher: Tiêu đề chương · Tựa đề/Đề mục · Mục lục */}
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#EDE1CA] border border-[#D8C5A2]">
+                  {(
+                    [
+                      { id: 'titleFont', label: 'Tiêu đề chính' },
+                      { id: 'subheadingFont', label: 'Tựa đề · Mục' },
+                      { id: 'tocFont', label: 'Mục lục' },
+                    ] as const
+                  ).map((target) => {
+                    const active = fontTarget === target.id;
+                    const hasCustom = theme[target.id] !== 'inherit';
+                    return (
+                      <button
+                        key={target.id}
+                        type="button"
+                        onClick={() => setFontTarget(target.id)}
+                        className={`py-1.5 px-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer truncate flex items-center justify-center gap-1 ${
+                          active
+                            ? 'bg-[#8C1D18] text-[#FBF6EC] shadow-2xs'
+                            : 'text-[#4E3929] hover:bg-[#FBF6EC]/70'
+                        }`}
+                      >
+                        <span className="truncate">{target.label}</span>
+                        {hasCustom && (
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              active ? 'bg-[#F6D365]' : 'bg-[#8C1D18]'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 gap-1.5 max-h-[260px] overflow-y-auto pr-0.5">
+                  {CHRONICLE_CALLIGRAPHY_FONT_OPTIONS.map((opt) => {
+                    const activeFontId = theme[fontTarget];
+                    const active = activeFontId === opt.id;
+                    const previewStack =
+                      opt.id === 'inherit'
+                        ? CHRONICLE_FONT_STACKS[theme.fontPreset].heading
+                        : CHRONICLE_CALLIGRAPHY_FONT_STACKS[
+                            opt.id as Exclude<ChronicleCalligraphyFontId, 'inherit'>
+                          ].fontFamily;
+                    const isCallig =
+                      opt.id === 'inherit'
+                        ? CHRONICLE_FONT_STACKS[theme.fontPreset].isCalligraphy
+                        : CHRONICLE_CALLIGRAPHY_FONT_STACKS[
+                            opt.id as Exclude<ChronicleCalligraphyFontId, 'inherit'>
+                          ].isCalligraphy;
+
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateTheme({ [fontTarget]: opt.id })}
+                        aria-pressed={active}
+                        className={`text-left px-3 py-2 rounded-xl border transition-colors cursor-pointer space-y-0.5 ${
+                          active
+                            ? 'border-[#8C1D18] bg-[#FBF6EC] ring-2 ring-[#8C1D18]/15'
+                            : 'border-[#D8C5A2] bg-white/85 hover:bg-white'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11.5px] font-bold text-[#2A190F] truncate">
+                            {opt.label}
+                          </span>
+                          <span className="text-[10px] text-[#6D5442] truncate">{opt.hint}</span>
+                        </div>
+                        <p
+                          className={`truncate leading-snug ${
+                            isCallig ? 'text-[20px]' : 'text-[14.5px] font-semibold'
+                          }`}
+                          style={{
+                            fontFamily: previewStack,
+                            color: active ? theme.primaryColor : '#3D2618',
+                          }}
+                        >
+                          {fontTarget === 'tocFont'
+                            ? 'Chương 01 · Lời Tựa & Khởi nguồn họ Đinh Xuân'
+                            : fontTarget === 'subheadingFont'
+                              ? '❖ Nguồn cội lưu truyền · Tộc ước & Gia phong'
+                              : 'Lời Tựa · Đinh Xuân Tộc Phả'}
                         </p>
                       </button>
                     );

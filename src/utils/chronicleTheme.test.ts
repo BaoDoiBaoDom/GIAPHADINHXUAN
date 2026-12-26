@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CHRONICLE_BORDER_OPTIONS,
+  CHRONICLE_CALLIGRAPHY_FONT_OPTIONS,
   CHRONICLE_FONT_PRESET_OPTIONS,
   CHRONICLE_THEME_PRESETS,
   CHRONICLE_WATERMARK_OPTIONS,
@@ -14,8 +15,9 @@ import {
   sanitizeChronicleThemeConfig,
   toRomanNumeral,
 } from '../hooks/useChronicleTheme';
+import { computeBorderSafePadding } from '../components/decorations/ChronicleBorderOverlay';
 
-test('Chronicle Theme: ships 4 complete presets, 7 BorderStyleId borders, 8 WatermarkStyleId watermarks, and 6 fonts', () => {
+test('Chronicle Theme: ships 4 complete presets, 7 BorderStyleId borders, 8 WatermarkStyleId watermarks, 6 font presets, and 14 calligraphy font choices', () => {
   assert.equal(CHRONICLE_THEME_PRESETS.length, 4);
   assert.deepEqual(
     CHRONICLE_THEME_PRESETS.map((p) => p.id),
@@ -47,9 +49,24 @@ test('Chronicle Theme: ships 4 complete presets, 7 BorderStyleId borders, 8 Wate
     ]
   );
   assert.equal(CHRONICLE_FONT_PRESET_OPTIONS.length, 6);
+  assert.equal(CHRONICLE_CALLIGRAPHY_FONT_OPTIONS.length, 14);
+  for (const requiredId of [
+    'utm-ong-do-gia',
+    'utm-ong-do-tre',
+    'utm-thuphap-thien-an',
+    'hl-thuphap',
+    'uvn-thu-phap',
+    'uvn-giong-song',
+    'water-brush',
+  ]) {
+    assert.ok(
+      CHRONICLE_CALLIGRAPHY_FONT_OPTIONS.some((opt) => opt.id === requiredId),
+      `Missing calligraphy font option: ${requiredId}`
+    );
+  }
 });
 
-test('Chronicle Theme: sanitizes corrupted values, clamps sliders, and migrates legacy border/watermark/font IDs', () => {
+test('Chronicle Theme: sanitizes corrupted values, clamps sliders, migrates legacy IDs, and resolves independent title/subheading/TOC calligraphy fonts', () => {
   const sanitized = sanitizeChronicleThemeConfig({
     presetId: 'unknown-preset',
     backgroundColor: 'javascript:alert(1)',
@@ -62,6 +79,9 @@ test('Chronicle Theme: sanitizes corrupted values, clamps sliders, and migrates 
     watermarkOpacity: 0.95, // clamps to 0.40
     watermarkScale: 0.1, // clamps to 0.55
     fontPreset: 'calligraphy-heading', // legacy -> calligraphy-charm
+    titleFont: 'utm-ong-do-gia',
+    subheadingFont: 'utm-thuphap-thien-an',
+    tocFont: 'hl-thuphap',
     fontSize: 'lg',
     lineHeight: 'relaxed',
     tocLayout: 'top-bar',
@@ -88,6 +108,9 @@ test('Chronicle Theme: sanitizes corrupted values, clamps sliders, and migrates 
   assert.equal(sanitized.watermarkOpacity, 0.4);
   assert.equal(sanitized.watermarkScale, 0.55);
   assert.equal(sanitized.fontPreset, 'calligraphy-charm');
+  assert.equal(sanitized.titleFont, 'utm-ong-do-gia');
+  assert.equal(sanitized.subheadingFont, 'utm-thuphap-thien-an');
+  assert.equal(sanitized.tocFont, 'hl-thuphap');
   assert.equal(sanitized.fontSize, 'lg');
   assert.equal(sanitized.lineHeight, 'relaxed');
   assert.equal(sanitized.tocLayout, 'top-bar');
@@ -100,17 +123,41 @@ test('Chronicle Theme: sanitizes corrupted values, clamps sliders, and migrates 
   assert.equal(sanitized.showSealMark, false);
   assert.equal(sanitized.showDropCap, false);
 
-  // Unknown border falls back to default
+  // Unknown border & calligraphy font fall back cleanly to defaults
   assert.equal(
-    sanitizeChronicleThemeConfig({ borderStyle: 'invalid-border' }).borderStyle,
+    sanitizeChronicleThemeConfig({ borderStyle: 'invalid-border', titleFont: 'bad-font' }).borderStyle,
     DEFAULT_CHRONICLE_THEME.borderStyle
+  );
+  assert.equal(
+    sanitizeChronicleThemeConfig({ titleFont: 'bad-font' }).titleFont,
+    'inherit'
   );
 
   const typo = computeChronicleTypography(sanitized);
   assert.equal(typo.isCalligraphyHeading, true);
+  assert.equal(typo.isCalligraphySubheading, true);
+  assert.equal(typo.isCalligraphyToc, true);
   assert.equal(typo.lineHeightNumeric, 2.08);
-  assert.match(typo.headingFontFamily, /Charm/);
+  assert.match(typo.headingFontFamily, /UTM Ong Do Gia/);
+  assert.match(typo.subheadingFontFamily, /UTM ThuPhap Thien An/);
+  assert.match(typo.tocFontFamily, /HL-ThuPhap/);
   assert.match(typo.titleSizeClass, /46px/);
+});
+
+test('Chronicle Border Clearance: guarantees text padding always clears meander-seal & all borders on mobile and desktop', () => {
+  for (const scale of [75, 100, 160]) {
+    const mobileMeander = computeBorderSafePadding('meander-seal', scale, true);
+    const desktopMeander = computeBorderSafePadding('meander-seal', scale, false);
+    // Compute exact inner edge of meander band on mobile (inset 4px + bandTop + bandThickness)
+    const mobileCorner = Math.round(86 * (scale / 100) * 0.66);
+    const mobileBandInner =
+      4 + Math.round((4 / 112) * mobileCorner) + Math.round((29 / 112) * mobileCorner);
+    assert.ok(
+      mobileMeander.paddingX >= mobileBandInner + 14,
+      `Mobile meander paddingX (${mobileMeander.paddingX}) must stay >=14px inside band (${mobileBandInner}) at ${scale}%`
+    );
+    assert.ok(desktopMeander.paddingX > mobileMeander.paddingX);
+  }
 });
 
 test('Chronicle Theme: formats Arabic, Roman, and Traditional page numbers accurately', () => {

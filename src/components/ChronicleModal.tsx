@@ -69,7 +69,10 @@ import {
   ChroniclePaperTexture,
   ChronicleThemedDivider,
 } from './ChronicleDecorations';
-import { ChronicleBorderOverlay } from './decorations/ChronicleBorderOverlay';
+import {
+  ChronicleBorderOverlay,
+  computeBorderSafePadding,
+} from './decorations/ChronicleBorderOverlay';
 import { ChronicleWatermarkLayer } from './decorations/ChronicleWatermarkLayer';
 import { ThemeCustomizerPanel } from './ThemeCustomizerPanel';
 import {
@@ -163,9 +166,22 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   const [search, setSearch] = useState('');
   const [chapterPageIdx, setChapterPageIdx] = useState(0);
   const [mobileTocOpen, setMobileTocOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
   const [copiedZalo, setCopiedZalo] = useState(false);
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const articleTopRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   const {
     theme: bookTheme,
@@ -251,9 +267,21 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         '--chronicle-accent': bookTheme.accentColor,
         '--chronicle-border': bookTheme.borderColor,
         '--chronicle-heading-font': bookTypography.headingFontFamily,
+        '--chronicle-subheading-font': bookTypography.subheadingFontFamily,
+        '--chronicle-toc-font': bookTypography.tocFontFamily,
         '--chronicle-body-font': bookTypography.bodyFontFamily,
       }) as React.CSSProperties,
     [bookTheme, bookTypography]
+  );
+
+  const bookSafePadding = useMemo(
+    () =>
+      computeBorderSafePadding(
+        bookTheme.borderStyle,
+        Math.round(bookTheme.borderThickness * 100),
+        isMobileViewport
+      ),
+    [bookTheme.borderStyle, bookTheme.borderThickness, isMobileViewport]
   );
 
   // Harmonized outer chrome / TOC / backdrop colors when syncChromeWithTheme is active
@@ -346,15 +374,15 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
             key={idx}
             className={`font-bold pt-3 pb-1.5 flex items-baseline gap-2 border-b ${
               block.level === 2
-                ? bookTypography.isCalligraphyHeading
-                  ? 'text-2xl sm:text-[28px]'
-                  : 'text-xl sm:text-2xl'
-                : bookTypography.isCalligraphyHeading
-                  ? 'text-xl'
-                  : 'text-lg'
+                ? bookTypography.isCalligraphySubheading
+                  ? 'text-[22px] sm:text-[28px] leading-[1.32]'
+                  : 'text-lg sm:text-2xl'
+                : bookTypography.isCalligraphySubheading
+                  ? 'text-[19px] sm:text-xl leading-[1.32]'
+                  : 'text-base sm:text-lg'
             }`}
             style={{
-              fontFamily: 'var(--chronicle-heading-font, var(--font-serif))',
+              fontFamily: 'var(--chronicle-subheading-font, var(--font-serif))',
               color: 'var(--chronicle-primary, #3D2618)',
               borderColor: 'color-mix(in srgb, var(--chronicle-border, #D8C5A2) 55%, transparent)',
             }}
@@ -446,7 +474,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                       key={hIdx}
                       className="px-3.5 py-2.5 font-bold whitespace-nowrap"
                       style={{
-                        fontFamily: 'var(--chronicle-heading-font, var(--font-serif))',
+                        fontFamily: 'var(--chronicle-subheading-font, var(--font-serif))',
                         color: 'var(--chronicle-primary, #3D2618)',
                       }}
                     >
@@ -741,8 +769,10 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
       <div
         className={
           asPage
-            ? `chronicle-print-shell w-full flex flex-col rounded-2xl overflow-hidden border ${
-                activeView === 'chronicle' ? '' : 'bg-white border-[#E7E2D8]'
+            ? `chronicle-print-shell w-full flex flex-col overflow-hidden ${
+                activeView === 'chronicle'
+                  ? 'rounded-none sm:rounded-2xl border-0 sm:border'
+                  : 'rounded-2xl border bg-white border-[#E7E2D8]'
               }`
             : `chronicle-print-shell w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl shadow-2xl overflow-hidden border ${
                 activeView === 'chronicle' ? '' : 'bg-[#FAF8F4] border-[#E7E2D8]'
@@ -757,10 +787,12 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
             : undefined
         }
       >
-        {/* Header + Mode-Aware Tab Switcher */}
+        {/* Header + Mode-Aware Tab Switcher (Compact Single-Row on Mobile PWA, Full Banner on PC) */}
         <div
-          className={`no-print px-3.5 sm:px-6 pt-3.5 pb-3 border-b space-y-2.5 relative overflow-hidden ${
-            activeView === 'chronicle' ? '' : 'bg-white border-[#EFECE4]'
+          className={`no-print border-b relative overflow-hidden ${
+            activeView === 'chronicle'
+              ? 'px-3 sm:px-6 py-2 sm:pt-3.5 sm:pb-3 space-y-2'
+              : 'px-3.5 sm:px-6 pt-3.5 pb-3 space-y-2.5 bg-white border-[#EFECE4]'
           }`}
           style={
             activeView === 'chronicle'
@@ -774,7 +806,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         >
           {activeView === 'chronicle' && (
             <>
-              <DongSonDrumWatermark className="w-56 h-56 opacity-[0.08] absolute -right-10 -top-16 pointer-events-none" />
+              <DongSonDrumWatermark className="w-56 h-56 opacity-[0.08] absolute -right-10 -top-16 hidden sm:block pointer-events-none" />
               <CraneCornerMotif className="w-28 h-14 opacity-[0.14] absolute left-2 bottom-0 hidden sm:block pointer-events-none" />
             </>
           )}
@@ -782,7 +814,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
             <div className="min-w-0">
               {activeView === 'chronicle' && (
                 <p
-                  className="text-[10px] sm:text-[10.5px] font-semibold uppercase tracking-[0.18em] mb-0.5 opacity-80 truncate"
+                  className="hidden sm:block text-[10.5px] font-semibold uppercase tracking-[0.18em] mb-0.5 opacity-80 truncate"
                   style={{ color: chromeText }}
                 >
                   Gia Phả Lưu Truyền · Đinh Xuân Tộc
@@ -790,20 +822,33 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
               )}
               <h2
                 id="chronicle-modal-title"
-                className={`font-serif text-lg sm:text-2xl font-semibold truncate ${
-                  activeView === 'chronicle' ? '' : 'text-stone-900'
+                className={`font-serif font-semibold truncate ${
+                  activeView === 'chronicle'
+                    ? 'text-[15px] sm:text-2xl leading-tight'
+                    : 'text-lg sm:text-2xl text-stone-900'
                 }`}
-                style={activeView === 'chronicle' ? { color: chromeText } : undefined}
+                style={
+                  activeView === 'chronicle'
+                    ? {
+                        color: chromeText,
+                        fontFamily: bookTypography.headingFontFamily,
+                      }
+                    : undefined
+                }
               >
                 {mode === 'chronicle'
-                  ? 'Lịch sử & Sử tộc Dòng họ'
+                  ? isMobileViewport && asPage
+                    ? `Sử tộc · ${chapters.length} chương`
+                    : 'Lịch sử & Sử tộc Dòng họ'
                   : mode === 'timeline'
                     ? 'Dòng thời gian · Lịch năm & Biên niên sử'
                     : 'Dòng thời gian · Lịch năm & Sử tộc'}
               </h2>
               <p
                 className={`text-[11px] sm:text-xs mt-0.5 tabular-nums truncate ${
-                  activeView === 'chronicle' ? 'opacity-80' : 'text-stone-500'
+                  activeView === 'chronicle'
+                    ? 'hidden sm:block opacity-80'
+                    : 'text-stone-500'
                 }`}
                 style={activeView === 'chronicle' ? { color: chromeText } : undefined}
               >
@@ -817,6 +862,28 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {activeView === 'chronicle' && editorMode === 'none' && (
                 <>
+                  {/* Mobile-only compact Search & Filter Drawer Toggle */}
+                  <button
+                    type="button"
+                    onClick={() => setMobileSearchOpen((prev) => !prev)}
+                    aria-expanded={mobileSearchOpen}
+                    aria-label="Tìm kiếm và lọc chương Sử tộc"
+                    title="Tìm kiếm & lọc phân mục"
+                    className={`sm:hidden relative inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
+                      mobileSearchOpen || search.trim() || sectionFilter !== 'ALL'
+                        ? 'bg-white/25 border-white/45'
+                        : 'bg-white/10 border-white/20 hover:bg-white/20'
+                    }`}
+                    style={{ color: chromeText }}
+                  >
+                    <Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    {(search.trim() || sectionFilter !== 'ALL') && (
+                      <span
+                        className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#F6D365]"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={() => setCustomizerOpen(true)}
@@ -832,7 +899,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                     onClick={() => window.print()}
                     title="In trang sách hiện tại (Ctrl+P)"
                     aria-label="In trang sách hiện tại"
-                    className="inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 sm:py-2 rounded-lg bg-white/10 border border-white/20 text-xs font-medium hover:bg-white/20 cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 w-8 h-8 sm:w-auto sm:h-auto sm:px-2.5 sm:py-2 rounded-lg bg-white/10 border border-white/20 text-xs font-medium hover:bg-white/20 cursor-pointer"
                     style={{ color: chromeText }}
                   >
                     <Printer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -846,7 +913,8 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                   onClick={() =>
                     editorMode === 'create' ? setEditorMode('none') : openCreateForm()
                   }
-                  className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#8C1D18] text-[#FBF6EC] border border-white/20 text-xs font-semibold hover:bg-[#751713] cursor-pointer"
+                  aria-label="Thêm chương Sử tộc mới"
+                  className="inline-flex items-center justify-center gap-1 w-8 h-8 sm:w-auto sm:h-auto sm:px-3 sm:py-2 rounded-lg bg-[#8C1D18] text-[#FBF6EC] border border-white/20 text-xs font-semibold hover:bg-[#751713] cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span className="hidden sm:inline">Thêm chương</span>
@@ -1288,9 +1356,16 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         {/* ================================================================= */}
         {activeView === 'chronicle' && (
           <>
-            {/* Compact Search & Section Filter Bar (Zero Duplicate Controls on Mobile PWA & PC) */}
+            {/* Compact Search & Section Filter Bar (Collapsible on Mobile PWA, Always Visible on PC) */}
             <div
-              className="no-print px-3.5 sm:px-6 py-2.5 border-b flex flex-wrap items-center gap-2"
+              className={`no-print px-3 sm:px-6 py-2 sm:py-2.5 border-b flex-wrap items-center gap-2 ${
+                mobileSearchOpen ||
+                search.trim() !== '' ||
+                sectionFilter !== 'ALL' ||
+                bookTheme.tocLayout === 'hidden'
+                  ? 'flex'
+                  : 'hidden sm:flex'
+              }`}
               style={{
                 backgroundColor: tocBg,
                 borderColor: `color-mix(in srgb, ${chromeBorderColor} 55%, transparent)`,
@@ -1698,7 +1773,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                 {bookTheme.tocLayout === 'sidebar' && (
                   <nav
                     aria-label="Mục lục lịch sử dòng họ"
-                    className="no-print md:col-span-4 border-b md:border-b-0 md:border-r p-3.5 sm:p-5 space-y-2.5"
+                    className="no-print md:col-span-4 border-b md:border-b-0 md:border-r px-3 py-2 sm:p-5 space-y-2"
                     style={{
                       backgroundColor: tocBg,
                       borderColor: `color-mix(in srgb, ${chromeBorderColor} 55%, transparent)`,
@@ -1717,36 +1792,49 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                           aria-hidden="true"
                         />
                         <span
-                          className="font-serif text-sm font-bold uppercase tracking-wider truncate"
-                          style={{ color: bookTheme.textColor }}
+                          className="hidden md:inline font-serif text-sm font-bold uppercase tracking-wider truncate"
+                          style={{
+                            color: bookTheme.textColor,
+                            fontFamily: bookTypography.tocFontFamily,
+                          }}
                         >
                           Mục lục Sử tộc ({visibleChapters.length})
                         </span>
+                        {/* Compact single-line mobile TOC bar showing active chapter */}
+                        <span
+                          className={`md:hidden truncate ${
+                            bookTypography.isCalligraphyToc
+                              ? 'text-[17px] leading-tight'
+                              : 'text-xs font-semibold'
+                          }`}
+                          style={{
+                            color: bookTheme.textColor,
+                            fontFamily: bookTypography.tocFontFamily,
+                          }}
+                        >
+                          {activeChapter
+                            ? `${
+                                bookTheme.showTocChapterNumbers
+                                  ? `Ch.${String(activeChapter.order).padStart(2, '0')} · `
+                                  : ''
+                              }${activeChapter.title}`
+                            : `Mục lục Sử tộc (${visibleChapters.length})`}
+                        </span>
                       </div>
                       <span
-                        className="md:hidden inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+                        className="md:hidden inline-flex items-center gap-1 text-[11.5px] font-semibold shrink-0"
                         style={{ color: bookTheme.primaryColor }}
                       >
-                        <span>{mobileTocOpen ? 'Thu gọn' : 'Chọn chương'}</span>
+                        <span>
+                          {mobileTocOpen ? 'Đóng' : `Mục lục (${visibleChapters.length})`}
+                        </span>
                         {mobileTocOpen ? (
-                          <ChevronUp className="w-4 h-4" aria-hidden="true" />
+                          <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
                         ) : (
-                          <ChevronDown className="w-4 h-4" aria-hidden="true" />
+                          <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
                         )}
                       </span>
                     </button>
-
-                    {!mobileTocOpen && activeChapter && (
-                      <p
-                        className="md:hidden text-xs truncate pl-6"
-                        style={{ color: bookTheme.mutedTextColor }}
-                      >
-                        Đang đọc:{' '}
-                        <strong style={{ color: bookTheme.textColor }}>
-                          {activeChapter.title}
-                        </strong>
-                      </p>
-                    )}
 
                     <div
                       className={`${mobileTocOpen ? 'block' : 'hidden'} md:block pt-1 ${
@@ -1846,10 +1934,13 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                                 </div>
                               )}
                               <p
-                                className={`font-serif text-[15px] mt-0.5 leading-snug ${
-                                  isSelected ? 'font-bold' : 'font-semibold'
-                                }`}
+                                className={`mt-0.5 leading-snug ${
+                                  bookTypography.isCalligraphyToc
+                                    ? 'text-[19px] leading-[1.28]'
+                                    : 'text-[15px]'
+                                } ${isSelected ? 'font-bold' : 'font-semibold'}`}
                                 style={{
+                                  fontFamily: bookTypography.tocFontFamily,
                                   color:
                                     bookTheme.tocStyle === 'minimal' && isSelected
                                       ? bookTheme.primaryColor
@@ -1891,15 +1982,18 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                               block: 'start',
                             });
                           }}
-                          className={`shrink-0 px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          className={`shrink-0 px-3 py-1.5 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                            bookTypography.isCalligraphyToc ? 'text-[16px] leading-tight' : 'text-xs'
+                          } ${
                             bookTheme.tocStyle === 'classic-list'
                               ? 'border-b-2 rounded-none'
                               : bookTheme.tocStyle === 'minimal'
                                 ? 'rounded-md'
                                 : 'rounded-lg border'
                           }`}
-                          style={
-                            isSelected
+                          style={{
+                            fontFamily: bookTypography.tocFontFamily,
+                            ...(isSelected
                               ? bookTheme.tocStyle === 'classic-list'
                                 ? {
                                     borderBottomColor: bookTheme.primaryColor,
@@ -1920,8 +2014,8 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                                       ? `color-mix(in srgb, ${chromeBorderColor} 60%, transparent)`
                                       : 'transparent',
                                   color: bookTheme.textColor,
-                                }
-                          }
+                                }),
+                          }}
                         >
                           {bookTheme.showTocChapterNumbers
                             ? `Ch.${String(ch.order).padStart(2, '0')} · `
@@ -1933,10 +2027,10 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                   </nav>
                 )}
 
-                {/* Dynamic Archival Book Page Canvas (Live Preview + Print-Exact) */}
+                {/* Dynamic Archival Book Page Canvas (Edge-to-Edge Single Frame on Mobile, Framed Sheet on PC) */}
                 <article
                   ref={articleTopRef}
-                  className={`chronicle-print-article p-3 sm:p-6 lg:p-8 ${
+                  className={`chronicle-print-article p-0 sm:p-6 lg:p-8 ${
                     bookTheme.tocLayout === 'sidebar'
                       ? 'md:col-span-8'
                       : 'w-full max-w-4xl mx-auto'
@@ -1944,7 +2038,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                   style={{ backgroundColor: backdropBg }}
                 >
                   <div
-                    className="chronicle-book-page relative rounded-xl shadow-sm overflow-hidden transition-colors duration-200"
+                    className="chronicle-book-page relative rounded-none sm:rounded-xl shadow-none sm:shadow-sm overflow-hidden transition-colors duration-200"
                     style={{
                       ...bookCssVars,
                       backgroundColor: bookTheme.backgroundColor,
@@ -1971,13 +2065,15 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                       color={bookTheme.borderColor}
                     />
 
-                    {/* Inner Book Content Padding (relative z-20) */}
+                    {/* Inner Book Content Padding (relative z-20, mathematically guaranteed safe border clearance) */}
                     <div
-                      className={`relative z-20 space-y-6 ${
-                        bookTheme.borderStyle === 'none'
-                          ? 'px-5 py-6 sm:px-10 sm:py-9'
-                          : 'px-7 py-9 sm:px-14 sm:py-12'
-                      }`}
+                      className="relative z-20 space-y-5 sm:space-y-6"
+                      style={{
+                        paddingLeft: `${bookSafePadding.paddingX}px`,
+                        paddingRight: `${bookSafePadding.paddingX}px`,
+                        paddingTop: `${bookSafePadding.paddingY}px`,
+                        paddingBottom: `${bookSafePadding.paddingY}px`,
+                      }}
                     >
                       {/* Optional Cover Scroll Illustration framed in current theme border color */}
                       {bookTheme.showCoverBanner && (

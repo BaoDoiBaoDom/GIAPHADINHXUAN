@@ -816,7 +816,9 @@ export const AppShell: React.FC<AppShellProps> = ({
           className={`flex-1 w-full pb-mobile-nav md:pb-10 ${
             isTreeFullCanvas
               ? 'px-2 sm:px-5 py-2.5 sm:py-4'
-              : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-7'
+              : activeTab === 'chronicle'
+                ? 'max-w-6xl mx-auto px-0 sm:px-6 lg:px-8 py-0 sm:py-6'
+                : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-7'
           }`}
         >
           {children}

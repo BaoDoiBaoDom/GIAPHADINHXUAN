@@ -1,0 +1,86 @@
+/* ==========================================================================
+ * VIETNAMESE CALLIGRAPHY FONTS (jsDelivr CDN — BaoDoiBaoDom/sutoc-fonts@main)
+ * Covers both classic Vietnamese UTM / HL / UVN calligraphy faces and live
+ * Vietnamese brush calligraphy faces hosted on BaoDoiBaoDom/sutoc-fonts.
+ * ========================================================================== */
+
+@font-face {
+  font-family: 'UTM Ong Do Gia';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/UTM-Ong-Do-Gia.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'UTM Ong Do Tre';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/UTM-Ong-Do-Tre.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'UTM ThuPhap Thien An';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/UTM-ThuPhap-Thien-An.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HL-ThuPhap';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HL-ThuPhap-Unicode.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'UVN Thu Phap';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/UVN-Thu-Phap.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'UVN Giong Song';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/UVN-Giong-Song.ttf') format('truetype');
+  font-display: swap;
+}
+
+/* Live Vietnamese-compatible brush calligraphy fonts verified on sutoc-fonts@main */
+@font-face {
+  font-family: 'Water Brush';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/Water-Brush.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Comforter Brush';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/Comforter-Brush.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Splash';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/Splash.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Qwitcher Grypen';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/Qwitcher-Grypen.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Qwitcher Grypen';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/Qwitcher-Grypen-700.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Kolker Brush';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/Kolker-Brush.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Hurricane';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/Hurricane.ttf') format('truetype');
+  font-display: swap;
+}

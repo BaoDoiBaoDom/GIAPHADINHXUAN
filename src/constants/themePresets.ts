@@ -1,6 +1,7 @@
 import type {
   ChronicleAccentSwatch,
   ChronicleBorderStyle,
+  ChronicleCalligraphyFontId,
   ChronicleFontPreset,
   ChronicleFontSize,
   ChronicleLineHeight,
@@ -50,6 +51,9 @@ export const CHRONICLE_THEME_PRESETS: ChronicleThemePreset[] = [
       watermarkOpacity: 0.11,
       watermarkScale: 1.0,
       fontPreset: 'calligraphy-charm',
+      titleFont: 'inherit',
+      subheadingFont: 'inherit',
+      tocFont: 'inherit',
       fontSize: 'md',
       lineHeight: 'normal',
       titleAlign: 'center',
@@ -92,6 +96,9 @@ export const CHRONICLE_THEME_PRESETS: ChronicleThemePreset[] = [
       watermarkOpacity: 0.11,
       watermarkScale: 1.05,
       fontPreset: 'classic-serif',
+      titleFont: 'inherit',
+      subheadingFont: 'inherit',
+      tocFont: 'inherit',
       fontSize: 'md',
       lineHeight: 'relaxed',
       titleAlign: 'center',
@@ -134,6 +141,9 @@ export const CHRONICLE_THEME_PRESETS: ChronicleThemePreset[] = [
       watermarkOpacity: 0.05,
       watermarkScale: 0.95,
       fontPreset: 'modern-sans',
+      titleFont: 'inherit',
+      subheadingFont: 'inherit',
+      tocFont: 'inherit',
       fontSize: 'md',
       lineHeight: 'normal',
       titleAlign: 'left',
@@ -176,6 +186,9 @@ export const CHRONICLE_THEME_PRESETS: ChronicleThemePreset[] = [
       watermarkOpacity: 0.12,
       watermarkScale: 1.08,
       fontPreset: 'calligraphy-brush',
+      titleFont: 'inherit',
+      subheadingFont: 'inherit',
+      tocFont: 'inherit',
       fontSize: 'md',
       lineHeight: 'relaxed',
       titleAlign: 'center',
@@ -433,6 +446,156 @@ export const CHRONICLE_FONT_STACKS: Record<
   'modern-sans': {
     heading: '"Playfair Display", "Noto Serif", Georgia, serif',
     body: '"Be Vietnam Pro", "Plus Jakarta Sans", system-ui, sans-serif',
+    isCalligraphy: false,
+  },
+};
+
+export interface ChronicleCalligraphyFontMeta
+  extends ChronicleOptionMeta<ChronicleCalligraphyFontId> {
+  group: 'default' | 'vn-traditional' | 'brush-cdn' | 'classic';
+}
+
+export const CHRONICLE_CALLIGRAPHY_FONT_OPTIONS: ChronicleCalligraphyFontMeta[] = [
+  {
+    id: 'inherit',
+    label: 'Theo bộ chữ chung',
+    hint: 'Tự động khớp bộ chữ đang chọn',
+    group: 'default',
+  },
+  {
+    id: 'utm-ong-do-gia',
+    label: 'UTM Ông Đồ Già',
+    hint: 'Thư pháp cổ truyền nét trầm hùng',
+    group: 'vn-traditional',
+  },
+  {
+    id: 'utm-ong-do-tre',
+    label: 'UTM Ông Đồ Trẻ',
+    hint: 'Thư pháp Việt phóng khoáng, mềm mại',
+    group: 'vn-traditional',
+  },
+  {
+    id: 'utm-thuphap-thien-an',
+    label: 'UTM Thư Pháp Thiên Ân',
+    hint: 'Nét bút lông thanh thoát uyển chuyển',
+    group: 'vn-traditional',
+  },
+  {
+    id: 'hl-thuphap',
+    label: 'HL Thư Pháp',
+    hint: 'Thư pháp Unicode nét mực sắc sảo',
+    group: 'vn-traditional',
+  },
+  {
+    id: 'uvn-thu-phap',
+    label: 'UVN Thư Pháp',
+    hint: 'Chữ thư pháp cổ điển cân đối',
+    group: 'vn-traditional',
+  },
+  {
+    id: 'uvn-giong-song',
+    label: 'UVN Giòng Sông',
+    hint: 'Nét bút mềm mại uyển chuyển như dòng sông',
+    group: 'vn-traditional',
+  },
+  {
+    id: 'water-brush',
+    label: 'Water Brush',
+    hint: 'Bút mực nước đậm nét (sutoc-fonts CDN)',
+    group: 'brush-cdn',
+  },
+  {
+    id: 'comforter-brush',
+    label: 'Comforter Brush',
+    hint: 'Cọ thư pháp bản lớn nổi bật (sutoc-fonts CDN)',
+    group: 'brush-cdn',
+  },
+  {
+    id: 'splash-brush',
+    label: 'Splash Brush',
+    hint: 'Nét cọ phóng khoáng tự nhiên (sutoc-fonts CDN)',
+    group: 'brush-cdn',
+  },
+  {
+    id: 'qwitcher-grypen',
+    label: 'Qwitcher Grypen',
+    hint: 'Bút lông thanh mảnh nghệ thuật (sutoc-fonts CDN)',
+    group: 'brush-cdn',
+  },
+  {
+    id: 'charm',
+    label: 'Charm Cổ điển',
+    hint: 'Thư pháp nghiêng duyên dáng, dễ đọc',
+    group: 'classic',
+  },
+  {
+    id: 'dancing-script',
+    label: 'Dancing Script',
+    hint: 'Nét bút mềm mại thân thiện',
+    group: 'classic',
+  },
+  {
+    id: 'noto-serif',
+    label: 'Noto Serif Sách cổ',
+    hint: 'Chữ có chân trang nghiêm, rõ ràng',
+    group: 'classic',
+  },
+];
+
+export const CHRONICLE_CALLIGRAPHY_FONT_STACKS: Record<
+  Exclude<ChronicleCalligraphyFontId, 'inherit'>,
+  { fontFamily: string; isCalligraphy: boolean }
+> = {
+  'utm-ong-do-gia': {
+    fontFamily: '"UTM Ong Do Gia", "Water Brush", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'utm-ong-do-tre': {
+    fontFamily: '"UTM Ong Do Tre", "Comforter Brush", "Dancing Script", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'utm-thuphap-thien-an': {
+    fontFamily: '"UTM ThuPhap Thien An", "Splash", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hl-thuphap': {
+    fontFamily: '"HL-ThuPhap", "Qwitcher Grypen", "Charmonman", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'uvn-thu-phap': {
+    fontFamily: '"UVN Thu Phap", "Kolker Brush", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'uvn-giong-song': {
+    fontFamily: '"UVN Giong Song", "Hurricane", "Dancing Script", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'water-brush': {
+    fontFamily: '"Water Brush", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'comforter-brush': {
+    fontFamily: '"Comforter Brush", "Dancing Script", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'splash-brush': {
+    fontFamily: '"Splash", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'qwitcher-grypen': {
+    fontFamily: '"Qwitcher Grypen", "Charmonman", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  charm: {
+    fontFamily: '"Charm", "Playfair Display", Georgia, serif',
+    isCalligraphy: true,
+  },
+  'dancing-script': {
+    fontFamily: '"Dancing Script", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'noto-serif': {
+    fontFamily: '"Noto Serif", "Playfair Display", Georgia, serif',
     isCalligraphy: false,
   },
 };

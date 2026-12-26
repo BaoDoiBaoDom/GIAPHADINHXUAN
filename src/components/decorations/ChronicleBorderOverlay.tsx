@@ -1,5 +1,5 @@
-import React, { useId } from 'react';
-import { BorderOverlayProps } from './decorationTypes';
+import React, { useEffect, useId, useState } from 'react';
+import { BorderOverlayProps, BorderStyleId } from './decorationTypes';
 
 /**
  * Museum-Grade Vietnamese Heritage Page Borders (100% Inline SVG · Line art 0.5pt–1.5pt).
@@ -852,6 +852,106 @@ export const BorderCornerPreview: React.FC<{
 };
 
 /* ========================================================================== */
+/* RESPONSIVE SAFE-CLEARANCE PADDING CALCULATOR                               */
+/* Guarantees text never touches or overlaps any border style on PC or Mobile */
+/* ========================================================================== */
+
+const MOBILE_BORDER_SCALE_MULTIPLIER = 0.66;
+
+export interface BorderSafePadding {
+  paddingX: number;
+  paddingY: number;
+}
+
+export function computeBorderSafePadding(
+  styleId: BorderStyleId,
+  cornerScale = 100,
+  isMobile = false
+): BorderSafePadding {
+  if (styleId === 'none') {
+    return {
+      paddingX: isMobile ? 16 : 40,
+      paddingY: isMobile ? 20 : 36,
+    };
+  }
+
+  const rawScale = Math.max(0.6, Math.min(1.6, cornerScale / 100));
+  const effScale = rawScale * (isMobile ? MOBILE_BORDER_SCALE_MULTIPLIER : 1);
+  const insetPx = isMobile ? 4 : 10; // matches inset-1 sm:inset-2.5
+  const gapX = isMobile ? 16 : 26;
+  const gapY = isMobile ? 18 : 28;
+
+  switch (styleId) {
+    case 'thin-single': {
+      const cornerPx = Math.round(78 * effScale);
+      const innerRail = Math.round((18 / 120) * cornerPx);
+      return {
+        paddingX: insetPx + innerRail + gapX,
+        paddingY: insetPx + Math.round((24 / 120) * cornerPx) + gapY,
+      };
+    }
+    case 'woodblock-notched': {
+      const cornerPx = Math.round(92 * effScale);
+      const innerRail = Math.round((18 / 132) * cornerPx);
+      return {
+        paddingX: insetPx + innerRail + gapX,
+        paddingY: insetPx + Math.round((28 / 132) * cornerPx) + gapY,
+      };
+    }
+    case 'meander-seal': {
+      const cornerPx = Math.round(86 * effScale);
+      const bandTop = Math.round((4 / 112) * cornerPx);
+      const bandThickness = Math.round((29 / 112) * cornerPx);
+      const bandInnerEdge = insetPx + bandTop + bandThickness;
+      return {
+        paddingX: bandInnerEdge + gapX,
+        paddingY: bandInnerEdge + gapY + (isMobile ? 2 : 10),
+      };
+    }
+    case 'dragon-phoenix': {
+      const cornerPx = Math.round(108 * effScale);
+      const innerRail = Math.round((16 / 156) * cornerPx);
+      return {
+        paddingX: insetPx + innerRail + gapX,
+        paddingY: insetPx + Math.round((32 / 156) * cornerPx) + gapY,
+      };
+    }
+    case 'lotus-four-seasons': {
+      const cornerPx = Math.round(98 * effScale);
+      const innerRail = Math.round((16 / 148) * cornerPx);
+      return {
+        paddingX: insetPx + innerRail + gapX,
+        paddingY: insetPx + Math.round((28 / 148) * cornerPx) + gapY,
+      };
+    }
+    case 'ink-bamboo-plum':
+    default: {
+      return {
+        paddingX: insetPx + 12 + gapX,
+        paddingY: insetPx + 18 + gapY,
+      };
+    }
+  }
+}
+
+function useIsCompactViewport(): boolean {
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const sync = () => setIsMobile(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  return isMobile;
+}
+
+/* ========================================================================== */
 /* MAIN BORDER OVERLAY COMPONENT (ALL 7 STYLES)                               */
 /* ========================================================================== */
 
@@ -862,9 +962,12 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
   color,
 }) => {
   const uniqueId = useId().replace(/:/g, '');
+  const isMobile = useIsCompactViewport();
   if (styleId === 'none') return null;
 
-  const scaleFactor = Math.max(0.6, Math.min(1.6, cornerScale / 100));
+  const scaleFactor =
+    Math.max(0.6, Math.min(1.6, cornerScale / 100)) *
+    (isMobile ? MOBILE_BORDER_SCALE_MULTIPLIER : 1);
   const alpha = Math.max(0.05, Math.min(1, opacity / 100));
 
   const wrapperStyle: React.CSSProperties = {
@@ -886,7 +989,7 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
       <div
         aria-hidden="true"
         data-border-id={uniqueId}
-        className="pointer-events-none absolute inset-1.5 sm:inset-2.5 z-10 overflow-hidden select-none"
+        className="pointer-events-none absolute inset-1 sm:inset-2.5 z-10 overflow-hidden select-none"
         style={wrapperStyle}
       >
         {/* Seamless 4 straight connecting rails spanning strictly between corners */}
@@ -1013,7 +1116,7 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
       <div
         aria-hidden="true"
         data-border-id={uniqueId}
-        className="pointer-events-none absolute inset-1.5 sm:inset-2.5 z-10 overflow-hidden select-none"
+        className="pointer-events-none absolute inset-1 sm:inset-2.5 z-10 overflow-hidden select-none"
         style={wrapperStyle}
       >
         {/* Outer woodblock rails connecting cleanly between the 4 stepped corners (NEVER cutting across notches!) */}
@@ -1156,7 +1259,7 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
       <div
         aria-hidden="true"
         data-border-id={uniqueId}
-        className="pointer-events-none absolute inset-1.5 sm:inset-2.5 z-10 overflow-hidden select-none"
+        className="pointer-events-none absolute inset-1 sm:inset-2.5 z-10 overflow-hidden select-none"
         style={wrapperStyle}
       >
         {/* Top Continuous Repeating Hồi Văn Meander Band */}
@@ -1360,7 +1463,7 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
       <div
         aria-hidden="true"
         data-border-id={uniqueId}
-        className="pointer-events-none absolute inset-1.5 sm:inset-2.5 z-10 overflow-hidden select-none"
+        className="pointer-events-none absolute inset-1 sm:inset-2.5 z-10 overflow-hidden select-none"
         style={wrapperStyle}
       >
         {/* Seamless double imperial perimeter rails between corners */}
@@ -1499,7 +1602,7 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
       <div
         aria-hidden="true"
         data-border-id={uniqueId}
-        className="pointer-events-none absolute inset-1.5 sm:inset-2.5 z-10 overflow-hidden select-none"
+        className="pointer-events-none absolute inset-1 sm:inset-2.5 z-10 overflow-hidden select-none"
         style={wrapperStyle}
       >
         {/* Outer solid & inner dashed-lotus connecting rails */}
@@ -1633,7 +1736,7 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
     <div
       aria-hidden="true"
       data-border-id={uniqueId}
-      className="pointer-events-none absolute inset-1.5 sm:inset-2.5 z-10 overflow-hidden select-none"
+      className="pointer-events-none absolute inset-1 sm:inset-2.5 z-10 overflow-hidden select-none"
       style={wrapperStyle}
     >
       {/* Whisper-thin scholar's ink wash bounding frame */}

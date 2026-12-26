@@ -28,6 +28,22 @@ export type ChronicleFontPreset =
   | 'calligraphy-imperial'
   | 'modern-sans';
 
+export type ChronicleCalligraphyFontId =
+  | 'inherit'
+  | 'utm-ong-do-gia'
+  | 'utm-ong-do-tre'
+  | 'utm-thuphap-thien-an'
+  | 'hl-thuphap'
+  | 'uvn-thu-phap'
+  | 'uvn-giong-song'
+  | 'water-brush'
+  | 'comforter-brush'
+  | 'splash-brush'
+  | 'qwitcher-grypen'
+  | 'charm'
+  | 'dancing-script'
+  | 'noto-serif';
+
 export type ChronicleFontSize = 'sm' | 'md' | 'lg';
 
 export type ChronicleLineHeight = 'compact' | 'normal' | 'relaxed';
@@ -79,6 +95,12 @@ export interface ChronicleThemeConfig {
 
   /** Reading Typography & Calligraphy Controls */
   fontPreset: ChronicleFontPreset;
+  /** Dedicated calligraphy/display font for Chapter Title & Book Banner */
+  titleFont: ChronicleCalligraphyFontId;
+  /** Dedicated calligraphy/display font for Subheadings (## / ###) */
+  subheadingFont: ChronicleCalligraphyFontId;
+  /** Dedicated calligraphy/display font for Table of Contents (Mục lục) */
+  tocFont: ChronicleCalligraphyFontId;
   fontSize: ChronicleFontSize;
   lineHeight: ChronicleLineHeight;
 
