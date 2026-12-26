@@ -11,6 +11,7 @@ import {
   CloudUpload,
   CornerDownLeft,
   EyeOff,
+  Frame,
   GitBranch,
   History,
   Image as ImageIcon,
@@ -24,6 +25,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Type,
   Users,
   X,
 } from 'lucide-react';
@@ -40,6 +42,13 @@ import type {
   Member,
   MemberPrivatePii,
 } from '../types/genealogy';
+import type { ChronicleCalligraphyFontId } from '../types/chronicleTheme';
+import {
+  CHRONICLE_BORDER_OPTIONS,
+  CHRONICLE_CALLIGRAPHY_FONT_OPTIONS,
+  CHRONICLE_CALLIGRAPHY_FONT_STACKS,
+  CHRONICLE_WATERMARK_OPTIONS,
+} from '../constants/themePresets';
 import { formatLunarShort, type AlertItem } from '../utils/alerts';
 import { getMemberById, normalizeVietnamese } from '../utils/genealogy';
 import { analyzeKinshipV6 } from '../utils/kinship';
@@ -62,6 +71,16 @@ import {
   sanitizeSafeImageUrl,
 } from '../utils/rbacTools';
 import { ClanEmblem } from './ClanEmblem';
+import { ChroniclePaperTexture } from './ChronicleDecorations';
+import {
+  BorderCornerPreview,
+  ChronicleBorderOverlay,
+  computeBorderSafePadding,
+} from './decorations/ChronicleBorderOverlay';
+import {
+  ChronicleWatermarkLayer,
+  WatermarkMedallionArt,
+} from './decorations/ChronicleWatermarkLayer';
 import { HighlightedText } from './HighlightedText';
 import { MemberAvatar } from './MemberAvatar';
 import { PhotoPickerModal } from './PhotoPickerModal';
@@ -105,7 +124,15 @@ interface SearchHomeViewProps {
 }
 
 type SearchQuickFilter = 'all' | 'living' | 'deceased' | 'dinhxuan';
-type StudioTab = 'event' | 'background' | 'banner' | 'features';
+type StudioTab = 'event' | 'background' | 'art' | 'banner' | 'features';
+
+const HOME_BORDER_COLORS: Array<{ hex: string; label: string }> = [
+  { hex: '#9A7B3E', label: 'Vàng đồng cổ' },
+  { hex: '#8B1E1E', label: 'Đỏ son lễ hội' },
+  { hex: '#0F4C3A', label: 'Xanh ngọc gia tộc' },
+  { hex: '#4A3222', label: 'Nâu gỗ trầm' },
+  { hex: '#3F3D39', label: 'Mực tàu cổ điển' },
+];
 
 const TOGGLEABLE_FEATURES: Array<{ id: ActiveTab; label: string }> = [
   { id: 'directory', label: 'Danh bạ toàn họ' },
@@ -165,6 +192,18 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
   >(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [savingCloud, setSavingCloud] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   // Build rotating chronicle quote pool and pick a fresh quote on every Home mount
   const quotePool = useMemo(
@@ -497,8 +536,30 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
   };
 
   const safeBgUrl = sanitizeSafeImageUrl(homeConfig.backgroundImageUrl);
-  const bgOpacity = Math.max(0, Math.min(45, homeConfig.backgroundOpacity ?? 16));
+  const bgOpacity = Math.max(0, Math.min(65, homeConfig.backgroundOpacity ?? 18));
   const safeDoodleUrl = sanitizeSafeImageUrl(homeConfig.eventDoodleUrl);
+  const homeBorderStyle = homeConfig.borderStyle ?? 'none';
+  const homeBorderColor = homeConfig.borderColor ?? '#9A7B3E';
+  const homeBorderOpacity = Math.max(15, Math.min(100, homeConfig.borderOpacity ?? 75));
+  const homeBorderThickness = Math.max(75, Math.min(140, homeConfig.borderThickness ?? 95));
+  const homeWatermarkType = homeConfig.watermarkType ?? 'none';
+  const homeWatermarkOpacity = Math.max(2, Math.min(30, homeConfig.watermarkOpacity ?? 8));
+  const homeWatermarkScale = Math.max(55, Math.min(140, homeConfig.watermarkScale ?? 95));
+  const homePaperTexture = Boolean(homeConfig.paperTexture);
+
+  const resolveCalligraphyStack = (fontId?: ChronicleCalligraphyFontId) => {
+    if (!fontId || fontId === 'inherit') return null;
+    return CHRONICLE_CALLIGRAPHY_FONT_STACKS[fontId] ?? null;
+  };
+  const titleFontResolved = resolveCalligraphyStack(homeConfig.titleFont);
+  const mottoFontResolved = resolveCalligraphyStack(homeConfig.mottoFont);
+  const bannerFontResolved = resolveCalligraphyStack(homeConfig.bannerFont);
+
+  const homeBorderSafePadding = useMemo(
+    () => computeBorderSafePadding(homeBorderStyle, homeBorderThickness, isMobileViewport),
+    [homeBorderStyle, homeBorderThickness, isMobileViewport]
+  );
+
   const bannerToneCls =
     homeConfig.bannerTone === 'crimson'
       ? 'bg-rose-950 text-amber-50 border-rose-900'
@@ -508,19 +569,51 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
           ? 'bg-[#F3EFE6] text-stone-900 border-[#DCD6CA]'
           : 'bg-emerald-950 text-emerald-50 border-emerald-900';
 
+  const watercolorBgPresets = HOME_BACKGROUND_PRESETS.filter((b) => b.category !== 'heritage');
+  const heritagePhotoBgPresets = HOME_BACKGROUND_PRESETS.filter((b) => b.category === 'heritage');
+
   return (
     <div className="relative w-full">
-      {/* Optional Custom Background Image Canvas */}
+      {/* Optional Custom Background Image Canvas (Fine-art Lotus Watercolor / Heritage) */}
       {safeBgUrl && (
-        <div
-          aria-hidden="true"
-          data-testid="home-custom-background"
-          className="pointer-events-none fixed inset-0 z-0 bg-center bg-cover transition-opacity duration-300"
-          style={{
-            backgroundImage: `url("${safeBgUrl}")`,
-            opacity: bgOpacity / 100,
-          }}
-        />
+        <>
+          <div
+            aria-hidden="true"
+            data-testid="home-custom-background"
+            className="pointer-events-none fixed inset-0 z-0 bg-bottom sm:bg-center bg-cover transition-opacity duration-300"
+            style={{
+              backgroundImage: `url("${safeBgUrl}")`,
+              opacity: bgOpacity / 100,
+            }}
+          />
+          {bgOpacity > 22 && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none fixed inset-0 z-0"
+              style={{
+                background:
+                  'radial-gradient(ellipse 72% 64% at 50% 42%, rgba(250,248,244,0.62) 0%, rgba(250,248,244,0.2) 58%, rgba(250,248,244,0) 100%)',
+              }}
+            />
+          )}
+        </>
+      )}
+
+      {/* Optional Inherited Archival Paper Grain & Center Watermark Medallion */}
+      {homePaperTexture && (
+        <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+          <ChroniclePaperTexture enabled />
+        </div>
+      )}
+      {homeWatermarkType !== 'none' && (
+        <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+          <ChronicleWatermarkLayer
+            styleId={homeWatermarkType}
+            opacity={homeWatermarkOpacity}
+            scale={homeWatermarkScale}
+            color={homeBorderColor}
+          />
+        </div>
       )}
 
       <div
@@ -530,11 +623,35 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             : showExtendedBlocks
             ? `max-w-5xl mx-auto px-1 ${densityPadding}`
             : 'min-h-[calc(100vh-11rem)] max-w-2xl mx-auto flex flex-col items-center justify-center py-5 sm:py-8 px-1'
+        } ${
+          !isSearching && homeBorderStyle !== 'none'
+            ? 'rounded-2xl bg-[#FAF8F4]/72 backdrop-blur-[1px] shadow-[0_8px_30px_rgba(44,26,17,0.06)] my-1 sm:my-2'
+            : ''
         }`}
+        style={
+          !isSearching && homeBorderStyle !== 'none'
+            ? {
+                paddingLeft: `${homeBorderSafePadding.paddingX}px`,
+                paddingRight: `${homeBorderSafePadding.paddingX}px`,
+                paddingTop: `${Math.max(20, homeBorderSafePadding.paddingY - 4)}px`,
+                paddingBottom: `${Math.max(24, homeBorderSafePadding.paddingY)}px`,
+              }
+            : undefined
+        }
       >
+        {/* Optional Inherited Heritage SVG Page Border around Home Canvas */}
+        {!isSearching && homeBorderStyle !== 'none' && (
+          <ChronicleBorderOverlay
+            styleId={homeBorderStyle}
+            cornerScale={homeBorderThickness}
+            opacity={homeBorderOpacity}
+            color={homeBorderColor}
+          />
+        )}
+
         {/* Top Utility Row: Home Customization Studio Trigger (Manager / Admin ONLY) */}
         {canSaveGlobal && (
-          <div className="w-full flex items-center justify-end gap-2 mb-2">
+          <div className="relative z-20 w-full flex items-center justify-end gap-2 mb-2">
             <button
               type="button"
               data-testid="home-customize-btn"
@@ -557,7 +674,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
           <section
             data-testid="home-customize-panel"
             aria-label="Studio Tùy chỉnh Trang chủ"
-            className="w-full bg-white/98 backdrop-blur-xs border border-[#DCD6CA] rounded-2xl p-4 sm:p-5 shadow-md mb-5 space-y-4 text-left"
+            className="relative z-20 w-full bg-white/98 backdrop-blur-xs border border-[#DCD6CA] rounded-2xl p-4 sm:p-5 shadow-md mb-5 space-y-4 text-left"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
               <div>
@@ -565,7 +682,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                   Studio Tùy chỉnh Trang chủ
                 </h2>
                 <p className="text-xs text-stone-500 mt-0.5">
-                  Đổi mẫu sự kiện kiểu Google Doodle, ảnh nền, banner thông báo, ảnh nổi bật và ẩn/hiện chức năng.
+                  Chọn tranh thủy mặc hoa sen, sự kiện Doodle, khung viền di sản, nền chìm, thư pháp và ẩn/hiện chức năng.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -596,7 +713,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               {(
                 [
                   { id: 'event' as StudioTab, label: 'Sự kiện & Doodle', icon: Sparkles },
-                  { id: 'background' as StudioTab, label: 'Ảnh nền & Ảnh nổi bật', icon: ImageIcon },
+                  { id: 'background' as StudioTab, label: 'Tranh nền & Ảnh nổi bật', icon: ImageIcon },
+                  { id: 'art' as StudioTab, label: 'Khung, Nền chìm & Thư pháp', icon: Frame },
                   { id: 'banner' as StudioTab, label: 'Banner chữ & Bố cục', icon: Megaphone },
                   { id: 'features' as StudioTab, label: 'Ẩn / Hiện chức năng', icon: EyeOff },
                 ]
@@ -715,15 +833,20 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               </div>
             )}
 
-            {/* STUDIO TAB 2: BACKGROUND IMAGE & FEATURED PHOTO STRIP */}
+            {/* STUDIO TAB 2: FINE-ART WATERCOLOR BACKGROUNDS & FEATURED PHOTO STRIP */}
             {studioTab === 'background' && (
               <div className="space-y-4">
                 <div className="space-y-2">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-                    Chọn mẫu Ảnh nền Trang chủ
-                  </p>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-                    {HOME_BACKGROUND_PRESETS.map((bg) => {
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-900">
+                      Tranh nền Thủy mặc &amp; Hoa sen nghệ thuật (Ưu tiên thanh thoát)
+                    </p>
+                    <span className="text-[10.5px] text-stone-500">
+                      Tự cân sáng giữa trang cho chữ rõ nét
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                    {watercolorBgPresets.map((bg) => {
                       const active = (homeConfig.backgroundImageUrl ?? '') === bg.url;
                       return (
                         <button
@@ -734,22 +857,63 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                             onChangeHomeConfig({
                               ...homeConfig,
                               backgroundImageUrl: bg.url,
+                              backgroundOpacity:
+                                bg.url && bg.recommendedOpacity
+                                  ? bg.recommendedOpacity
+                                  : homeConfig.backgroundOpacity ?? 18,
                             })
                           }
-                          className={`p-2 rounded-xl border text-left transition-colors cursor-pointer space-y-1.5 ${
+                          className={`p-1.5 rounded-xl border text-left transition-all cursor-pointer space-y-1.5 ${
+                            active
+                              ? 'border-emerald-900 bg-emerald-950/[0.06] ring-1 ring-emerald-900/20'
+                              : 'border-[#E7E2D8] bg-[#FAF8F4] hover:bg-white'
+                          }`}
+                        >
+                          <div className="h-14 rounded-lg overflow-hidden bg-[#EFECE4] border border-[#E6E1D6] flex items-center justify-center">
+                            {bg.url ? (
+                              <img src={bg.url} alt={bg.label} className="w-full h-full object-cover" />
+                            ) : (
+                              <span className="text-[10px] text-stone-400">Giấy trơn</span>
+                            )}
+                          </div>
+                          <p className="text-[10.5px] font-medium text-stone-800 leading-tight line-clamp-2">
+                            {bg.label}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                    Ảnh di sản Từ đường &amp; Gia phả
+                  </p>
+                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                    {heritagePhotoBgPresets.map((bg) => {
+                      const active = (homeConfig.backgroundImageUrl ?? '') === bg.url;
+                      return (
+                        <button
+                          key={bg.id}
+                          type="button"
+                          data-testid={`bg-preset-${bg.id}`}
+                          onClick={() =>
+                            onChangeHomeConfig({
+                              ...homeConfig,
+                              backgroundImageUrl: bg.url,
+                              backgroundOpacity: bg.recommendedOpacity ?? 18,
+                            })
+                          }
+                          className={`p-1.5 rounded-xl border text-left transition-colors cursor-pointer space-y-1.5 ${
                             active
                               ? 'border-emerald-900 bg-emerald-950/[0.06]'
                               : 'border-[#E7E2D8] bg-[#FAF8F4] hover:bg-white'
                           }`}
                         >
                           <div className="h-12 rounded-lg overflow-hidden bg-[#EFECE4] border border-[#E6E1D6] flex items-center justify-center">
-                            {bg.url ? (
-                              <img src={bg.url} alt={bg.label} className="w-full h-full object-cover" />
-                            ) : (
-                              <span className="text-[10px] text-stone-400">Trơn</span>
-                            )}
+                            <img src={bg.url} alt={bg.label} className="w-full h-full object-cover" />
                           </div>
-                          <p className="text-[11px] font-medium text-stone-800 truncate">{bg.label}</p>
+                          <p className="text-[10.5px] font-medium text-stone-800 truncate">{bg.label}</p>
                         </button>
                       );
                     })}
@@ -783,12 +947,12 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                   </div>
                   <label className="sm:col-span-5 block space-y-1">
                     <span className="text-xs font-medium text-stone-700">
-                      Độ mờ ảnh nền: {bgOpacity}%
+                      Độ hiện rõ tranh nền: {bgOpacity}%
                     </span>
                     <input
                       type="range"
                       min={0}
-                      max={45}
+                      max={65}
                       value={bgOpacity}
                       onChange={(e) =>
                         onChangeHomeConfig({
@@ -858,7 +1022,351 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               </div>
             )}
 
-            {/* STUDIO TAB 3: BANNER TEXT & LAYOUT */}
+            {/* STUDIO TAB 3 (INHERITED FROM CHRONICLE): BORDERS, WATERMARK & CALLIGRAPHY */}
+            {studioTab === 'art' && (
+              <div className="space-y-4">
+                {/* 1-click Curated Heritage Combos */}
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-900">
+                    Bộ phong cách đồng bộ nhanh (Kế thừa từ Sách Sử tộc)
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(
+                      [
+                        {
+                          id: 'lotus-serenity',
+                          label: 'Sen Thủy mặc',
+                          desc: 'Tranh hoa sen + Viền Đài Sen',
+                          patch: {
+                            backgroundImageUrl: '/images/bg_lotus_pink_watercolor.jpg',
+                            backgroundOpacity: 44,
+                            borderStyle: 'lotus-four-seasons' as const,
+                            borderColor: '#9A7B3E',
+                            borderOpacity: 74,
+                            borderThickness: 92,
+                            watermarkType: 'none' as const,
+                            paperTexture: true,
+                            titleFont: 'utm-thuphap-thien-an' as const,
+                          },
+                        },
+                        {
+                          id: 'heritage-drum',
+                          label: 'Di Sản Trống đồng',
+                          desc: 'Khung Triện + Trống đồng chìm',
+                          patch: {
+                            backgroundImageUrl: '/images/bg_truc_mai_do_paper.jpg',
+                            backgroundOpacity: 32,
+                            borderStyle: 'meander-seal' as const,
+                            borderColor: '#9A7B3E',
+                            borderOpacity: 80,
+                            borderThickness: 92,
+                            watermarkType: 'dong-son-drum' as const,
+                            watermarkOpacity: 7,
+                            watermarkScale: 100,
+                            paperTexture: true,
+                            titleFont: 'utm-ong-do-gia' as const,
+                          },
+                        },
+                        {
+                          id: 'imperial-cranes',
+                          label: 'Hoàng Triều Song Hạc',
+                          desc: 'Sơn thủy + Rồng Phượng & Châu',
+                          patch: {
+                            backgroundImageUrl: '/images/bg_son_thuy_cranes.jpg',
+                            backgroundOpacity: 40,
+                            borderStyle: 'dragon-phoenix' as const,
+                            borderColor: '#8B1E1E',
+                            borderOpacity: 76,
+                            borderThickness: 95,
+                            watermarkType: 'longevity-five-bats' as const,
+                            watermarkOpacity: 6,
+                            paperTexture: true,
+                            titleFont: 'charm' as const,
+                          },
+                        },
+                        {
+                          id: 'clean-minimal',
+                          label: 'Tối giản Thanh lịch',
+                          desc: 'Không khung, chữ chuẩn gọn nhẹ',
+                          patch: {
+                            borderStyle: 'none' as const,
+                            watermarkType: 'none' as const,
+                            paperTexture: false,
+                            titleFont: 'inherit' as const,
+                            mottoFont: 'inherit' as const,
+                            bannerFont: 'inherit' as const,
+                          },
+                        },
+                      ] as const
+                    ).map((combo) => (
+                      <button
+                        key={combo.id}
+                        type="button"
+                        onClick={() => {
+                          onChangeHomeConfig({ ...homeConfig, ...combo.patch });
+                          setSaveNotice(`Đã áp dụng bộ giao diện "${combo.label}" cho Trang chủ.`);
+                        }}
+                        className="p-2.5 rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] hover:bg-white hover:border-emerald-900/50 text-left transition-colors cursor-pointer"
+                      >
+                        <p className="text-xs font-semibold text-stone-900">{combo.label}</p>
+                        <p className="text-[10.5px] text-stone-500 mt-0.5 line-clamp-1">{combo.desc}</p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Border Picker */}
+                <div className="space-y-2.5 pt-2 border-t border-[#EFECE4]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-600">
+                      Khung họa tiết Trang chủ (7 mẫu chi tiết)
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-stone-500">Màu khung:</span>
+                      {HOME_BORDER_COLORS.map((c) => {
+                        const active = homeBorderColor.toLowerCase() === c.hex.toLowerCase();
+                        return (
+                          <button
+                            key={c.hex}
+                            type="button"
+                            title={c.label}
+                            onClick={() => onChangeHomeConfig({ ...homeConfig, borderColor: c.hex })}
+                            className={`w-5 h-5 rounded-full border-2 cursor-pointer transition-transform ${
+                              active ? 'border-stone-900 scale-110' : 'border-white shadow-xs'
+                            }`}
+                            style={{ backgroundColor: c.hex }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                    {CHRONICLE_BORDER_OPTIONS.map((opt) => {
+                      const active = homeBorderStyle === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`home-border-${opt.id}`}
+                          onClick={() => onChangeHomeConfig({ ...homeConfig, borderStyle: opt.id })}
+                          className={`p-2 rounded-xl border text-left transition-colors cursor-pointer flex flex-col items-center gap-1.5 ${
+                            active
+                              ? 'border-emerald-900 bg-emerald-950/[0.06] text-emerald-950'
+                              : 'border-[#E7E2D8] bg-[#FAF8F4] text-stone-700 hover:bg-white'
+                          }`}
+                        >
+                          <div
+                            className="w-11 h-11 rounded-lg bg-white border border-[#EAE4D8] flex items-center justify-center p-1"
+                            style={{ color: homeBorderColor }}
+                          >
+                            {opt.id === 'none' ? (
+                              <span className="text-[10px] text-stone-400">Trống</span>
+                            ) : (
+                              <BorderCornerPreview styleId={opt.id} className="w-full h-full" />
+                            )}
+                          </div>
+                          <span className="text-[10.5px] font-medium text-center leading-tight line-clamp-2">
+                            {opt.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {homeBorderStyle !== 'none' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <label className="block space-y-1">
+                        <span className="text-xs text-stone-700">
+                          Cỡ hoa văn góc khung: {homeBorderThickness}%
+                        </span>
+                        <input
+                          type="range"
+                          min={75}
+                          max={135}
+                          value={homeBorderThickness}
+                          onChange={(e) =>
+                            onChangeHomeConfig({
+                              ...homeConfig,
+                              borderThickness: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-emerald-900"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs text-stone-700">
+                          Độ đậm nhạt khung: {homeBorderOpacity}%
+                        </span>
+                        <input
+                          type="range"
+                          min={20}
+                          max={100}
+                          value={homeBorderOpacity}
+                          onChange={(e) =>
+                            onChangeHomeConfig({
+                              ...homeConfig,
+                              borderOpacity: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-emerald-900"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* Watermark Picker */}
+                <div className="space-y-2.5 pt-2 border-t border-[#EFECE4]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-600">
+                      Họa tiết nền chìm giữa Trang chủ (8 mẫu)
+                    </p>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-stone-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={homePaperTexture}
+                        onChange={(e) =>
+                          onChangeHomeConfig({ ...homeConfig, paperTexture: e.target.checked })
+                        }
+                        className="accent-emerald-900"
+                      />
+                      <span>Vân giấy dó cổ</span>
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+                    {CHRONICLE_WATERMARK_OPTIONS.map((opt) => {
+                      const active = homeWatermarkType === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`home-watermark-${opt.id}`}
+                          onClick={() => onChangeHomeConfig({ ...homeConfig, watermarkType: opt.id })}
+                          className={`p-1.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col items-center gap-1.5 ${
+                            active
+                              ? 'border-emerald-900 bg-emerald-950/[0.06] text-emerald-950'
+                              : 'border-[#E7E2D8] bg-[#FAF8F4] text-stone-700 hover:bg-white'
+                          }`}
+                        >
+                          <div
+                            className="w-10 h-10 rounded-full bg-white border border-[#EAE4D8] flex items-center justify-center p-1"
+                            style={{ color: homeBorderColor }}
+                          >
+                            {opt.id === 'none' ? (
+                              <span className="text-[10px] text-stone-400">Không</span>
+                            ) : (
+                              <WatermarkMedallionArt styleId={opt.id} className="w-full h-full" />
+                            )}
+                          </div>
+                          <span className="text-[10px] font-medium text-center leading-tight line-clamp-2">
+                            {opt.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {homeWatermarkType !== 'none' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <label className="block space-y-1">
+                        <span className="text-xs text-stone-700">
+                          Độ mờ nền chìm: {homeWatermarkOpacity}%
+                        </span>
+                        <input
+                          type="range"
+                          min={2}
+                          max={25}
+                          value={homeWatermarkOpacity}
+                          onChange={(e) =>
+                            onChangeHomeConfig({
+                              ...homeConfig,
+                              watermarkOpacity: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-emerald-900"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs text-stone-700">
+                          Kích thước họa tiết: {homeWatermarkScale}%
+                        </span>
+                        <input
+                          type="range"
+                          min={55}
+                          max={135}
+                          value={homeWatermarkScale}
+                          onChange={(e) =>
+                            onChangeHomeConfig({
+                              ...homeConfig,
+                              watermarkScale: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-emerald-900"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* Calligraphy Fonts for Home Title, Motto & Banner */}
+                <div className="space-y-2.5 pt-2 border-t border-[#EFECE4]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-stone-600">
+                      <Type className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                      <span>Kiểu chữ Thư pháp Trang chủ</span>
+                    </span>
+                    {homeConfig.titleFont && homeConfig.titleFont !== 'inherit' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeHomeConfig({
+                            ...homeConfig,
+                            mottoFont: homeConfig.titleFont,
+                            bannerFont: homeConfig.titleFont,
+                          })
+                        }
+                        className="text-[11px] font-medium text-emerald-900 hover:underline cursor-pointer"
+                      >
+                        Áp kiểu tên dòng họ cho cả 3 mục
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {(
+                      [
+                        { field: 'titleFont' as const, label: 'Tên Dòng họ (Tiêu đề lớn)' },
+                        { field: 'mottoFont' as const, label: 'Khẩu hiệu / Gia huấn' },
+                        { field: 'bannerFont' as const, label: 'Chữ Banner thông báo' },
+                      ]
+                    ).map(({ field, label }) => {
+                      const val = (homeConfig[field] ?? 'inherit') as ChronicleCalligraphyFontId;
+                      return (
+                        <label key={field} className="block space-y-1">
+                          <span className="text-xs font-medium text-stone-700">{label}</span>
+                          <select
+                            data-testid={`home-font-${field}`}
+                            value={val}
+                            onChange={(e) =>
+                              onChangeHomeConfig({
+                                ...homeConfig,
+                                [field]: e.target.value as ChronicleCalligraphyFontId,
+                              })
+                            }
+                            className="w-full min-h-[36px] px-2.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs text-stone-900 focus:bg-white focus:border-emerald-900 focus:outline-none"
+                          >
+                            {CHRONICLE_CALLIGRAPHY_FONT_OPTIONS.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.id === 'inherit' ? 'Mặc định hệ thống (Serif chuẩn)' : opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* STUDIO TAB 4: BANNER TEXT & LAYOUT */}
             {studioTab === 'banner' && (
               <div className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1081,12 +1589,21 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
         {!isSearching && homeConfig.bannerText && homeConfig.bannerText.trim() && (
           <div
             data-testid="home-announcement-banner"
-            className={`w-full rounded-2xl border px-4 sm:px-5 py-3 mb-4 flex items-center justify-between gap-3 ${bannerToneCls}`}
+            className={`relative z-20 w-full rounded-2xl border px-4 sm:px-5 py-3 mb-4 flex items-center justify-between gap-3 ${bannerToneCls}`}
           >
             <div className="flex items-start gap-2.5 min-w-0">
               <Megaphone className="w-4 h-4 shrink-0 mt-0.5 opacity-90" aria-hidden="true" />
               <div className="min-w-0">
-                <p className="text-xs sm:text-sm font-semibold leading-snug">
+                <p
+                  className={`${
+                    bannerFontResolved?.isCalligraphy
+                      ? 'text-base sm:text-lg font-normal leading-snug'
+                      : 'text-xs sm:text-sm font-semibold leading-snug'
+                  }`}
+                  style={
+                    bannerFontResolved ? { fontFamily: bannerFontResolved.fontFamily } : undefined
+                  }
+                >
                   {homeConfig.bannerText}
                 </p>
                 {homeConfig.bannerSubtext && (
@@ -1103,7 +1620,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
         {!isSearching && homeConfig.showHeroBanner && (
           <div
             data-testid="home-hero-banner"
-            className="relative w-full overflow-hidden rounded-2xl border border-[#DCD6CA] bg-emerald-950 text-white shadow-sm mb-2"
+            className="relative z-20 w-full overflow-hidden rounded-2xl border border-[#DCD6CA] bg-emerald-950 text-white shadow-sm mb-2"
           >
             <img
               src="/images/hero_ancestral_hall_1797943271920.jpg"
@@ -1117,10 +1634,30 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                   <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-amber-200/90">
                     Lưu giữ gia phả &amp; truyền thống dòng họ
                   </p>
-                  <h1 className="font-serif text-2xl sm:text-4xl font-semibold tracking-tight text-white">
+                  <h1
+                    className={`font-serif tracking-tight text-white ${
+                      titleFontResolved?.isCalligraphy
+                        ? 'text-3xl sm:text-5xl font-normal leading-[1.2]'
+                        : 'text-2xl sm:text-4xl font-semibold'
+                    }`}
+                    style={
+                      titleFontResolved ? { fontFamily: titleFontResolved.fontFamily } : undefined
+                    }
+                  >
                     {clanName}
                   </h1>
-                  <p className="text-xs sm:text-sm text-stone-200/95 leading-relaxed">{motto}</p>
+                  <p
+                    className={`${
+                      mottoFontResolved?.isCalligraphy
+                        ? 'text-base sm:text-lg text-amber-100/95 leading-snug'
+                        : 'text-xs sm:text-sm text-stone-200/95 leading-relaxed'
+                    }`}
+                    style={
+                      mottoFontResolved ? { fontFamily: mottoFontResolved.fontFamily } : undefined
+                    }
+                  >
+                    {motto}
+                  </p>
                 </div>
                 <div className="hidden sm:flex items-center gap-4 text-xs text-stone-200 tabular-nums">
                   <div>
@@ -1144,7 +1681,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
 
         {/* Google-Doodle Event Showcase OR Calm Heritage Wordmark */}
         {!isSearching && !homeConfig.showHeroBanner && (
-          <div className="text-center space-y-3 mb-6 sm:mb-7 w-full">
+          <div className="relative z-20 text-center space-y-3 mb-6 sm:mb-7 w-full">
             {safeDoodleUrl ? (
               <div
                 data-testid="home-event-doodle"
@@ -1166,10 +1703,24 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <ClanEmblem size="lg" className="shadow-md" />
               </div>
             )}
-            <h1 className="font-serif text-3xl sm:text-5xl font-medium tracking-tight text-stone-900">
+            <h1
+              className={`font-serif tracking-tight text-stone-900 ${
+                titleFontResolved?.isCalligraphy
+                  ? 'text-[34px] sm:text-[54px] font-normal leading-[1.22]'
+                  : 'text-3xl sm:text-5xl font-medium'
+              }`}
+              style={titleFontResolved ? { fontFamily: titleFontResolved.fontFamily } : undefined}
+            >
               {clanName}
             </h1>
-            <p className="text-sm sm:text-[15px] text-stone-500 max-w-md mx-auto leading-relaxed">
+            <p
+              className={`max-w-md mx-auto ${
+                mottoFontResolved?.isCalligraphy
+                  ? 'text-lg sm:text-[22px] text-stone-700 leading-snug'
+                  : 'text-sm sm:text-[15px] text-stone-600 leading-relaxed'
+              }`}
+              style={mottoFontResolved ? { fontFamily: mottoFontResolved.fontFamily } : undefined}
+            >
               {motto}
             </p>
           </div>

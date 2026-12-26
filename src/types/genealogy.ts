@@ -1,3 +1,9 @@
+import type {
+  BorderStyleId,
+  WatermarkStyleId,
+} from '../components/decorations/decorationTypes';
+import type { ChronicleCalligraphyFontId } from './chronicleTheme';
+
 export type Gender = 'male' | 'female';
 
 export type Visibility = 'public' | 'private';
@@ -443,13 +449,25 @@ export interface HomeCustomizationConfig {
   eventDoodleUrl?: string;
   eventDoodleTitle?: string;
   backgroundImageUrl?: string;
-  backgroundOpacity?: number; // 0 to 45 (%)
+  backgroundOpacity?: number; // 0 to 65 (%)
   bannerText?: string;
   bannerSubtext?: string;
   bannerTone?: HomeBannerTone;
   showFeaturedGallery?: boolean;
   featuredImages?: HomeFeaturedImage[];
   hiddenFeatures?: ActiveTab[];
+  // v5.2 Inherited Chronicle heritage border, watermark, paper grain & calligraphy fonts
+  borderStyle?: BorderStyleId;
+  borderColor?: string;
+  borderOpacity?: number; // 15 to 100 (%)
+  borderThickness?: number; // 75 to 140 (%)
+  watermarkType?: WatermarkStyleId;
+  watermarkOpacity?: number; // 2 to 30 (%)
+  watermarkScale?: number; // 55 to 140 (%)
+  paperTexture?: boolean;
+  titleFont?: ChronicleCalligraphyFontId;
+  mottoFont?: ChronicleCalligraphyFontId;
+  bannerFont?: ChronicleCalligraphyFontId;
 }
 
 export type AppUiVersion = 'v5';

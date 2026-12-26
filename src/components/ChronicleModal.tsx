@@ -2046,6 +2046,29 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                       fontFamily: bookTypography.bodyFontFamily,
                     }}
                   >
+                    {/* Optional Fine-Art Watercolor / Lotus Ink-Wash Background Layer (z-0) */}
+                    {bookTheme.backgroundArtUrl && (
+                      <>
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 z-0 bg-bottom sm:bg-center bg-cover select-none"
+                          style={{
+                            backgroundImage: `url("${bookTheme.backgroundArtUrl}")`,
+                            opacity: bookTheme.backgroundArtOpacity ?? 0.24,
+                            WebkitPrintColorAdjust: 'exact',
+                            printColorAdjust: 'exact',
+                          }}
+                        />
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 z-0 select-none"
+                          style={{
+                            background: `radial-gradient(ellipse 74% 68% at 50% 48%, color-mix(in srgb, ${bookTheme.backgroundColor} 68%, transparent) 0%, color-mix(in srgb, ${bookTheme.backgroundColor} 22%, transparent) 62%, transparent 100%)`,
+                          }}
+                        />
+                      </>
+                    )}
+
                     {/* Procedural Paper Grain Texture (Inline SVG, toggleable) */}
                     <ChroniclePaperTexture enabled={bookTheme.paperTexture} />
 

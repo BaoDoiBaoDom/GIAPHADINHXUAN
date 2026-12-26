@@ -5,6 +5,7 @@ import {
   BookCheck,
   Check,
   Frame,
+  Image as ImageIcon,
   LayoutList,
   Palette,
   RotateCcw,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   CHRONICLE_ACCENT_SWATCHES,
+  CHRONICLE_ART_BACKGROUND_OPTIONS,
   CHRONICLE_BORDER_OPTIONS,
   CHRONICLE_CALLIGRAPHY_FONT_OPTIONS,
   CHRONICLE_CALLIGRAPHY_FONT_STACKS,
@@ -662,6 +664,93 @@ export const ThemeCustomizerPanel: React.FC<ThemeCustomizerPanelProps> = ({
                         value={theme.watermarkScale}
                         onChange={(e) =>
                           onUpdateTheme({ watermarkScale: Number(e.target.value) })
+                        }
+                        className="w-full accent-[#8C1D18] cursor-pointer"
+                      />
+                    </label>
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-3 pt-4 border-t border-[#DFCFAF]">
+                <div className="flex items-center gap-2 text-[#3D2618]">
+                  <ImageIcon className="w-4 h-4 text-[#8C1D18]" aria-hidden="true" />
+                  <h4 className="text-xs font-bold uppercase tracking-wider">
+                    Tranh nền Thủy mặc (Hoa sen · Sơn thủy)
+                  </h4>
+                </div>
+                <p className="text-[11px] text-[#6D5442] leading-snug">
+                  Phủ tranh màu nước nghệ thuật nhẹ nhàng quanh lề trang sách; vùng chữ giữa trang tự động cân sáng rõ nét.
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  {CHRONICLE_ART_BACKGROUND_OPTIONS.map((art) => {
+                    const active = (theme.backgroundArtUrl || '') === art.url;
+                    return (
+                      <button
+                        key={art.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateTheme({
+                            backgroundArtUrl: art.url,
+                            backgroundArtOpacity: art.url
+                              ? art.recommendedOpacity
+                              : theme.backgroundArtOpacity,
+                          })
+                        }
+                        aria-pressed={active}
+                        className={`text-left p-1.5 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
+                          active
+                            ? 'border-[#8C1D18] bg-[#8C1D18] text-[#FBF6EC] shadow-xs'
+                            : 'border-[#D8C5A2] bg-white/90 text-[#3D2618] hover:bg-[#FBF6EC]'
+                        }`}
+                      >
+                        <div className="h-12 w-full rounded-lg overflow-hidden border border-black/10 bg-[#F6EFE2] flex items-center justify-center">
+                          {art.url ? (
+                            <img
+                              src={art.url}
+                              alt={art.label}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span className="text-[10px] font-medium text-[#6D5442]">
+                              Giấy trơn
+                            </span>
+                          )}
+                        </div>
+                        <div className="px-0.5">
+                          <span className="block text-[11px] font-semibold leading-tight line-clamp-1">
+                            {art.label}
+                          </span>
+                          <span
+                            className={`block text-[9.5px] mt-0.5 leading-snug line-clamp-1 ${
+                              active ? 'text-[#FBF6EC]/80' : 'text-[#6D5442]'
+                            }`}
+                          >
+                            {art.hint}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {theme.backgroundArtUrl && (
+                  <div className="rounded-xl border border-[#D8C5A2] bg-white/85 p-3">
+                    <label className="block space-y-1">
+                      <div className="flex items-center justify-between text-xs text-[#4E3929]">
+                        <span>Độ hiện rõ tranh nền thủy mặc</span>
+                        <span className="font-mono font-semibold tabular-nums text-[#8C1D18]">
+                          {Math.round((theme.backgroundArtOpacity ?? 0.24) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={0.55}
+                        step={0.01}
+                        value={theme.backgroundArtOpacity ?? 0.24}
+                        onChange={(e) =>
+                          onUpdateTheme({ backgroundArtOpacity: Number(e.target.value) })
                         }
                         className="w-full accent-[#8C1D18] cursor-pointer"
                       />

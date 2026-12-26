@@ -91,6 +91,16 @@ function clampNumber(val: unknown, min: number, max: number, fallback: number): 
   return Math.min(max, Math.max(min, Math.round(num * 100) / 100));
 }
 
+function pickSafeBackgroundArtUrl(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/images/') || trimmed.startsWith('/src/assets/')) {
+    return trimmed;
+  }
+  return fallback;
+}
+
 const LEGACY_BORDER_STYLE_MAP: Record<string, ChronicleBorderStyle> = {
   'simple-thin': 'thin-single',
   'double-classic': 'woodblock-notched',
@@ -170,6 +180,13 @@ export function sanitizeChronicleThemeConfig(raw: unknown): ChronicleThemeConfig
     watermarkType: normalizeWatermarkType(obj.watermarkType, base.watermarkType),
     watermarkOpacity: clampNumber(obj.watermarkOpacity, 0.02, 0.4, base.watermarkOpacity),
     watermarkScale: clampNumber(obj.watermarkScale, 0.55, 1.5, base.watermarkScale),
+    backgroundArtUrl: pickSafeBackgroundArtUrl(obj.backgroundArtUrl, base.backgroundArtUrl),
+    backgroundArtOpacity: clampNumber(
+      obj.backgroundArtOpacity,
+      0.05,
+      0.55,
+      base.backgroundArtOpacity
+    ),
     fontPreset: normalizeFontPreset(obj.fontPreset),
     titleFont: pickEnum(obj.titleFont, VALID_CALLIGRAPHY_FONTS, base.titleFont),
     subheadingFont: pickEnum(obj.subheadingFont, VALID_CALLIGRAPHY_FONTS, base.subheadingFont),

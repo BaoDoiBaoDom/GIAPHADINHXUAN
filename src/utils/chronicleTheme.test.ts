@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CHRONICLE_ART_BACKGROUND_OPTIONS,
   CHRONICLE_BORDER_OPTIONS,
   CHRONICLE_CALLIGRAPHY_FONT_OPTIONS,
   CHRONICLE_FONT_PRESET_OPTIONS,
@@ -16,6 +17,11 @@ import {
   toRomanNumeral,
 } from '../hooks/useChronicleTheme';
 import { computeBorderSafePadding } from '../components/decorations/ChronicleBorderOverlay';
+import {
+  DEFAULT_HOME_CUSTOMIZATION,
+  HOME_BACKGROUND_PRESETS,
+  parseHomeCustomization,
+} from './rbacTools';
 
 test('Chronicle Theme: ships 4 complete presets, 7 BorderStyleId borders, 8 WatermarkStyleId watermarks, 6 font presets, and 14 calligraphy font choices', () => {
   assert.equal(CHRONICLE_THEME_PRESETS.length, 4);
@@ -174,3 +180,64 @@ test('Chronicle Theme: formats Arabic, Roman, and Traditional page numbers accur
   assert.equal(formatChroniclePageLabel(2, 5, 'roman'), 'Trang II / V');
   assert.equal(formatChroniclePageLabel(2, 5, 'traditional'), 'Tờ 2 / 5 · Quyển Sử');
 });
+
+test('Fine-art watercolor backgrounds & inherited Home Studio customization parse & sanitize cleanly', () => {
+  assert.equal(CHRONICLE_ART_BACKGROUND_OPTIONS.length, 7);
+  assert.ok(
+    CHRONICLE_ART_BACKGROUND_OPTIONS.some((o) => o.url === '/images/bg_lotus_pink_watercolor.jpg')
+  );
+  assert.ok(
+    HOME_BACKGROUND_PRESETS.some((o) => o.url === '/images/bg_lotus_jade_mist.jpg')
+  );
+  assert.ok(
+    HOME_BACKGROUND_PRESETS.some((o) => o.url === '/images/bg_son_thuy_cranes.jpg')
+  );
+
+  // Chronicle backgroundArtUrl blocks unsafe URLs and clamps opacity 0.05..0.55
+  const safeArt = sanitizeChronicleThemeConfig({
+    backgroundArtUrl: '/images/bg_lotus_pink_watercolor.jpg',
+    backgroundArtOpacity: 0.99,
+  });
+  assert.equal(safeArt.backgroundArtUrl, '/images/bg_lotus_pink_watercolor.jpg');
+  assert.equal(safeArt.backgroundArtOpacity, 0.55);
+
+  const unsafeArt = sanitizeChronicleThemeConfig({
+    backgroundArtUrl: 'javascript:alert(1)',
+    backgroundArtOpacity: 0.01,
+  });
+  assert.equal(unsafeArt.backgroundArtUrl, '');
+  assert.equal(unsafeArt.backgroundArtOpacity, 0.05);
+
+  // Home Studio inherited border, watermark, paper grain & calligraphy fonts
+  const parsedHome = parseHomeCustomization(
+    JSON.stringify({
+      backgroundImageUrl: '/images/bg_lotus_pink_watercolor.jpg',
+      backgroundOpacity: 44,
+      borderStyle: 'lotus-four-seasons',
+      borderColor: '#8B1E1E',
+      borderOpacity: 82,
+      borderThickness: 105,
+      watermarkType: 'dong-son-drum',
+      watermarkOpacity: 10,
+      watermarkScale: 100,
+      paperTexture: true,
+      titleFont: 'utm-ong-do-gia',
+      mottoFont: 'utm-thuphap-thien-an',
+      bannerFont: 'invalid-font',
+    })
+  );
+  assert.equal(parsedHome.backgroundImageUrl, '/images/bg_lotus_pink_watercolor.jpg');
+  assert.equal(parsedHome.backgroundOpacity, 44);
+  assert.equal(parsedHome.borderStyle, 'lotus-four-seasons');
+  assert.equal(parsedHome.borderColor, '#8B1E1E');
+  assert.equal(parsedHome.borderOpacity, 82);
+  assert.equal(parsedHome.borderThickness, 105);
+  assert.equal(parsedHome.watermarkType, 'dong-son-drum');
+  assert.equal(parsedHome.watermarkOpacity, 10);
+  assert.equal(parsedHome.watermarkScale, 100);
+  assert.equal(parsedHome.paperTexture, true);
+  assert.equal(parsedHome.titleFont, 'utm-ong-do-gia');
+  assert.equal(parsedHome.mottoFont, 'utm-thuphap-thien-an');
+  assert.equal(parsedHome.bannerFont, DEFAULT_HOME_CUSTOMIZATION.bannerFont);
+});
+

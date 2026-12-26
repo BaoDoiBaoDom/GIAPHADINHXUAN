@@ -112,27 +112,76 @@ export const HOME_EVENT_PRESETS: Record<
   },
 };
 
-export const HOME_BACKGROUND_PRESETS: Array<{ id: string; label: string; url: string }> = [
-  { id: 'none', label: 'Nền giấy cổ điển (Mặc định)', url: '' },
+export const HOME_BACKGROUND_PRESETS: Array<{
+  id: string;
+  label: string;
+  url: string;
+  category?: 'watercolor' | 'heritage';
+  recommendedOpacity?: number;
+}> = [
+  { id: 'none', label: 'Nền giấy cổ điển (Mặc định)', url: '', category: 'watercolor', recommendedOpacity: 18 },
+  {
+    id: 'lotus_pink_watercolor',
+    label: 'Hoa sen thủy mặc (Hồng phấn)',
+    url: '/images/bg_lotus_pink_watercolor.jpg',
+    category: 'watercolor',
+    recommendedOpacity: 44,
+  },
+  {
+    id: 'lotus_jade_mist',
+    label: 'Đầm sen sương sớm (Xanh ngọc)',
+    url: '/images/bg_lotus_jade_mist.jpg',
+    category: 'watercolor',
+    recommendedOpacity: 42,
+  },
   {
     id: 'lotus_parchment',
-    label: 'Hoa sen thủy mặc (Nhẹ nhàng)',
+    label: 'Hoa sen thủy mặc (Cổ điển)',
     url: '/images/bg_parchment_lotus_1798076555703.jpg',
+    category: 'watercolor',
+    recommendedOpacity: 32,
+  },
+  {
+    id: 'son_thuy_cranes',
+    label: 'Sơn thủy mây trắng & Song Hạc',
+    url: '/images/bg_son_thuy_cranes.jpg',
+    category: 'watercolor',
+    recommendedOpacity: 42,
+  },
+  {
+    id: 'truc_mai_do_paper',
+    label: 'Trúc Mai cổ phong (Giấy dó)',
+    url: '/images/bg_truc_mai_do_paper.jpg',
+    category: 'watercolor',
+    recommendedOpacity: 40,
+  },
+  {
+    id: 'hoang_trieu_clouds',
+    label: 'Mây ngũ sắc & Hoa đào (Tết · Lễ)',
+    url: '/images/bg_hoang_trieu_clouds.jpg',
+    category: 'watercolor',
+    recommendedOpacity: 44,
   },
   {
     id: 'ancestral_hall',
     label: 'Nhà thờ tổ Đinh Xuân',
     url: '/images/hero_ancestral_hall_1797943271920.jpg',
+    category: 'heritage',
+    recommendedOpacity: 18,
   },
   {
     id: 'courtyard',
     label: 'Sân đình họp họ',
     url: '/images/courtyard_gathering_1797943274450.jpg',
+    category: 'heritage',
+    recommendedOpacity: 18,
   },
   {
     id: 'scroll',
     label: 'Gia phả giấy dó cổ',
     url: '/images/chronicle_scroll_1797943272822.jpg',
+    category: 'heritage',
+    recommendedOpacity: 20,
   },
 ];
 
@@ -310,6 +359,17 @@ export const DEFAULT_HOME_CUSTOMIZATION: HomeCustomizationConfig = {
   showFeaturedGallery: false,
   featuredImages: [],
   hiddenFeatures: [],
+  borderStyle: 'none',
+  borderColor: '#9A7B3E',
+  borderOpacity: 75,
+  borderThickness: 95,
+  watermarkType: 'none',
+  watermarkOpacity: 8,
+  watermarkScale: 95,
+  paperTexture: false,
+  titleFont: 'inherit',
+  mottoFont: 'inherit',
+  bannerFont: 'inherit',
 };
 
 const ALLOWED_PRESETS: HomeEventPreset[] = [
@@ -323,6 +383,48 @@ const ALLOWED_PRESETS: HomeEventPreset[] = [
 ];
 
 const ALLOWED_BANNER_TONES: HomeBannerTone[] = ['emerald', 'amber', 'crimson', 'stone'];
+
+const ALLOWED_HOME_BORDERS = new Set<NonNullable<HomeCustomizationConfig['borderStyle']>>([
+  'none',
+  'thin-single',
+  'woodblock-notched',
+  'meander-seal',
+  'dragon-phoenix',
+  'lotus-four-seasons',
+  'ink-bamboo-plum',
+]);
+
+const ALLOWED_HOME_WATERMARKS = new Set<NonNullable<HomeCustomizationConfig['watermarkType']>>([
+  'none',
+  'dong-son-drum',
+  'vietnam-lotus',
+  'cranes-pine',
+  'longevity-five-bats',
+  'ly-tran-clouds',
+  'bamboo-grove',
+  'landscape-ink',
+]);
+
+const ALLOWED_HOME_CALLIGRAPHY_FONTS = new Set<
+  NonNullable<HomeCustomizationConfig['titleFont']>
+>([
+  'inherit',
+  'utm-ong-do-gia',
+  'utm-ong-do-tre',
+  'utm-thuphap-thien-an',
+  'hl-thuphap',
+  'uvn-thu-phap',
+  'uvn-giong-song',
+  'water-brush',
+  'comforter-brush',
+  'splash-brush',
+  'qwitcher-grypen',
+  'charm',
+  'dancing-script',
+  'noto-serif',
+]);
+
+const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 const ALLOWED_HIDEABLE_TABS: ActiveTab[] = [
   'directory',
@@ -374,7 +476,7 @@ export function parseHomeCustomization(
 
   const rawOpacity = Number(obj.backgroundOpacity);
   const backgroundOpacity =
-    Number.isFinite(rawOpacity) && rawOpacity >= 0 && rawOpacity <= 45
+    Number.isFinite(rawOpacity) && rawOpacity >= 0 && rawOpacity <= 65
       ? Math.round(rawOpacity)
       : fallback.backgroundOpacity ?? 18;
 
@@ -398,6 +500,60 @@ export function parseHomeCustomization(
           typeof t === 'string' && ALLOWED_HIDEABLE_TABS.includes(t as ActiveTab)
       )
     : fallback.hiddenFeatures ?? [];
+
+  const borderStyle =
+    typeof obj.borderStyle === 'string' &&
+    ALLOWED_HOME_BORDERS.has(obj.borderStyle as NonNullable<HomeCustomizationConfig['borderStyle']>)
+      ? (obj.borderStyle as NonNullable<HomeCustomizationConfig['borderStyle']>)
+      : fallback.borderStyle ?? 'none';
+
+  const borderColor =
+    typeof obj.borderColor === 'string' && HEX_COLOR_PATTERN.test(obj.borderColor.trim())
+      ? obj.borderColor.trim()
+      : fallback.borderColor ?? '#9A7B3E';
+
+  const rawBorderOpacity = Number(obj.borderOpacity);
+  const borderOpacity =
+    Number.isFinite(rawBorderOpacity) && rawBorderOpacity >= 15 && rawBorderOpacity <= 100
+      ? Math.round(rawBorderOpacity)
+      : fallback.borderOpacity ?? 75;
+
+  const rawBorderThickness = Number(obj.borderThickness);
+  const borderThickness =
+    Number.isFinite(rawBorderThickness) && rawBorderThickness >= 75 && rawBorderThickness <= 140
+      ? Math.round(rawBorderThickness)
+      : fallback.borderThickness ?? 95;
+
+  const watermarkType =
+    typeof obj.watermarkType === 'string' &&
+    ALLOWED_HOME_WATERMARKS.has(
+      obj.watermarkType as NonNullable<HomeCustomizationConfig['watermarkType']>
+    )
+      ? (obj.watermarkType as NonNullable<HomeCustomizationConfig['watermarkType']>)
+      : fallback.watermarkType ?? 'none';
+
+  const rawWmOpacity = Number(obj.watermarkOpacity);
+  const watermarkOpacity =
+    Number.isFinite(rawWmOpacity) && rawWmOpacity >= 2 && rawWmOpacity <= 30
+      ? Math.round(rawWmOpacity)
+      : fallback.watermarkOpacity ?? 8;
+
+  const rawWmScale = Number(obj.watermarkScale);
+  const watermarkScale =
+    Number.isFinite(rawWmScale) && rawWmScale >= 55 && rawWmScale <= 140
+      ? Math.round(rawWmScale)
+      : fallback.watermarkScale ?? 95;
+
+  const pickCalligraphy = (
+    rawFont: unknown,
+    fb: HomeCustomizationConfig['titleFont']
+  ): NonNullable<HomeCustomizationConfig['titleFont']> =>
+    typeof rawFont === 'string' &&
+    ALLOWED_HOME_CALLIGRAPHY_FONTS.has(
+      rawFont as NonNullable<HomeCustomizationConfig['titleFont']>
+    )
+      ? (rawFont as NonNullable<HomeCustomizationConfig['titleFont']>)
+      : fb ?? 'inherit';
 
   return {
     layoutMode,
@@ -445,6 +601,18 @@ export function parseHomeCustomization(
         : fallback.showFeaturedGallery ?? false,
     featuredImages,
     hiddenFeatures,
+    borderStyle,
+    borderColor,
+    borderOpacity,
+    borderThickness,
+    watermarkType,
+    watermarkOpacity,
+    watermarkScale,
+    paperTexture:
+      typeof obj.paperTexture === 'boolean' ? obj.paperTexture : fallback.paperTexture ?? false,
+    titleFont: pickCalligraphy(obj.titleFont, fallback.titleFont),
+    mottoFont: pickCalligraphy(obj.mottoFont, fallback.mottoFont),
+    bannerFont: pickCalligraphy(obj.bannerFont, fallback.bannerFont),
   };
 }
 

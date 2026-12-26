@@ -50,6 +50,8 @@ export const CHRONICLE_THEME_PRESETS: ChronicleThemePreset[] = [
       watermarkType: 'longevity-five-bats',
       watermarkOpacity: 0.11,
       watermarkScale: 1.0,
+      backgroundArtUrl: '',
+      backgroundArtOpacity: 0.24,
       fontPreset: 'calligraphy-charm',
       titleFont: 'inherit',
       subheadingFont: 'inherit',
@@ -95,6 +97,8 @@ export const CHRONICLE_THEME_PRESETS: ChronicleThemePreset[] = [
       watermarkType: 'dong-son-drum',
       watermarkOpacity: 0.11,
       watermarkScale: 1.05,
+      backgroundArtUrl: '',
+      backgroundArtOpacity: 0.24,
       fontPreset: 'classic-serif',
       titleFont: 'inherit',
       subheadingFont: 'inherit',
@@ -140,6 +144,8 @@ export const CHRONICLE_THEME_PRESETS: ChronicleThemePreset[] = [
       watermarkType: 'none',
       watermarkOpacity: 0.05,
       watermarkScale: 0.95,
+      backgroundArtUrl: '',
+      backgroundArtOpacity: 0.24,
       fontPreset: 'modern-sans',
       titleFont: 'inherit',
       subheadingFont: 'inherit',
@@ -185,6 +191,8 @@ export const CHRONICLE_THEME_PRESETS: ChronicleThemePreset[] = [
       watermarkType: 'landscape-ink',
       watermarkOpacity: 0.12,
       watermarkScale: 1.08,
+      backgroundArtUrl: '',
+      backgroundArtOpacity: 0.24,
       fontPreset: 'calligraphy-brush',
       titleFont: 'inherit',
       subheadingFont: 'inherit',
@@ -332,6 +340,66 @@ export const CHRONICLE_WATERMARK_OPTIONS: ChronicleOptionMeta<ChronicleWatermark
   { id: 'ly-tran-clouds', label: 'Vân mây Đao Lửa', hint: 'Mây Lý–Trần & Ngọc Minh Châu' },
   { id: 'bamboo-grove', label: 'Rừng Trúc Quân Tử', hint: 'Thân trúc đốt rõ & Thái Hồ thạch' },
   { id: 'landscape-ink', label: 'Tranh Sơn thủy', hint: 'Núi thác, Đình mái đao & thuyền nan' },
+];
+
+export interface ChronicleArtBackgroundOption {
+  id: string;
+  label: string;
+  hint: string;
+  url: string;
+  recommendedOpacity: number;
+}
+
+export const CHRONICLE_ART_BACKGROUND_OPTIONS: ChronicleArtBackgroundOption[] = [
+  {
+    id: 'none',
+    label: 'Giấy trơn truyền thống',
+    hint: 'Chỉ dùng nền giấy & họa tiết nét mảnh',
+    url: '',
+    recommendedOpacity: 0.24,
+  },
+  {
+    id: 'lotus-pink',
+    label: 'Hoa sen thủy mặc (Hồng phấn)',
+    hint: 'Đóa sen hồng thanh thoát góc trang',
+    url: '/images/bg_lotus_pink_watercolor.jpg',
+    recommendedOpacity: 0.34,
+  },
+  {
+    id: 'lotus-jade',
+    label: 'Đầm sen sương sớm (Xanh ngọc)',
+    hint: 'Sen trắng & lá ngọc nhẹ nhàng',
+    url: '/images/bg_lotus_jade_mist.jpg',
+    recommendedOpacity: 0.32,
+  },
+  {
+    id: 'lotus-classic',
+    label: 'Hoa sen giấy dó cổ điển',
+    hint: 'Sắc giấy trầm kết hợp sen thủy mặc',
+    url: '/images/bg_parchment_lotus_1798076555703.jpg',
+    recommendedOpacity: 0.24,
+  },
+  {
+    id: 'son-thuy-cranes',
+    label: 'Sơn thủy & Song Hạc',
+    hint: 'Mây trắng, cành tùng & đôi hạc tiên',
+    url: '/images/bg_son_thuy_cranes.jpg',
+    recommendedOpacity: 0.3,
+  },
+  {
+    id: 'truc-mai-do',
+    label: 'Trúc Mai cổ phong',
+    hint: 'Nét mực trúc xanh & mai vàng nhạt',
+    url: '/images/bg_truc_mai_do_paper.jpg',
+    recommendedOpacity: 0.28,
+  },
+  {
+    id: 'hoang-trieu-clouds',
+    label: 'Mây ngũ sắc & Hoa đào',
+    hint: 'Vân mây Lý–Trần dịu nhẹ cho dịp Lễ Tết',
+    url: '/images/bg_hoang_trieu_clouds.jpg',
+    recommendedOpacity: 0.3,
+  },
 ];
 
 export const CHRONICLE_FONT_PRESET_OPTIONS: ChronicleOptionMeta<ChronicleFontPreset>[] = [

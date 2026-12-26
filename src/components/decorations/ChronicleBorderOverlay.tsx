@@ -910,24 +910,24 @@ export function computeBorderSafePadding(
     }
     case 'dragon-phoenix': {
       const cornerPx = Math.round(108 * effScale);
-      const innerRail = Math.round((16 / 156) * cornerPx);
+      const sideBandEdge = Math.round((22 / 156) * cornerPx);
       return {
-        paddingX: insetPx + innerRail + gapX,
-        paddingY: insetPx + Math.round((32 / 156) * cornerPx) + gapY,
+        paddingX: insetPx + sideBandEdge + gapX,
+        paddingY: insetPx + Math.round((36 / 156) * cornerPx) + gapY,
       };
     }
     case 'lotus-four-seasons': {
       const cornerPx = Math.round(98 * effScale);
-      const innerRail = Math.round((16 / 148) * cornerPx);
+      const sideBandEdge = Math.round((22 / 148) * cornerPx);
       return {
-        paddingX: insetPx + innerRail + gapX,
-        paddingY: insetPx + Math.round((28 / 148) * cornerPx) + gapY,
+        paddingX: insetPx + sideBandEdge + gapX,
+        paddingY: insetPx + Math.round((32 / 148) * cornerPx) + gapY,
       };
     }
     case 'ink-bamboo-plum':
     default: {
       return {
-        paddingX: insetPx + 12 + gapX,
+        paddingX: insetPx + 14 + gapX,
         paddingY: insetPx + 18 + gapY,
       };
     }
@@ -1454,10 +1454,12 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
     const cornerPx = Math.round(108 * scaleFactor);
     const outerOffset = Math.round((5 / 156) * cornerPx);
     const innerOffset = Math.round((11 / 156) * cornerPx);
-    const pearlW = Math.round(142 * scaleFactor);
-    const pearlH = Math.round(32 * scaleFactor);
-    const waveW = Math.round(192 * scaleFactor);
-    const waveH = Math.round(28 * scaleFactor);
+    const sideBandW = Math.max(9, Math.round((13 / 156) * cornerPx));
+    const sideUnitH = Math.max(26, Math.round(36 * scaleFactor));
+    const pearlW = Math.round(138 * scaleFactor);
+    const pearlH = Math.round(30 * scaleFactor);
+    const waveW = Math.round(184 * scaleFactor);
+    const waveH = Math.round(26 * scaleFactor);
 
     return (
       <div
@@ -1524,30 +1526,76 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
             opacity: 0.68,
           }}
         />
-        <div
+
+        {/* Left & Right Continuous Imperial Vân Khánh Cloud-Scroll Filigree Bands */}
+        <svg
           className="absolute"
           style={{
-            left: innerOffset,
+            left: innerOffset - 1,
             top: cornerPx - 1,
-            bottom: cornerPx - 1,
-            borderLeft: '0.75px solid currentColor',
-            opacity: 0.68,
+            width: sideBandW,
+            height: `calc(100% - ${(cornerPx - 1) * 2}px)`,
           }}
-        />
-        <div
+        >
+          <defs>
+            <pattern
+              id={`dp-cloud-v-${uniqueId}`}
+              width={sideBandW}
+              height={sideUnitH}
+              patternUnits="userSpaceOnUse"
+            >
+              <line x1="0.8" y1="0" x2="0.8" y2={sideUnitH} stroke="currentColor" strokeWidth="0.75" opacity="0.7" />
+              <path
+                d={`M${sideBandW * 0.25} 0 C${sideBandW * 0.85} ${sideUnitH * 0.14}, ${sideBandW * 0.88} ${sideUnitH * 0.34}, ${sideBandW * 0.32} ${sideUnitH * 0.48} C${sideBandW * 0.72} ${sideUnitH * 0.56}, ${sideBandW * 0.86} ${sideUnitH * 0.78}, ${sideBandW * 0.25} ${sideUnitH}`}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="0.85"
+                strokeLinecap="round"
+                opacity="0.78"
+              />
+              <circle
+                cx={sideBandW * 0.52}
+                cy={sideUnitH * 0.25}
+                r={Math.max(1.2, sideBandW * 0.13)}
+                fill="currentColor"
+                fillOpacity="0.28"
+              />
+              <path
+                d={`M${sideBandW * 0.22} ${sideUnitH * 0.72} Q${sideBandW * 0.58} ${sideUnitH * 0.68} ${sideBandW * 0.48} ${sideUnitH * 0.84}`}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="0.65"
+                opacity="0.6"
+              />
+              <line
+                x1={sideBandW - 0.6}
+                y1="0"
+                x2={sideBandW - 0.6}
+                y2={sideUnitH}
+                stroke="currentColor"
+                strokeWidth="0.55"
+                opacity="0.45"
+              />
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill={`url(#dp-cloud-v-${uniqueId})`} />
+        </svg>
+        <svg
           className="absolute"
           style={{
-            right: innerOffset,
+            right: innerOffset - 1,
             top: cornerPx - 1,
-            bottom: cornerPx - 1,
-            borderRight: '0.75px solid currentColor',
-            opacity: 0.68,
+            width: sideBandW,
+            height: `calc(100% - ${(cornerPx - 1) * 2}px)`,
+            transform: 'scaleX(-1)',
           }}
-        />
+        >
+          <rect width="100%" height="100%" fill={`url(#dp-cloud-v-${uniqueId})`} />
+        </svg>
 
         {/* Top-Center Flaming Imperial Pearl (Ngọc Minh Châu Bốc Lửa) */}
         <div
-          className="absolute left-1/2 -translate-x-1/2 hidden sm:block"
+          className="absolute left-1/2 -translate-x-1/2"
           style={{ top: Math.max(0, outerOffset - 2), width: pearlW, height: pearlH }}
         >
           <FlamingPearlClaspSvg />
@@ -1555,8 +1603,8 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
 
         {/* Bottom-Center Royal Tidal Waves (Sóng nước thủy ba cung đình) */}
         <div
-          className="absolute left-1/2 -translate-x-1/2 hidden sm:block"
-          style={{ bottom: outerOffset + 2, width: waveW, height: waveH }}
+          className="absolute left-1/2 -translate-x-1/2"
+          style={{ bottom: outerOffset + 1, width: waveW, height: waveH }}
         >
           <RoyalThuyBaWaveSvg />
         </div>
@@ -1587,16 +1635,18 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
   }
 
   /* ------------------------------------------------------------------------ */
-  /* 05. ĐÀI SEN TỨ QUÝ (LOTUS CORNERS + TOP LOTUS CLASP + BOTTOM THỦY BA)    */
+  /* 05. ĐÀI SEN TỨ QUÝ (LOTUS CORNERS + SIDE VINE SCROLL + TOP/BOTTOM CLASP) */
   /* ------------------------------------------------------------------------ */
   if (styleId === 'lotus-four-seasons') {
     const cornerPx = Math.round(98 * scaleFactor);
     const outerOffset = Math.round((5 / 148) * cornerPx);
     const innerOffset = Math.round((11 / 148) * cornerPx);
-    const claspW = Math.round(134 * scaleFactor);
-    const claspH = Math.round(26 * scaleFactor);
-    const waveW = Math.round(186 * scaleFactor);
-    const waveH = Math.round(26 * scaleFactor);
+    const sideBandW = Math.max(9, Math.round((13 / 148) * cornerPx));
+    const sideUnitH = Math.max(28, Math.round(40 * scaleFactor));
+    const claspW = Math.round(130 * scaleFactor);
+    const claspH = Math.round(24 * scaleFactor);
+    const waveW = Math.round(178 * scaleFactor);
+    const waveH = Math.round(24 * scaleFactor);
 
     return (
       <div
@@ -1605,7 +1655,7 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
         className="pointer-events-none absolute inset-1 sm:inset-2.5 z-10 overflow-hidden select-none"
         style={wrapperStyle}
       >
-        {/* Outer solid & inner dashed-lotus connecting rails */}
+        {/* Outer solid perimeter rails */}
         <div
           className="absolute"
           style={{
@@ -1663,30 +1713,77 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
             opacity: 0.6,
           }}
         />
-        <div
+
+        {/* Left & Right Continuous Dây Lá Sen Tứ Quý Vine Scroll Bands */}
+        <svg
           className="absolute"
           style={{
-            left: innerOffset,
+            left: innerOffset - 1,
             top: cornerPx - 1,
-            bottom: cornerPx - 1,
-            borderLeft: '0.75px solid currentColor',
-            opacity: 0.6,
+            width: sideBandW,
+            height: `calc(100% - ${(cornerPx - 1) * 2}px)`,
           }}
-        />
-        <div
+        >
+          <defs>
+            <pattern
+              id={`lotus-vine-v-${uniqueId}`}
+              width={sideBandW}
+              height={sideUnitH}
+              patternUnits="userSpaceOnUse"
+            >
+              <line x1="0.8" y1="0" x2="0.8" y2={sideUnitH} stroke="currentColor" strokeWidth="0.7" opacity="0.6" />
+              {/* S-curve botanical lotus vine stem */}
+              <path
+                d={`M${sideBandW * 0.45} 0 C${sideBandW * 0.78} ${sideUnitH * 0.22}, ${sideBandW * 0.16} ${sideUnitH * 0.52}, ${sideBandW * 0.45} ${sideUnitH}`}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="0.85"
+                opacity="0.76"
+              />
+              {/* Delicate lotus petal leaf budding off vine */}
+              <path
+                d={`M${sideBandW * 0.55} ${sideUnitH * 0.24} C${sideBandW * 0.92} ${sideUnitH * 0.18}, ${sideBandW * 0.92} ${sideUnitH * 0.36}, ${sideBandW * 0.52} ${sideUnitH * 0.38} Z`}
+                fill="currentColor"
+                fillOpacity="0.22"
+                stroke="currentColor"
+                strokeWidth="0.6"
+              />
+              <path
+                d={`M${sideBandW * 0.36} ${sideUnitH * 0.68} C${sideBandW * 0.85} ${sideUnitH * 0.62}, ${sideBandW * 0.85} ${sideUnitH * 0.82}, ${sideBandW * 0.38} ${sideUnitH * 0.82} Z`}
+                fill="currentColor"
+                fillOpacity="0.16"
+                stroke="currentColor"
+                strokeWidth="0.55"
+              />
+              <line
+                x1={sideBandW - 0.6}
+                y1="0"
+                x2={sideBandW - 0.6}
+                y2={sideUnitH}
+                stroke="currentColor"
+                strokeWidth="0.5"
+                opacity="0.4"
+              />
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill={`url(#lotus-vine-v-${uniqueId})`} />
+        </svg>
+        <svg
           className="absolute"
           style={{
-            right: innerOffset,
+            right: innerOffset - 1,
             top: cornerPx - 1,
-            bottom: cornerPx - 1,
-            borderRight: '0.75px solid currentColor',
-            opacity: 0.6,
+            width: sideBandW,
+            height: `calc(100% - ${(cornerPx - 1) * 2}px)`,
+            transform: 'scaleX(-1)',
           }}
-        />
+        >
+          <rect width="100%" height="100%" fill={`url(#lotus-vine-v-${uniqueId})`} />
+        </svg>
 
         {/* Top-Center Blooming Lotus Medallion Clasp */}
         <div
-          className="absolute left-1/2 -translate-x-1/2 hidden sm:block"
+          className="absolute left-1/2 -translate-x-1/2"
           style={{ top: outerOffset + 1, width: claspW, height: claspH }}
         >
           <LotusTopClaspSvg />
@@ -1694,8 +1791,8 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
 
         {/* Bottom-Center Thủy Ba Water Wave Band */}
         <div
-          className="absolute left-1/2 -translate-x-1/2 hidden sm:block"
-          style={{ bottom: outerOffset + 2, width: waveW, height: waveH }}
+          className="absolute left-1/2 -translate-x-1/2"
+          style={{ bottom: outerOffset + 1, width: waveW, height: waveH }}
         >
           <RoyalThuyBaWaveSvg />
         </div>
@@ -1748,6 +1845,62 @@ export const ChronicleBorderOverlay: React.FC<BorderOverlayProps> = ({
         className="absolute inset-[10px] rounded-[1px]"
         style={{ border: '0.5px solid currentColor', opacity: 0.24 }}
       />
+
+      {/* Delicate mid-side drifting 5-petal Hoa Mai blossoms & bamboo leaf spray */}
+      <svg
+        viewBox="0 0 28 84"
+        fill="none"
+        className="absolute left-[4px] top-1/2 -translate-y-1/2 opacity-55"
+        style={{ width: Math.round(20 * scaleFactor), height: Math.round(62 * scaleFactor) }}
+      >
+        <path d="M5 10 C12 24, 9 44, 6 74" stroke="currentColor" strokeWidth="0.9" opacity="0.55" />
+        <g transform="translate(13 28)">
+          {[0, 72, 144, 216, 288].map((deg) => (
+            <circle
+              key={deg}
+              cx={Math.cos(((deg - 90) * Math.PI) / 180) * 3.1}
+              cy={Math.sin(((deg - 90) * Math.PI) / 180) * 3.1}
+              r="2.3"
+              fill="currentColor"
+              fillOpacity="0.18"
+              stroke="currentColor"
+              strokeWidth="0.55"
+            />
+          ))}
+          <circle cx="0" cy="0" r="1.1" fill="currentColor" fillOpacity="0.6" />
+        </g>
+        <path d="M9 52 C17 48, 23 48, 26 52 C20 55, 14 55, 9 52 Z" fill="currentColor" fillOpacity="0.32" />
+        <path d="M8 58 C15 58, 21 62, 24 67 C17 65, 12 62, 8 58 Z" fill="currentColor" fillOpacity="0.24" />
+      </svg>
+      <svg
+        viewBox="0 0 28 84"
+        fill="none"
+        className="absolute right-[4px] top-1/2 -translate-y-1/2 opacity-55"
+        style={{
+          width: Math.round(20 * scaleFactor),
+          height: Math.round(62 * scaleFactor),
+          transform: 'translateY(-50%) scaleX(-1)',
+        }}
+      >
+        <path d="M5 10 C12 24, 9 44, 6 74" stroke="currentColor" strokeWidth="0.9" opacity="0.55" />
+        <g transform="translate(13 54)">
+          {[0, 72, 144, 216, 288].map((deg) => (
+            <circle
+              key={deg}
+              cx={Math.cos(((deg - 90) * Math.PI) / 180) * 3.1}
+              cy={Math.sin(((deg - 90) * Math.PI) / 180) * 3.1}
+              r="2.3"
+              fill="currentColor"
+              fillOpacity="0.18"
+              stroke="currentColor"
+              strokeWidth="0.55"
+            />
+          ))}
+          <circle cx="0" cy="0" r="1.1" fill="currentColor" fillOpacity="0.6" />
+        </g>
+        <path d="M9 26 C17 22, 23 22, 26 26 C20 29, 14 29, 9 26 Z" fill="currentColor" fillOpacity="0.32" />
+        <path d="M8 32 C15 32, 21 36, 24 41 C17 39, 12 36, 8 32 Z" fill="currentColor" fillOpacity="0.24" />
+      </svg>
 
       {/* Top-Left: Gnarled Antique Plum Branch & 5-Petal Hoa Mai */}
       <div

@@ -1058,7 +1058,9 @@ export const WatermarkMedallionArt: React.FC<{
   className?: string;
   style?: React.CSSProperties;
 }> = ({ styleId, className = 'w-full h-full', style }) => {
-  const clipId = `wm-clip-${useId().replace(/:/g, '')}`;
+  const uid = useId().replace(/:/g, '');
+  const clipId = `wm-clip-${uid}`;
+  const washGradId = `wm-wash-${uid}`;
 
   const renderGraphic = () => {
     switch (styleId) {
@@ -1083,6 +1085,26 @@ export const WatermarkMedallionArt: React.FC<{
 
   return (
     <svg viewBox="0 0 460 460" aria-hidden="true" className={className} style={style}>
+      <defs>
+        <radialGradient id={washGradId} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.06" />
+          <stop offset="72%" stopColor="currentColor" stopOpacity="0.03" />
+          <stop offset="94%" stopColor="currentColor" stopOpacity="0.09" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      {/* Soft radial watercolor/ink-wash halo gives clarity to fine archival lines */}
+      <circle cx="230" cy="230" r="222" fill={`url(#${washGradId})`} />
+      <circle
+        cx="230"
+        cy="230"
+        r="223"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="0.7"
+        strokeDasharray="3 4"
+        opacity="0.34"
+      />
       {renderGraphic()}
     </svg>
   );

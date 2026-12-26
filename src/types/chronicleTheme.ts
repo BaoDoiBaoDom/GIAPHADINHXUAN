@@ -93,6 +93,11 @@ export interface ChronicleThemeConfig {
   /** Watermark scale multiplier (0.55 to 1.50) */
   watermarkScale: number;
 
+  /** Fine-Art Watercolor / Ink-Wash Background Layer (Hoa sen thủy mặc, Sơn thủy...) */
+  backgroundArtUrl: string;
+  /** Background artwork opacity (0.05 to 0.55) */
+  backgroundArtOpacity: number;
+
   /** Reading Typography & Calligraphy Controls */
   fontPreset: ChronicleFontPreset;
   /** Dedicated calligraphy/display font for Chapter Title & Book Banner */
