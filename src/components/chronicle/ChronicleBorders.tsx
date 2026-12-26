@@ -799,7 +799,7 @@ export const ChroniclePageBorder: React.FC<ChroniclePageBorderProps> = ({
   const outerPx = Math.max(1, Math.round(1.65 * t * 10) / 10);
   const thinPx = Math.max(1, Math.round(1 * t * 10) / 10);
 
-  if (styleType === 'simple-thin') {
+  if (styleType === 'thin-single') {
     return (
       <div
         aria-hidden="true"
@@ -815,7 +815,7 @@ export const ChroniclePageBorder: React.FC<ChroniclePageBorderProps> = ({
     );
   }
 
-  if (styleType === 'double-classic') {
+  if (styleType === 'woodblock-notched') {
     const cornerSize = Math.round(64 * t);
     const claspW = Math.round(98 * t);
     const claspH = Math.round(21 * t);
@@ -861,7 +861,7 @@ export const ChroniclePageBorder: React.FC<ChroniclePageBorderProps> = ({
     );
   }
 
-  if (styleType === 'meander-fret') {
+  if (styleType === 'meander-seal') {
     const cornerSize = Math.round(70 * t);
     const band = Math.round(10 * t);
     const insetSpan = Math.round(cornerSize * 0.88);
@@ -1022,7 +1022,7 @@ export const ChroniclePageBorder: React.FC<ChroniclePageBorderProps> = ({
     );
   }
 
-  if (styleType === 'lotus-corners') {
+  if (styleType === 'lotus-four-seasons') {
     const cornerSize = Math.round(86 * t);
     const claspW = Math.round(114 * t);
     const claspH = Math.round(24 * t);
@@ -1122,7 +1122,7 @@ export const ChronicleThemedDivider: React.FC<{
   primaryColor: string;
   className?: string;
 }> = ({ borderStyle, accentColor, primaryColor, className = '' }) => {
-  if (borderStyle === 'none' || borderStyle === 'simple-thin') {
+  if (borderStyle === 'none' || borderStyle === 'thin-single') {
     return (
       <div
         aria-hidden="true"
@@ -1136,7 +1136,7 @@ export const ChronicleThemedDivider: React.FC<{
     );
   }
 
-  if (borderStyle === 'meander-fret' || borderStyle === 'double-classic') {
+  if (borderStyle === 'meander-seal' || borderStyle === 'woodblock-notched') {
     return (
       <div
         aria-hidden="true"
@@ -1152,7 +1152,7 @@ export const ChronicleThemedDivider: React.FC<{
     );
   }
 
-  if (borderStyle === 'ink-bamboo') {
+  if (borderStyle === 'ink-bamboo-plum') {
     return (
       <div
         aria-hidden="true"

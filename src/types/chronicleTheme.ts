@@ -4,6 +4,11 @@
  * Covers Book Canvas, Header Chrome, TOC, Chapter Titles, Pagination, and Print.
  */
 
+import type {
+  BorderStyleId,
+  WatermarkStyleId,
+} from '../components/decorations/decorationTypes';
+
 export type ChroniclePresetId =
   | 'hoang-trieu'
   | 'di-san'
@@ -11,24 +16,9 @@ export type ChroniclePresetId =
   | 'thuy-mac'
   | 'custom';
 
-export type ChronicleBorderStyle =
-  | 'none'
-  | 'simple-thin'
-  | 'double-classic'
-  | 'meander-fret'
-  | 'dragon-phoenix'
-  | 'lotus-corners'
-  | 'ink-bamboo';
+export type ChronicleBorderStyle = BorderStyleId;
 
-export type ChronicleWatermarkType =
-  | 'none'
-  | 'dong-son-drum'
-  | 'lotus'
-  | 'crane'
-  | 'tho-character'
-  | 'five-clouds'
-  | 'bamboo-forest'
-  | 'landscape-ink';
+export type ChronicleWatermarkType = WatermarkStyleId;
 
 export type ChronicleFontPreset =
   | 'classic-serif'

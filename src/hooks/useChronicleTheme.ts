@@ -85,6 +85,42 @@ function clampNumber(val: unknown, min: number, max: number, fallback: number): 
   return Math.min(max, Math.max(min, Math.round(num * 100) / 100));
 }
 
+const LEGACY_BORDER_STYLE_MAP: Record<string, ChronicleBorderStyle> = {
+  'simple-thin': 'thin-single',
+  'double-classic': 'woodblock-notched',
+  'meander-fret': 'meander-seal',
+  'lotus-corners': 'lotus-four-seasons',
+  'ink-bamboo': 'ink-bamboo-plum',
+};
+
+const LEGACY_WATERMARK_TYPE_MAP: Record<string, ChronicleWatermarkType> = {
+  lotus: 'vietnam-lotus',
+  crane: 'cranes-pine',
+  'tho-character': 'longevity-five-bats',
+  'five-clouds': 'ly-tran-clouds',
+  'bamboo-forest': 'bamboo-grove',
+};
+
+function normalizeBorderStyle(
+  raw: unknown,
+  fallback: ChronicleBorderStyle
+): ChronicleBorderStyle {
+  if (typeof raw === 'string' && raw in LEGACY_BORDER_STYLE_MAP) {
+    return LEGACY_BORDER_STYLE_MAP[raw];
+  }
+  return pickEnum(raw, VALID_BORDERS, fallback);
+}
+
+function normalizeWatermarkType(
+  raw: unknown,
+  fallback: ChronicleWatermarkType
+): ChronicleWatermarkType {
+  if (typeof raw === 'string' && raw in LEGACY_WATERMARK_TYPE_MAP) {
+    return LEGACY_WATERMARK_TYPE_MAP[raw];
+  }
+  return pickEnum(raw, VALID_WATERMARKS, fallback);
+}
+
 function normalizeFontPreset(raw: unknown): ChronicleFontPreset {
   // Backward-compatible migration from earlier 'calligraphy-heading' value
   if (raw === 'calligraphy-heading') return 'calligraphy-charm';
@@ -122,10 +158,10 @@ export function sanitizeChronicleThemeConfig(raw: unknown): ChronicleThemeConfig
     backdropBg: pickHex(obj.backdropBg, base.backdropBg),
     paperTexture: pickBool(obj.paperTexture, base.paperTexture),
     syncChromeWithTheme: pickBool(obj.syncChromeWithTheme, base.syncChromeWithTheme),
-    borderStyle: pickEnum(obj.borderStyle, VALID_BORDERS, base.borderStyle),
+    borderStyle: normalizeBorderStyle(obj.borderStyle, base.borderStyle),
     borderThickness: clampNumber(obj.borderThickness, 0.75, 1.6, base.borderThickness),
     borderOpacity: clampNumber(obj.borderOpacity, 0.15, 1, base.borderOpacity),
-    watermarkType: pickEnum(obj.watermarkType, VALID_WATERMARKS, base.watermarkType),
+    watermarkType: normalizeWatermarkType(obj.watermarkType, base.watermarkType),
     watermarkOpacity: clampNumber(obj.watermarkOpacity, 0.02, 0.4, base.watermarkOpacity),
     watermarkScale: clampNumber(obj.watermarkScale, 0.55, 1.5, base.watermarkScale),
     fontPreset: normalizeFontPreset(obj.fontPreset),

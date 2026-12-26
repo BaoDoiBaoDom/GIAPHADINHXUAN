@@ -1137,15 +1137,15 @@ export const ChronicleWatermark: React.FC<ChronicleWatermarkProps> = ({
     switch (type) {
       case 'dong-son-drum':
         return <DongSonWatermarkSvg />;
-      case 'lotus':
+      case 'vietnam-lotus':
         return <LotusWatermarkSvg />;
-      case 'crane':
+      case 'cranes-pine':
         return <CraneWatermarkSvg />;
-      case 'tho-character':
+      case 'longevity-five-bats':
         return <ThoCharacterWatermarkSvg />;
-      case 'five-clouds':
+      case 'ly-tran-clouds':
         return <FiveCloudsWatermarkSvg />;
-      case 'bamboo-forest':
+      case 'bamboo-grove':
         return <BambooForestWatermarkSvg />;
       case 'landscape-ink':
         return <LandscapeInkWatermarkSvg />;

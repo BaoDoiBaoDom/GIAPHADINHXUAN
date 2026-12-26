@@ -66,11 +66,11 @@ import {
   VermilionSealMark,
 } from './HeritageOrnaments';
 import {
-  ChroniclePageBorder,
   ChroniclePaperTexture,
   ChronicleThemedDivider,
-  ChronicleWatermark,
 } from './ChronicleDecorations';
+import { ChronicleBorderOverlay } from './decorations/ChronicleBorderOverlay';
+import { ChronicleWatermarkLayer } from './decorations/ChronicleWatermarkLayer';
 import { ThemeCustomizerPanel } from './ThemeCustomizerPanel';
 import {
   formatChroniclePageLabel,
@@ -1955,28 +1955,28 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                     {/* Procedural Paper Grain Texture (Inline SVG, toggleable) */}
                     <ChroniclePaperTexture enabled={bookTheme.paperTexture} />
 
-                    {/* Center Watermark Layer (100% Inline SVG, 2%–40% Opacity & Scale) */}
-                    <ChronicleWatermark
-                      type={bookTheme.watermarkType}
+                    {/* Center Watermark Layer (100% Inline SVG, z-0, 2%–40% Opacity & Scale) */}
+                    <ChronicleWatermarkLayer
+                      styleId={bookTheme.watermarkType}
+                      opacity={Math.round(bookTheme.watermarkOpacity * 100)}
+                      scale={Math.round(bookTheme.watermarkScale * 100)}
                       color={bookTheme.accentColor}
-                      opacity={bookTheme.watermarkOpacity}
-                      scale={bookTheme.watermarkScale}
                     />
 
-                    {/* Dynamic Page Border Frame (100% Inline SVG, 7 Styles) */}
-                    <ChroniclePageBorder
-                      styleType={bookTheme.borderStyle}
+                    {/* Dynamic Page Border Frame (100% Inline SVG, z-10, pointer-events-none, 7 Styles) */}
+                    <ChronicleBorderOverlay
+                      styleId={bookTheme.borderStyle}
+                      cornerScale={Math.round(bookTheme.borderThickness * 100)}
+                      opacity={Math.round(bookTheme.borderOpacity * 100)}
                       color={bookTheme.borderColor}
-                      thickness={bookTheme.borderThickness}
-                      opacity={bookTheme.borderOpacity}
                     />
 
-                    {/* Inner Book Content Padding */}
+                    {/* Inner Book Content Padding (relative z-20) */}
                     <div
-                      className={`relative z-10 space-y-6 ${
+                      className={`relative z-20 space-y-6 ${
                         bookTheme.borderStyle === 'none'
                           ? 'px-5 py-6 sm:px-10 sm:py-9'
-                          : 'px-6 py-8 sm:px-12 sm:py-11'
+                          : 'px-7 py-9 sm:px-14 sm:py-12'
                       }`}
                     >
                       {/* Optional Cover Scroll Illustration framed in current theme border color */}

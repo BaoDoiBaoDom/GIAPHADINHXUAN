@@ -15,27 +15,50 @@ import {
   toRomanNumeral,
 } from '../hooks/useChronicleTheme';
 
-test('Chronicle Theme: ships 4 complete presets, 7 borders, 8 watermarks, and 6 fonts (including 3 calligraphy)', () => {
+test('Chronicle Theme: ships 4 complete presets, 7 BorderStyleId borders, 8 WatermarkStyleId watermarks, and 6 fonts', () => {
   assert.equal(CHRONICLE_THEME_PRESETS.length, 4);
   assert.deepEqual(
     CHRONICLE_THEME_PRESETS.map((p) => p.id),
     ['hoang-trieu', 'di-san', 'thanh-lich', 'thuy-mac']
   );
-  assert.equal(CHRONICLE_BORDER_OPTIONS.length, 7);
-  assert.equal(CHRONICLE_WATERMARK_OPTIONS.length, 8);
+  assert.deepEqual(
+    CHRONICLE_BORDER_OPTIONS.map((o) => o.id),
+    [
+      'none',
+      'thin-single',
+      'woodblock-notched',
+      'meander-seal',
+      'dragon-phoenix',
+      'lotus-four-seasons',
+      'ink-bamboo-plum',
+    ]
+  );
+  assert.deepEqual(
+    CHRONICLE_WATERMARK_OPTIONS.map((o) => o.id),
+    [
+      'none',
+      'dong-son-drum',
+      'vietnam-lotus',
+      'cranes-pine',
+      'longevity-five-bats',
+      'ly-tran-clouds',
+      'bamboo-grove',
+      'landscape-ink',
+    ]
+  );
   assert.equal(CHRONICLE_FONT_PRESET_OPTIONS.length, 6);
 });
 
-test('Chronicle Theme: sanitizes corrupted values, clamps sliders, and migrates legacy calligraphy-heading', () => {
+test('Chronicle Theme: sanitizes corrupted values, clamps sliders, and migrates legacy border/watermark/font IDs', () => {
   const sanitized = sanitizeChronicleThemeConfig({
     presetId: 'unknown-preset',
     backgroundColor: 'javascript:alert(1)',
     primaryColor: '#8B1E1E',
     chromeBg: '#5C1414',
-    borderStyle: 'invalid-border',
+    borderStyle: 'meander-fret', // legacy -> meander-seal
     borderThickness: 99,
     borderOpacity: -5,
-    watermarkType: 'bamboo-forest',
+    watermarkType: 'bamboo-forest', // legacy -> bamboo-grove
     watermarkOpacity: 0.95, // clamps to 0.40
     watermarkScale: 0.1, // clamps to 0.55
     fontPreset: 'calligraphy-heading', // legacy -> calligraphy-charm
@@ -58,10 +81,10 @@ test('Chronicle Theme: sanitizes corrupted values, clamps sliders, and migrates 
   assert.equal(sanitized.backgroundColor, DEFAULT_CHRONICLE_THEME.backgroundColor);
   assert.equal(sanitized.primaryColor, '#8B1E1E');
   assert.equal(sanitized.chromeBg, '#5C1414');
-  assert.equal(sanitized.borderStyle, DEFAULT_CHRONICLE_THEME.borderStyle);
+  assert.equal(sanitized.borderStyle, 'meander-seal');
   assert.equal(sanitized.borderThickness, 1.6);
   assert.equal(sanitized.borderOpacity, 0.15);
-  assert.equal(sanitized.watermarkType, 'bamboo-forest');
+  assert.equal(sanitized.watermarkType, 'bamboo-grove');
   assert.equal(sanitized.watermarkOpacity, 0.4);
   assert.equal(sanitized.watermarkScale, 0.55);
   assert.equal(sanitized.fontPreset, 'calligraphy-charm');
@@ -76,6 +99,12 @@ test('Chronicle Theme: sanitizes corrupted values, clamps sliders, and migrates 
   assert.equal(sanitized.showCoverBanner, false);
   assert.equal(sanitized.showSealMark, false);
   assert.equal(sanitized.showDropCap, false);
+
+  // Unknown border falls back to default
+  assert.equal(
+    sanitizeChronicleThemeConfig({ borderStyle: 'invalid-border' }).borderStyle,
+    DEFAULT_CHRONICLE_THEME.borderStyle
+  );
 
   const typo = computeChronicleTypography(sanitized);
   assert.equal(typo.isCalligraphyHeading, true);

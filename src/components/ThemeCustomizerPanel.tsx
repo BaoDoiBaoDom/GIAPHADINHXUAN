@@ -33,6 +33,8 @@ import type {
   ChroniclePresetId,
   ChronicleThemeConfig,
 } from '../types/chronicleTheme';
+import { BorderCornerPreview } from './decorations/ChronicleBorderOverlay';
+import { WatermarkMedallionArt } from './decorations/ChronicleWatermarkLayer';
 
 export interface ThemeCustomizerPanelProps {
   open: boolean;
@@ -226,7 +228,7 @@ export const ThemeCustomizerPanel: React.FC<ThemeCustomizerPanelProps> = ({
                             className="h-full w-full rounded-[4px] px-2 py-1.5 flex flex-col justify-between"
                             style={{
                               border:
-                                preset.config.borderStyle === 'simple-thin'
+                                preset.config.borderStyle === 'thin-single'
                                   ? 'none'
                                   : `1px solid ${accent}88`,
                             }}
@@ -479,21 +481,38 @@ export const ThemeCustomizerPanel: React.FC<ThemeCustomizerPanelProps> = ({
                         type="button"
                         onClick={() => onUpdateTheme({ borderStyle: opt.id })}
                         aria-pressed={active}
-                        className={`text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                        className={`text-left p-2 rounded-xl border transition-colors cursor-pointer flex items-center gap-2 ${
                           active
-                            ? 'border-[#8C1D18] bg-[#8C1D18] text-[#FBF6EC]'
-                            : 'border-[#D8C5A2] bg-white/85 text-[#3D2618] hover:bg-[#FBF6EC]'
+                            ? 'border-[#8C1D18] bg-[#8C1D18] text-[#FBF6EC] shadow-xs'
+                            : 'border-[#D8C5A2] bg-white/90 text-[#3D2618] hover:bg-[#FBF6EC]'
                         }`}
                       >
-                        <span className="block text-xs font-semibold leading-snug">
-                          {opt.label}
-                        </span>
                         <span
-                          className={`block text-[10.5px] mt-0.5 leading-snug ${
-                            active ? 'text-[#FBF6EC]/80' : 'text-[#6D5442]'
-                          }`}
+                          aria-hidden="true"
+                          className="w-10 h-10 rounded-lg border shrink-0 flex items-center justify-center overflow-hidden p-0.5"
+                          style={{
+                            backgroundColor: active ? '#FDF8EB' : theme.backgroundColor,
+                            borderColor: active ? 'rgba(255,255,255,0.35)' : '#E2D2B5',
+                            color: active ? '#8B1E1E' : theme.borderColor,
+                          }}
                         >
-                          {opt.hint}
+                          {opt.id === 'none' ? (
+                            <span className="text-[10px] font-mono opacity-45">—</span>
+                          ) : (
+                            <BorderCornerPreview styleId={opt.id} className="w-full h-full" />
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-semibold leading-snug truncate">
+                            {opt.label}
+                          </span>
+                          <span
+                            className={`block text-[10px] mt-0.5 leading-snug line-clamp-2 ${
+                              active ? 'text-[#FBF6EC]/80' : 'text-[#6D5442]'
+                            }`}
+                          >
+                            {opt.hint}
+                          </span>
                         </span>
                       </button>
                     );
@@ -562,21 +581,38 @@ export const ThemeCustomizerPanel: React.FC<ThemeCustomizerPanelProps> = ({
                         type="button"
                         onClick={() => onUpdateTheme({ watermarkType: opt.id })}
                         aria-pressed={active}
-                        className={`text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                        className={`text-left p-2 rounded-xl border transition-colors cursor-pointer flex items-center gap-2 ${
                           active
-                            ? 'border-[#8C1D18] bg-[#8C1D18] text-[#FBF6EC]'
-                            : 'border-[#D8C5A2] bg-white/85 text-[#3D2618] hover:bg-[#FBF6EC]'
+                            ? 'border-[#8C1D18] bg-[#8C1D18] text-[#FBF6EC] shadow-xs'
+                            : 'border-[#D8C5A2] bg-white/90 text-[#3D2618] hover:bg-[#FBF6EC]'
                         }`}
                       >
-                        <span className="block text-xs font-semibold leading-snug">
-                          {opt.label}
-                        </span>
                         <span
-                          className={`block text-[10.5px] mt-0.5 leading-snug ${
-                            active ? 'text-[#FBF6EC]/80' : 'text-[#6D5442]'
-                          }`}
+                          aria-hidden="true"
+                          className="w-10 h-10 rounded-full border shrink-0 flex items-center justify-center overflow-hidden p-0.5"
+                          style={{
+                            backgroundColor: active ? '#FDF8EB' : theme.backgroundColor,
+                            borderColor: active ? 'rgba(255,255,255,0.35)' : '#E2D2B5',
+                            color: active ? '#8B1E1E' : theme.accentColor,
+                          }}
                         >
-                          {opt.hint}
+                          {opt.id === 'none' ? (
+                            <span className="text-[10px] font-mono opacity-45">—</span>
+                          ) : (
+                            <WatermarkMedallionArt styleId={opt.id} className="w-full h-full" />
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-semibold leading-snug truncate">
+                            {opt.label}
+                          </span>
+                          <span
+                            className={`block text-[10px] mt-0.5 leading-snug line-clamp-2 ${
+                              active ? 'text-[#FBF6EC]/80' : 'text-[#6D5442]'
+                            }`}
+                          >
+                            {opt.hint}
+                          </span>
                         </span>
                       </button>
                     );
