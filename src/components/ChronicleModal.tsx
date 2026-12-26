@@ -6,8 +6,10 @@ import {
   Calendar,
   Camera,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   Copy,
   Eye,
@@ -56,6 +58,12 @@ import { parseChronicleRichSegments } from '../utils/phase4Tools';
 import { buildClanTimeline, type TimelineEntryKind } from '../utils/phase5Tools';
 import { sanitizeId } from '../utils/validation';
 import { PhotoPickerModal } from './PhotoPickerModal';
+import {
+  AntiqueLotusDivider,
+  CraneCornerMotif,
+  DongSonDrumWatermark,
+  VermilionSealMark,
+} from './HeritageOrnaments';
 
 export type TimelineHubView = 'timeline' | 'yearly' | 'chronicle';
 export type ChroniclePageMode = 'chronicle' | 'timeline' | 'hub';
@@ -143,7 +151,9 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>('md');
   const [fontFamily, setFontFamily] = useState<'serif' | 'sans'>('serif');
   const [chapterPageIdx, setChapterPageIdx] = useState(0);
+  const [mobileTocOpen, setMobileTocOpen] = useState(false);
   const [copiedZalo, setCopiedZalo] = useState(false);
+  const articleTopRef = useRef<HTMLDivElement | null>(null);
 
   // Rich editor illustration picker & live preview state
   const [draftCoverRef, setDraftCoverRef] = useState('');
@@ -250,7 +260,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
     parseChronicleRichSegments(text).map((seg, sIdx) => {
       if (seg.type === 'bold') {
         return (
-          <strong key={sIdx} className="font-semibold text-stone-950">
+          <strong key={sIdx} className="font-semibold text-[#2A190F]">
             {seg.text}
           </strong>
         );
@@ -264,7 +274,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
               onSelectProfile(seg.memberId!);
               if (!asPage) onClose();
             }}
-            className="font-medium text-emerald-900 underline decoration-emerald-800/40 hover:decoration-emerald-900 cursor-pointer"
+            className="font-semibold text-[#8C1D18] underline decoration-[#9A6F26]/55 underline-offset-2 hover:decoration-[#8C1D18] cursor-pointer"
           >
             {seg.text}
           </button>
@@ -281,11 +291,14 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         return (
           <HeadingTag
             key={idx}
-            className={`font-serif font-semibold text-emerald-950 pt-2 border-b border-[#EFECE4] pb-1.5 ${
+            className={`font-serif font-bold text-[#3D2618] pt-3 border-b border-[#D8C5A2] pb-1.5 flex items-baseline gap-2 ${
               block.level === 2 ? 'text-xl sm:text-2xl' : 'text-lg'
             }`}
           >
-            {renderInlineRich(block.text)}
+            <span aria-hidden="true" className="text-[#8C1D18] text-sm">
+              ❖
+            </span>
+            <span>{renderInlineRich(block.text)}</span>
           </HeadingTag>
         );
       }
@@ -293,18 +306,33 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         return (
           <blockquote
             key={idx}
-            className="border-l-3 border-emerald-900 bg-[#F9F7F2] px-4 py-3 rounded-r-xl italic text-stone-700"
+            className="my-4 bg-[#F3E9D6] border-y border-[#C9B38C] px-5 py-4 text-[#3D2618] italic relative"
           >
-            {renderInlineRich(block.text)}
+            <span
+              aria-hidden="true"
+              className="font-serif text-3xl leading-none text-[#8C1D18]/75 mr-1.5 align-top"
+            >
+              “
+            </span>
+            <span>{renderInlineRich(block.text)}</span>
+            <span
+              aria-hidden="true"
+              className="font-serif text-3xl leading-none text-[#8C1D18]/75 ml-1 align-bottom"
+            >
+              ”
+            </span>
           </blockquote>
         );
       }
       if (block.type === 'list') {
         return (
-          <ul key={idx} className="list-disc pl-5 space-y-1.5 text-stone-800">
+          <ul key={idx} className="space-y-2 pl-1 text-[#261810]">
             {block.items.map((item, i) => (
-              <li key={i} className="leading-relaxed">
-                {renderInlineRich(item)}
+              <li key={i} className="leading-[1.82] flex items-start gap-2.5">
+                <span aria-hidden="true" className="text-[#8C1D18] font-bold mt-0.5 shrink-0">
+                  •
+                </span>
+                <span>{renderInlineRich(item)}</span>
               </li>
             ))}
           </ul>
@@ -314,26 +342,26 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         return (
           <div
             key={idx}
-            className="overflow-x-auto rounded-xl border border-[#DFD8CA] bg-white my-3"
+            className="overflow-x-auto rounded-lg border border-[#C9B38C] bg-[#FBF6EC] my-4"
           >
             <table className="w-full text-left border-collapse text-xs sm:text-sm">
               <thead>
-                <tr className="bg-[#F4F0E8] border-b border-[#DFD8CA]">
+                <tr className="bg-[#EFE3CC] border-b border-[#C9B38C]">
                   {block.headers.map((head, hIdx) => (
                     <th
                       key={hIdx}
-                      className="px-3.5 py-2.5 font-semibold text-stone-900 whitespace-nowrap"
+                      className="px-3.5 py-2.5 font-serif font-bold text-[#3D2618] whitespace-nowrap"
                     >
                       {renderInlineRich(head)}
                     </th>
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#EFECE4]">
+              <tbody className="divide-y divide-[#E4D5B7]">
                 {block.rows.map((row, rIdx) => (
-                  <tr key={rIdx} className="hover:bg-[#FAF8F4]/70">
+                  <tr key={rIdx} className="hover:bg-[#F4EBDA]/80">
                     {row.map((cell, cIdx) => (
-                      <td key={cIdx} className="px-3.5 py-2.5 text-stone-800 align-top">
+                      <td key={cIdx} className="px-3.5 py-2.5 text-[#261810] align-top">
                         {renderInlineRich(cell)}
                       </td>
                     ))}
@@ -348,22 +376,22 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         return (
           <figure
             key={idx}
-            className="my-4 rounded-xl overflow-hidden border border-[#E6E1D6] bg-white"
+            className="my-5 rounded-lg overflow-hidden border border-[#C9B38C] bg-[#FBF6EC] p-1.5"
           >
             {block.url ? (
               <img
                 src={block.url}
                 alt={block.alt || 'Hình ảnh minh họa Sử tộc'}
                 referrerPolicy="no-referrer"
-                className="w-full max-h-[420px] object-cover bg-stone-100"
+                className="w-full max-h-[420px] object-cover rounded-[4px] bg-[#EFE3CC]"
               />
             ) : (
-              <div className="py-10 text-center text-xs text-stone-500 bg-[#FAF8F4]">
+              <div className="py-10 text-center text-xs text-[#6D5442] bg-[#F4EBDA]">
                 Hình minh họa chưa tải được ({block.alt || 'ảnh sử tộc'})
               </div>
             )}
             {block.alt && (
-              <figcaption className="px-4 py-2 text-xs italic text-stone-600 bg-[#FAF8F4] border-t border-[#EFECE4] text-center">
+              <figcaption className="px-4 py-2 text-xs italic text-[#5B4433] bg-[#F6EFE2] border-t border-[#DFCFAF] text-center">
                 {block.alt}
               </figcaption>
             )}
@@ -376,11 +404,11 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
       return (
         <p
           key={idx}
-          className={
+          className={`leading-[1.85] text-[#261810] ${
             isDropCap
-              ? 'first-letter:font-serif first-letter:text-4xl first-letter:font-semibold first-letter:float-left first-letter:mr-2.5 first-letter:leading-none first-letter:text-emerald-900'
+              ? 'first-letter:font-serif first-letter:text-5xl first-letter:font-bold first-letter:float-left first-letter:mr-3 first-letter:mt-1 first-letter:leading-[0.82] first-letter:text-[#8C1D18]'
               : ''
-          }
+          }`}
         >
           {renderInlineRich(block.text)}
         </p>
@@ -588,17 +616,44 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
       <div
         className={
           asPage
-            ? 'w-full flex flex-col rounded-2xl bg-white border border-[#E7E2D8] overflow-hidden'
-            : 'w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl bg-[#FAF8F4] border border-[#E7E2D8] shadow-2xl overflow-hidden'
+            ? `w-full flex flex-col rounded-2xl overflow-hidden border ${
+                activeView === 'chronicle'
+                  ? 'bg-[#F4EBDA] border-[#C9B38C]'
+                  : 'bg-white border-[#E7E2D8]'
+              }`
+            : `w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl shadow-2xl overflow-hidden border ${
+                activeView === 'chronicle'
+                  ? 'bg-[#F4EBDA] border-[#C9B38C]'
+                  : 'bg-[#FAF8F4] border-[#E7E2D8]'
+              }`
         }
       >
         {/* Header + Mode-Aware Tab Switcher */}
-        <div className="px-4 sm:px-6 pt-4 pb-3 bg-white border-b border-[#EFECE4] space-y-3">
-          <div className="flex items-center justify-between gap-3">
+        <div
+          className={`px-4 sm:px-6 pt-4 pb-3.5 border-b space-y-3 relative overflow-hidden ${
+            activeView === 'chronicle'
+              ? 'bg-[#3D2618] text-[#FBF6EC] border-[#8A6220]/60'
+              : 'bg-white border-[#EFECE4]'
+          }`}
+        >
+          {activeView === 'chronicle' && (
+            <>
+              <DongSonDrumWatermark className="w-56 h-56 text-[#D8B46E] opacity-[0.08] absolute -right-10 -top-16" />
+              <CraneCornerMotif className="w-28 h-14 text-[#D8B46E] opacity-[0.14] absolute left-2 bottom-0 hidden sm:block" />
+            </>
+          )}
+          <div className="relative flex items-center justify-between gap-3">
             <div className="min-w-0">
+              {activeView === 'chronicle' && (
+                <p className="text-[10.5px] font-semibold uppercase tracking-[0.2em] text-[#E2C282] mb-0.5">
+                  Gia Phả Lưu Truyền · Đinh Xuân Tộc
+                </p>
+              )}
               <h2
                 id="chronicle-modal-title"
-                className="font-serif text-xl sm:text-2xl font-semibold text-stone-900 truncate"
+                className={`font-serif text-xl sm:text-2xl font-semibold truncate ${
+                  activeView === 'chronicle' ? 'text-[#FBF6EC]' : 'text-stone-900'
+                }`}
               >
                 {mode === 'chronicle'
                   ? 'Lịch sử & Sử tộc Dòng họ'
@@ -606,9 +661,13 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                     ? 'Dòng thời gian · Lịch năm & Biên niên sử'
                     : 'Dòng thời gian · Lịch năm & Sử tộc'}
               </h2>
-              <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+              <p
+                className={`text-xs mt-0.5 tabular-nums ${
+                  activeView === 'chronicle' ? 'text-[#DFCFAF]' : 'text-stone-500'
+                }`}
+              >
                 {mode === 'chronicle'
-                  ? `${chapters.length} chương Sử tộc · Tộc ước & Tư liệu lưu truyền`
+                  ? `${chapters.length} chương Sử tộc · Tộc ước & Gia phong lưu truyền hậu thế`
                   : mode === 'timeline'
                     ? `${timelineEntries.length} dấu mốc biên niên · ${totalYearlyEntries} sự kiện lịch năm 12 tháng`
                     : `${timelineEntries.length} dấu mốc biên niên · ${totalYearlyEntries} sự kiện lịch năm · ${chapters.length} chương Sử tộc`}
@@ -621,7 +680,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                   onClick={() =>
                     editorMode === 'create' ? setEditorMode('none') : openCreateForm()
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#8C1D18] text-[#FBF6EC] border border-[#C9A258]/40 text-xs font-semibold hover:bg-[#751713] cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                   <span className="hidden sm:inline">Thêm chương</span>
@@ -633,7 +692,11 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                   type="button"
                   onClick={onClose}
                   aria-label="Đóng cửa sổ"
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 cursor-pointer"
+                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg cursor-pointer ${
+                    activeView === 'chronicle'
+                      ? 'text-[#DFCFAF] hover:bg-white/10'
+                      : 'text-stone-500 hover:bg-stone-100'
+                  }`}
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -1059,12 +1122,12 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         {/* ================================================================= */}
         {activeView === 'chronicle' && (
           <>
-            {/* Search + Section Filter Bar */}
-            <div className="px-4 sm:px-6 py-2.5 bg-white/85 border-b border-[#E6E1D6] flex flex-wrap items-center justify-between gap-2.5">
+            {/* Solemn Traditional Search, Section Filter & Reading Typography Bar */}
+            <div className="px-4 sm:px-6 py-3 bg-[#EFE4CE] border-b border-[#C9B38C] flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2.5 flex-1">
-                <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <div className="relative flex-1 min-w-[190px] max-w-xs">
                   <Search
-                    className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2"
+                    className="w-3.5 h-3.5 text-[#7A5B3E] absolute left-3 top-1/2 -translate-y-1/2"
                     aria-hidden="true"
                   />
                   <input
@@ -1073,19 +1136,19 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="Tìm theo từ khóa, giai đoạn..."
-                    className="w-full min-h-[36px] pl-8 pr-3 rounded-lg bg-[#FAF8F4] border border-[#D8D1C4] text-xs text-stone-900 focus:outline-none focus:border-emerald-800"
+                    className="w-full min-h-[36px] pl-8 pr-3 rounded-lg bg-[#FBF6EC] border border-[#C9B38C] text-xs text-[#261810] placeholder:text-[#8A715B] focus:outline-none focus:border-[#8C1D18]"
                   />
                 </div>
 
                 {sections.length > 1 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                     <button
                       type="button"
                       onClick={() => setSectionFilter('ALL')}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                         sectionFilter === 'ALL'
-                          ? 'bg-emerald-900 text-white'
-                          : 'bg-[#EFECE4] text-stone-700 hover:bg-stone-200'
+                          ? 'bg-[#8C1D18] text-[#FBF6EC]'
+                          : 'bg-[#FBF6EC] border border-[#D4C09B] text-[#3D2618] hover:bg-[#F5EBDA]'
                       }`}
                     >
                       Tất cả phân mục
@@ -1095,10 +1158,10 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                         key={sec}
                         type="button"
                         onClick={() => setSectionFilter(sec)}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                           sectionFilter === sec
-                            ? 'bg-emerald-900 text-white'
-                            : 'bg-[#EFECE4] text-stone-700 hover:bg-stone-200'
+                            ? 'bg-[#8C1D18] text-[#FBF6EC]'
+                            : 'bg-[#FBF6EC] border border-[#D4C09B] text-[#3D2618] hover:bg-[#F5EBDA]'
                         }`}
                       >
                         {formatSectionLabel(sec)}
@@ -1110,14 +1173,14 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
 
               <div className="flex flex-wrap items-center gap-2">
                 <div
-                  className="flex items-center p-0.5 rounded-lg bg-[#EFECE4] border border-[#E7E2D8]"
+                  className="flex items-center p-0.5 rounded-lg bg-[#E6D6B8] border border-[#C9B38C]"
                   role="group"
                   aria-label="Kiểu chữ đọc Sử tộc"
                 >
                   {(
                     [
-                      { id: 'serif', label: 'Cổ điển' },
-                      { id: 'sans', label: 'Hiện đại' },
+                      { id: 'serif', label: 'Chữ sách cổ' },
+                      { id: 'sans', label: 'Nét thẳng' },
                     ] as const
                   ).map((opt) => (
                     <button
@@ -1126,8 +1189,8 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                       onClick={() => setFontFamily(opt.id)}
                       className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
                         fontFamily === opt.id
-                          ? 'bg-white text-emerald-900 shadow-xs'
-                          : 'text-stone-600'
+                          ? 'bg-[#FBF6EC] text-[#8C1D18] font-semibold shadow-2xs'
+                          : 'text-[#5B4433]'
                       }`}
                     >
                       {opt.label}
@@ -1136,7 +1199,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                 </div>
 
                 <div
-                  className="flex items-center p-0.5 rounded-lg bg-[#EFECE4] border border-[#E7E2D8]"
+                  className="flex items-center p-0.5 rounded-lg bg-[#E6D6B8] border border-[#C9B38C]"
                   role="group"
                   aria-label="Cỡ chữ đọc lịch sử"
                 >
@@ -1152,7 +1215,9 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                       type="button"
                       onClick={() => setFontSize(opt.id)}
                       className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                        fontSize === opt.id ? 'bg-white text-emerald-900 shadow-xs' : 'text-stone-600'
+                        fontSize === opt.id
+                          ? 'bg-[#FBF6EC] text-[#8C1D18] font-semibold shadow-2xs'
+                          : 'text-[#5B4433]'
                       }`}
                     >
                       {opt.label}
@@ -1165,7 +1230,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
             {statusMsg && (
               <div
                 role="status"
-                className="mx-4 sm:mx-6 mt-3 rounded-xl border border-emerald-900/25 bg-emerald-50/80 px-4 py-2 text-xs font-medium text-emerald-950"
+                className="mx-4 sm:mx-6 mt-3 rounded-lg border border-[#9A6F26]/40 bg-[#FBF6EC] px-4 py-2 text-xs font-medium text-[#3D2618]"
               >
                 {statusMsg}
               </div>
@@ -1454,227 +1519,316 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                 </div>
               </form>
             ) : (
-              <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-12">
+              <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-12 bg-[#F4EBDA]">
+                {/* Collapsible Mobile Table of Contents + Fixed Antique Parchment TOC on Desktop */}
                 <nav
                   aria-label="Mục lục lịch sử dòng họ"
-                  className="md:col-span-4 border-b md:border-b-0 md:border-r border-[#E6E1D6] bg-white p-4 sm:p-5 space-y-2"
+                  className="md:col-span-4 border-b md:border-b-0 md:border-r border-[#C9B38C] bg-[#EFE5D1] p-3.5 sm:p-5 space-y-2.5"
                 >
-                  <p className="text-xs font-semibold text-stone-500 pb-1">
-                    Mục lục Sử tộc ({visibleChapters.length})
-                  </p>
-                  {visibleChapters.length === 0 ? (
-                    <p className="text-xs text-stone-500 py-4">
-                      Không tìm thấy mục nào khớp từ khóa &ldquo;{search}&rdquo;.
-                    </p>
-                  ) : (
-                    visibleChapters.map((ch) => (
-                      <button
-                        key={ch.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedId(ch.id);
-                          setChapterPageIdx(0);
-                          setConfirmDeleteId(null);
-                        }}
-                        className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer ${
-                          activeChapter?.id === ch.id
-                            ? 'bg-[#F9F7F2] border-emerald-900/40 text-stone-900'
-                            : 'bg-white border-transparent hover:bg-stone-50 text-stone-700'
-                        }`}
-                      >
-                        <p className="text-xs text-stone-500 tabular-nums">
-                          {String(ch.order).padStart(2, '0')}.{' '}
-                          {ch.section ? formatSectionLabel(ch.section) : ch.period ?? ''}
-                        </p>
-                        <p className="font-serif text-base font-semibold mt-0.5">{ch.title}</p>
-                      </button>
-                    ))
-                  )}
-                </nav>
-
-                <article className="md:col-span-8 p-5 sm:p-8 space-y-6">
-                  <div className="rounded-xl overflow-hidden border border-[#E6E1D6] aspect-16/7 bg-stone-200">
-                    <img
-                      src={activeCoverAndBody.coverUrl || CHRONICLE_IMG}
-                      alt={
-                        activeChapter
-                          ? `Minh họa chương ${activeChapter.title}`
-                          : 'Tư liệu gia phả cổ giấy dó và ấn triện dòng họ Đinh Xuân'
-                      }
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-
-                  {activeChapter && (
-                    <div className="space-y-4 max-w-3xl">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-amber-900">
-                          {[
-                            activeChapter.section
-                              ? formatSectionLabel(activeChapter.section)
-                              : null,
-                            activeChapter.period,
-                            activeChapter.updatedLabel,
-                            activePages.length > 1
-                              ? `Trang ${safePageIdx + 1}/${activePages.length}`
-                              : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </p>
-
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={handleCopyZalo}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
-                          >
-                            {copiedZalo ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                            )}
-                            <span>{copiedZalo ? 'Đã sao chép gửi Zalo' : 'Sao chép gửi Zalo'}</span>
-                          </button>
-
-                          {canManage && onSaveChapter && (
-                            <button
-                              type="button"
-                              onClick={() => openEditForm(activeChapter)}
-                              aria-label={`Sửa chương ${activeChapter.title}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
-                            >
-                              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span className="hidden sm:inline">Sửa</span>
-                            </button>
-                          )}
-
-                          {canManage && onDeleteChapter && visibleChapters.length > 1 && (
-                            confirmDeleteId === activeChapter.id ? (
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await onDeleteChapter(activeChapter.id);
-                                  setConfirmDeleteId(null);
-                                  setStatusMsg(`Đã xóa chương "${activeChapter.title}".`);
-                                }}
-                                className="px-2.5 py-1.5 rounded-lg bg-red-700 text-white text-xs font-medium cursor-pointer"
-                              >
-                                Xác nhận xóa
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                aria-label={`Xóa chương ${activeChapter.title}`}
-                                onClick={() => setConfirmDeleteId(activeChapter.id)}
-                                className="p-1.5 rounded-lg border border-red-200 bg-white text-red-700 hover:bg-red-50 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )
-                          )}
-                        </div>
-                      </div>
-
-                      <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-stone-900">
-                        {activeChapter.title}
-                      </h3>
-                      {activeChapter.summary && safePageIdx === 0 && (
-                        <p className="text-sm italic text-stone-600 border-y border-[#E6E1D6] py-3">
-                          {activeChapter.summary}
-                        </p>
+                  <button
+                    type="button"
+                    onClick={() => setMobileTocOpen((o) => !o)}
+                    aria-expanded={mobileTocOpen}
+                    className="w-full md:cursor-default flex items-center justify-between gap-2 text-left"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <BookOpen className="w-4 h-4 text-[#8C1D18] shrink-0" aria-hidden="true" />
+                      <span className="font-serif text-sm font-bold text-[#3D2618] uppercase tracking-wider truncate">
+                        Mục lục Sử tộc ({visibleChapters.length})
+                      </span>
+                    </div>
+                    <span className="md:hidden inline-flex items-center gap-1 text-xs font-medium text-[#8C1D18] shrink-0">
+                      <span>{mobileTocOpen ? 'Thu gọn' : 'Chọn chương'}</span>
+                      {mobileTocOpen ? (
+                        <ChevronUp className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" aria-hidden="true" />
                       )}
+                    </span>
+                  </button>
 
-                      <div
-                        className={`space-y-4 text-stone-800 leading-relaxed ${proseFontClass} ${proseSize}`}
-                      >
-                        {renderChronicleBlocks(currentPageBlocks, safePageIdx === 0)}
-                      </div>
+                  {/* Current chapter summary pill on mobile when TOC is collapsed */}
+                  {!mobileTocOpen && activeChapter && (
+                    <p className="md:hidden text-xs text-[#5B4433] truncate pl-6">
+                      Đang đọc: <strong className="text-[#3D2618]">{activeChapter.title}</strong>
+                    </p>
+                  )}
 
-                      {/* Block-Boundary Page Pagination inside Chapter */}
-                      {activePages.length > 1 && (
-                        <div className="pt-4 mt-4 border-t border-[#EFECE4] flex flex-wrap items-center justify-between gap-2 bg-[#FAF8F4] px-3.5 py-2.5 rounded-xl border">
+                  <div className={`${mobileTocOpen ? 'block' : 'hidden'} md:block space-y-1.5 pt-1`}>
+                    {visibleChapters.length === 0 ? (
+                      <p className="text-xs text-[#6D5442] py-4">
+                        Không tìm thấy mục nào khớp từ khóa &ldquo;{search}&rdquo;.
+                      </p>
+                    ) : (
+                      visibleChapters.map((ch) => {
+                        const isSelected = activeChapter?.id === ch.id;
+                        return (
                           <button
+                            key={ch.id}
                             type="button"
-                            disabled={safePageIdx <= 0}
-                            onClick={() => setChapterPageIdx((p) => Math.max(0, p - 1))}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
+                            onClick={() => {
+                              setSelectedId(ch.id);
+                              setChapterPageIdx(0);
+                              setConfirmDeleteId(null);
+                              setMobileTocOpen(false);
+                              articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                            className={`w-full text-left p-3 rounded-lg border transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#FBF6EC] border-[#8C1D18]/65 shadow-2xs text-[#261810]'
+                                : 'bg-[#F6EFE2]/65 border-[#D8C5A2]/70 hover:bg-[#FBF6EC] text-[#4E3929]'
+                            }`}
                           >
-                            <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Trang trước</span>
-                          </button>
-
-                          <div className="flex items-center gap-1">
-                            {activePages.map((_, pIdx) => (
-                              <button
-                                key={pIdx}
-                                type="button"
-                                onClick={() => setChapterPageIdx(pIdx)}
-                                className={`min-w-[30px] h-[30px] rounded-lg text-xs font-mono font-medium cursor-pointer ${
-                                  pIdx === safePageIdx
-                                    ? 'bg-emerald-900 text-white'
-                                    : 'bg-white border border-[#DFD8CA] text-stone-700 hover:bg-stone-50'
+                            <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                              <span
+                                className={`font-semibold uppercase tracking-wide ${
+                                  isSelected ? 'text-[#8C1D18]' : 'text-[#8A6220]'
                                 }`}
                               >
-                                {pIdx + 1}
+                                Chương {String(ch.order).padStart(2, '0')} ·{' '}
+                                {ch.section ? formatSectionLabel(ch.section) : ch.period ?? ''}
+                              </span>
+                            </div>
+                            <p
+                              className={`font-serif text-[15px] mt-0.5 leading-snug ${
+                                isSelected ? 'font-bold text-[#2A190F]' : 'font-semibold text-[#3D2618]'
+                              }`}
+                            >
+                              {ch.title}
+                            </p>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </nav>
+
+                {/* Solemn Archival Book Page Canvas with Subtle Dong Son / Lotus / Crane Watermarks */}
+                <article
+                  ref={articleTopRef}
+                  className="md:col-span-8 p-3.5 sm:p-6 lg:p-8 bg-[#F4EBDA]"
+                >
+                  <div className="relative rounded-xl border-2 border-[#C9B38C] bg-[#FBF6EC] p-1.5 sm:p-2 shadow-sm overflow-hidden">
+                    {/* Inner Double-Hairline Traditional Book Frame */}
+                    <div className="relative rounded-lg border border-[#DFCFAF] px-4 py-5 sm:px-8 sm:py-7 space-y-6 overflow-hidden">
+                      {/* Static Subtle Watermarks (3%–5% opacity, zero animation) */}
+                      <DongSonDrumWatermark className="w-[340px] h-[340px] sm:w-[440px] sm:h-[440px] text-[#8A6220] opacity-[0.045] absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" />
+                      <CraneCornerMotif className="w-24 h-12 text-[#8A6220] opacity-[0.12] absolute top-2 left-2 hidden sm:block" />
+                      <CraneCornerMotif
+                        flip
+                        className="w-24 h-12 text-[#8A6220] opacity-[0.12] absolute top-2 right-2 hidden sm:block"
+                      />
+
+                      {/* Cover Scroll Illustration framed in antique bronze */}
+                      <div className="relative rounded-lg overflow-hidden border border-[#C9B38C] aspect-16/7 bg-[#E8DBC2] shadow-2xs">
+                        <img
+                          src={activeCoverAndBody.coverUrl || CHRONICLE_IMG}
+                          alt={
+                            activeChapter
+                              ? `Minh họa chương ${activeChapter.title}`
+                              : 'Tư liệu gia phả cổ giấy dó và ấn triện dòng họ Đinh Xuân'
+                          }
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover sepia-[0.12]"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#2A190F]/35 via-transparent to-transparent pointer-events-none" />
+                      </div>
+
+                      {activeChapter && (
+                        <div className="relative space-y-5 max-w-[68ch] mx-auto">
+                          {/* Chapter Header Metadata & Actions */}
+                          <div className="flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <VermilionSealMark
+                                label={`Chương ${String(activeChapter.order).padStart(2, '0')}`}
+                              />
+                              <p className="text-xs font-medium text-[#7C5720]">
+                                {[
+                                  activeChapter.section
+                                    ? formatSectionLabel(activeChapter.section)
+                                    : null,
+                                  activeChapter.period,
+                                  activeChapter.updatedLabel,
+                                  activePages.length > 1
+                                    ? `Trang ${safePageIdx + 1}/${activePages.length}`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={handleCopyZalo}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#C9B38C] bg-[#F6EFE2] text-xs font-medium text-[#3D2618] hover:bg-[#EFE4CE] cursor-pointer"
+                              >
+                                {copiedZalo ? (
+                                  <Check className="w-3.5 h-3.5 text-[#8C1D18]" aria-hidden="true" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5 text-[#8C1D18]" aria-hidden="true" />
+                                )}
+                                <span>{copiedZalo ? 'Đã sao chép Zalo' : 'Sao chép Zalo'}</span>
                               </button>
-                            ))}
+
+                              {canManage && onSaveChapter && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditForm(activeChapter)}
+                                  aria-label={`Sửa chương ${activeChapter.title}`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#C9B38C] bg-[#F6EFE2] text-xs font-medium text-[#3D2618] hover:bg-[#EFE4CE] cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span className="hidden sm:inline">Sửa</span>
+                                </button>
+                              )}
+
+                              {canManage && onDeleteChapter && visibleChapters.length > 1 && (
+                                confirmDeleteId === activeChapter.id ? (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await onDeleteChapter(activeChapter.id);
+                                      setConfirmDeleteId(null);
+                                      setStatusMsg(`Đã xóa chương "${activeChapter.title}".`);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#8C1D18] text-[#FBF6EC] text-xs font-medium cursor-pointer"
+                                  >
+                                    Xác nhận xóa
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    aria-label={`Xóa chương ${activeChapter.title}`}
+                                    onClick={() => setConfirmDeleteId(activeChapter.id)}
+                                    className="p-1.5 rounded-lg border border-[#8C1D18]/35 bg-[#FBF6EC] text-[#8C1D18] hover:bg-[#8C1D18]/10 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )
+                              )}
+                            </div>
                           </div>
 
-                          <button
-                            type="button"
-                            disabled={safePageIdx >= activePages.length - 1}
-                            onClick={() =>
-                              setChapterPageIdx((p) => Math.min(activePages.length - 1, p + 1))
-                            }
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
-                          >
-                            <span>Trang sau</span>
-                            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                      )}
+                          {/* Solemn Chapter Title */}
+                          <header className="text-center space-y-2.5 pt-1">
+                            <h3 className="font-serif text-2xl sm:text-3xl font-bold text-[#2A190F] leading-snug tracking-tight">
+                              {activeChapter.title}
+                            </h3>
+                            <AntiqueLotusDivider className="max-w-xs mx-auto" />
+                          </header>
 
-                      {visibleChapters.length > 1 && (
-                        <div className="pt-5 mt-5 border-t border-[#E6E1D6] flex items-center justify-between gap-3">
-                          <button
-                            type="button"
-                            disabled={activeIndex <= 0}
-                            onClick={() => {
-                              const prev = visibleChapters[activeIndex - 1];
-                              if (prev) {
-                                setSelectedId(prev.id);
-                                setChapterPageIdx(0);
-                              }
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
+                          {activeChapter.summary && safePageIdx === 0 && (
+                            <p className="text-sm italic text-[#5B4433] bg-[#F4EBDA]/80 border-y border-[#D8C5A2] px-4 py-3 text-center leading-relaxed">
+                              {activeChapter.summary}
+                            </p>
+                          )}
+
+                          {/* Book Page Prose Body */}
+                          <div
+                            className={`space-y-4 text-[#261810] ${proseFontClass} ${proseSize}`}
                           >
-                            <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-                            <span>Chương trước</span>
-                          </button>
-                          <span className="text-xs text-stone-500 tabular-nums">
-                            Chương {activeIndex + 1} / {visibleChapters.length}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={activeIndex >= visibleChapters.length - 1}
-                            onClick={() => {
-                              const next = visibleChapters[activeIndex + 1];
-                              if (next) {
-                                setSelectedId(next.id);
-                                setChapterPageIdx(0);
-                              }
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
-                          >
-                            <span>Chương tiếp</span>
-                            <ChevronRight className="w-4 h-4" aria-hidden="true" />
-                          </button>
+                            {renderChronicleBlocks(currentPageBlocks, safePageIdx === 0)}
+                          </div>
+
+                          <AntiqueLotusDivider className="pt-2" />
+
+                          {/* Book-Page Pagination inside Chapter */}
+                          {activePages.length > 1 && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F4EBDA] px-3.5 py-2.5 rounded-lg border border-[#C9B38C]">
+                              <button
+                                type="button"
+                                disabled={safePageIdx <= 0}
+                                onClick={() => {
+                                  setChapterPageIdx((p) => Math.max(0, p - 1));
+                                  articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#C9B38C] bg-[#FBF6EC] text-xs font-semibold text-[#3D2618] hover:bg-[#EFE4CE] disabled:opacity-40 cursor-pointer"
+                              >
+                                <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Trang trước</span>
+                              </button>
+
+                              <div className="flex items-center gap-1">
+                                {activePages.map((_, pIdx) => (
+                                  <button
+                                    key={pIdx}
+                                    type="button"
+                                    onClick={() => {
+                                      setChapterPageIdx(pIdx);
+                                      articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                    }}
+                                    className={`min-w-[30px] h-[30px] rounded-md text-xs font-mono font-semibold cursor-pointer ${
+                                      pIdx === safePageIdx
+                                        ? 'bg-[#8C1D18] text-[#FBF6EC]'
+                                        : 'bg-[#FBF6EC] border border-[#C9B38C] text-[#3D2618] hover:bg-[#EFE4CE]'
+                                    }`}
+                                  >
+                                    {pIdx + 1}
+                                  </button>
+                                ))}
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={safePageIdx >= activePages.length - 1}
+                                onClick={() => {
+                                  setChapterPageIdx((p) => Math.min(activePages.length - 1, p + 1));
+                                  articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#C9B38C] bg-[#FBF6EC] text-xs font-semibold text-[#3D2618] hover:bg-[#EFE4CE] disabled:opacity-40 cursor-pointer"
+                              >
+                                <span>Trang sau</span>
+                                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Previous / Next Chapter Navigation */}
+                          {visibleChapters.length > 1 && (
+                            <div className="pt-2 flex items-center justify-between gap-3">
+                              <button
+                                type="button"
+                                disabled={activeIndex <= 0}
+                                onClick={() => {
+                                  const prev = visibleChapters[activeIndex - 1];
+                                  if (prev) {
+                                    setSelectedId(prev.id);
+                                    setChapterPageIdx(0);
+                                    articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#C9B38C] bg-[#F6EFE2] text-xs font-semibold text-[#3D2618] hover:bg-[#EFE4CE] disabled:opacity-40 cursor-pointer"
+                              >
+                                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                                <span>Chương trước</span>
+                              </button>
+                              <span className="font-serif text-xs font-semibold text-[#7C5720] tabular-nums">
+                                Chương {activeIndex + 1} / {visibleChapters.length}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={activeIndex >= visibleChapters.length - 1}
+                                onClick={() => {
+                                  const next = visibleChapters[activeIndex + 1];
+                                  if (next) {
+                                    setSelectedId(next.id);
+                                    setChapterPageIdx(0);
+                                    articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#C9B38C] bg-[#F6EFE2] text-xs font-semibold text-[#3D2618] hover:bg-[#EFE4CE] disabled:opacity-40 cursor-pointer"
+                              >
+                                <span>Chương tiếp</span>
+                                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
-                  )}
+                  </div>
                 </article>
               </div>
             )}

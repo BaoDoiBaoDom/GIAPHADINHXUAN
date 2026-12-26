@@ -1170,8 +1170,12 @@ export function getAncestorTitleBadge(
   isPerspectiveSelf: boolean
 ): AncestorTitleBadge {
   const isFemale = member?.gender === 'female';
-  const doiNum = lin?.doi ?? member?.generation ?? null;
-  const isRootDoi1 = Boolean(member && !member.fatherId && doiNum === 1);
+  const hasExplicitLin = Boolean(lin);
+  const doiNum = hasExplicitLin ? (lin?.doi ?? null) : (member?.generation ?? null);
+  const isPatrilinealClanRoot =
+    side === 'noi' &&
+    Boolean(member && !member.fatherId && doiNum === 1) &&
+    (!hasExplicitLin || Boolean(lin?.isBloodDinhXuan) || !lin?.isInLawOnly);
   const sideTxt = side === 'ngoai' ? ' ngoại' : '';
 
   if (dist === 0) {
@@ -1182,16 +1186,18 @@ export function getAncestorTitleBadge(
     };
   }
 
-  if (isRootDoi1) {
+  if (isPatrilinealClanRoot) {
     const rankSuffix =
       dist === 1
-        ? ' · Cha'
+        ? isFemale
+          ? ' · Mẹ'
+          : ' · Cha'
         : dist === 2
-          ? ` · Ông${sideTxt}`
+          ? ` · ${isFemale ? 'Bà' : 'Ông'}`
           : dist === 3
-            ? ` · Cụ${sideTxt}`
+            ? ' · Cụ'
             : dist === 4
-              ? ` · Kỵ${sideTxt}`
+              ? ' · Kỵ'
               : '';
     return {
       text: `Thủy tổ${rankSuffix}`,
@@ -1202,43 +1208,55 @@ export function getAncestorTitleBadge(
 
   if (dist === 1) {
     return {
-      text: side === 'ngoai' ? 'Mẹ' : isFemale ? 'Mẹ' : 'Cha',
+      text: side === 'ngoai' ? (isFemale ? 'Mẹ' : 'Cha') : isFemale ? 'Mẹ' : 'Cha',
       tone: 'near',
-      title: 'Cách 1 đời (Phụ mẫu)',
+      title: side === 'ngoai' ? 'Cách 1 đời — Thân mẫu (Bên ngoại)' : 'Cách 1 đời (Phụ mẫu)',
     };
   }
   if (dist === 2) {
     return {
-      text: `${isFemale ? 'Bà' : 'Ông'}${sideTxt} (Tổ)`,
+      text: side === 'ngoai' ? `${isFemale ? 'Bà' : 'Ông'} ngoại` : `${isFemale ? 'Bà' : 'Ông'} (Tổ)`,
       tone: 'near',
-      title: 'Cách 2 đời — Bậc Tổ (Tổ phụ / Tổ mẫu)',
+      title:
+        side === 'ngoai'
+          ? 'Cách 2 đời — Ông / Bà ngoại'
+          : 'Cách 2 đời — Bậc Tổ (Tổ phụ / Tổ mẫu)',
     };
   }
   if (dist === 3) {
     return {
-      text: `Cụ${sideTxt} (Tằng tổ)`,
+      text: `Cụ${sideTxt} (Tằng tổ${sideTxt})`,
       tone: 'mid',
-      title: 'Cách 3 đời — Bậc Tằng tổ (Cụ / Ông cố)',
+      title:
+        side === 'ngoai'
+          ? 'Cách 3 đời — Cụ ngoại (Tằng tổ bên ngoại)'
+          : 'Cách 3 đời — Bậc Tằng tổ (Cụ / Ông cố)',
     };
   }
   if (dist === 4) {
     return {
-      text: `Kỵ${sideTxt} (Cao tổ)`,
+      text: `Kỵ${sideTxt} (Cao tổ${sideTxt})`,
       tone: 'mid',
-      title: 'Cách 4 đời — Bậc Cao tổ (Kỵ / Ông sơ)',
+      title:
+        side === 'ngoai'
+          ? 'Cách 4 đời — Kỵ ngoại (Cao tổ bên ngoại)'
+          : 'Cách 4 đời — Bậc Cao tổ (Kỵ / Ông sơ)',
     };
   }
   if (dist === 5) {
     return {
       text: `Cao cao tổ${sideTxt}`,
       tone: 'far',
-      title: 'Cách 5 đời — Bậc Cao cao tổ',
+      title: `Cách 5 đời — Bậc Cao cao tổ${sideTxt}`,
     };
   }
   return {
-    text: `Tiên tổ (-${dist} đời)`,
+    text: side === 'ngoai' ? `Tổ tiên bên ngoại (-${dist} đời)` : `Tiên tổ (-${dist} đời)`,
     tone: 'far',
-    title: `Cách ${dist} đời — Bậc Tiên tổ (tổ tiên đời xa)`,
+    title:
+      side === 'ngoai'
+        ? `Cách ${dist} đời — Tổ tiên bên ngoại`
+        : `Cách ${dist} đời — Bậc Tiên tổ (tổ tiên đời xa)`,
   };
 }
 
@@ -1295,6 +1313,11 @@ export function buildPatrilinealChainNodes(
     const lin = lineageMap[m.id];
     const dist = reversed.length - 1 - idx;
     const isMe = Boolean(myId && m.id === myId);
+    const hasExplicitLin = Boolean(lin);
+    const doiNum = hasExplicitLin ? (lin?.doi ?? null) : (m.generation > 0 ? m.generation : null);
+    const isRootDoi1 = Boolean(
+      !m.fatherId && doiNum === 1 && (!hasExplicitLin || lin?.isBloodDinhXuan || !lin?.isInLawOnly)
+    );
 
     let ancestorBadge: AncestorTitleBadge;
     if (perspective === 'me' && options?.describeFromMe) {
@@ -1302,8 +1325,6 @@ export function buildPatrilinealChainNodes(
         ancestorBadge = { text: 'Tôi', tone: 'me', title: 'Hồ sơ tài khoản của bạn' };
       } else {
         const desc = options.describeFromMe(m.id);
-        const doiNum = lin?.doi ?? m.generation;
-        const isRootDoi1 = !m.fatherId && doiNum === 1;
         if (desc && desc.label) {
           ancestorBadge = {
             text: isRootDoi1 ? `Thủy tổ · ${desc.label}` : desc.label,
@@ -1328,7 +1349,6 @@ export function buildPatrilinealChainNodes(
       ancestorBadge = getAncestorTitleBadge(dist, m, lin, 'noi', isMe && dist === 0);
     }
 
-    const doiNum = lin?.doi ?? (m.generation > 0 ? m.generation : null);
     return {
       member: m,
       doiText: doiNum !== null ? `Đời ${doiNum}` : `Bậc ${idx + 1}`,
@@ -1378,16 +1398,41 @@ export function buildMaternalChainNodes(
   const total = base.nodes.length;
 
   const nodes: AncestorChainNode[] = base.nodes.map((node, idx) => {
-    const distFromProfile = total - idx; // Mẹ = 1, Ông ngoại = 2, Cụ ngoại = 3, Kỵ ngoại = 4...
+    const distFromProfile = total - idx; // Mẹ = 1, Ông/Bà ngoại = 2, Cụ ngoại = 3, Kỵ ngoại = 4...
     const lin = lineageMap[node.member.id];
     const isMe = Boolean(myId && node.member.id === myId);
-    const ancestorBadge =
-      perspective === 'me'
-        ? node.ancestorBadge
-        : getAncestorTitleBadge(distFromProfile, node.member, lin, 'ngoai', isMe && distFromProfile === 0);
+    const isTrueBloodDx = Boolean(lin?.isBloodDinhXuan && lin.doi !== null);
+
+    let ancestorBadge: AncestorTitleBadge;
+    if (perspective === 'me') {
+      // Never allow external/maternal ancestors to carry the patrilineal "Thủy tổ" badge
+      if (node.ancestorBadge.tone === 'root' && !(isTrueBloodDx && lin?.doi === 1)) {
+        const cleanLabel = node.ancestorBadge.text.replace(/^Thủy tổ\s*·\s*/i, '').trim();
+        ancestorBadge =
+          cleanLabel && cleanLabel !== 'Thủy tổ'
+            ? { ...node.ancestorBadge, text: cleanLabel, tone: 'account' }
+            : getAncestorTitleBadge(distFromProfile, node.member, lin, 'ngoai', false);
+      } else {
+        ancestorBadge = node.ancestorBadge;
+      }
+    } else {
+      ancestorBadge = getAncestorTitleBadge(
+        distFromProfile,
+        node.member,
+        lin,
+        'ngoai',
+        isMe && distFromProfile === 0
+      );
+    }
+
+    // Never label an external maternal ancestor as "Đời 1" of the patrilineal Đinh Xuân clan
+    const doiText = isTrueBloodDx
+      ? `Đời ${lin!.doi} (ĐX)`
+      : `Bậc ngoại ${distFromProfile}`;
 
     return {
       ...node,
+      doiText,
       isCurrent: false,
       distFromTarget: distFromProfile,
       ancestorBadge,

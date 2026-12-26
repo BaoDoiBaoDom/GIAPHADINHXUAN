@@ -61,6 +61,7 @@ import {
   planMemberRollback,
   type MergePlanResult,
 } from './utils/phase4Tools';
+import type { MemberFormFamilyOps } from './utils/memberFormTools';
 import {
   bumpManifestCollection,
   diffSyncManifests,
@@ -177,7 +178,12 @@ import { EventsModal, type EventsModalTab } from './components/EventsModal';
 import { ChronicleModal, type TimelineHubView } from './components/ChronicleModal';
 import { MediaGalleryModal } from './components/MediaGalleryModal';
 import { AdminPortalModal, type AdminModalTab } from './components/AdminPortalModal';
-import { AccessibilityModal, type A11yConfig } from './components/AccessibilityModal';
+import {
+  AccessibilityModal,
+  DEFAULT_A11Y_CONFIG,
+  normalizeA11yConfig,
+  type A11yConfig,
+} from './components/AccessibilityModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { CommunityHubView } from './components/CommunityHubView';
 import { ClanFundsView } from './components/ClanFundsView';
@@ -210,10 +216,17 @@ import {
 import {
   COMMUNITY_SETTINGS_KEY,
   GUEST_AUTO_APPROVE_SETTING_KEY,
+  getThreadLatestActivityIso,
+  isDmThreadParticipant,
+  isInboxThreadUnreadForUser,
+  loadInboxReadMap,
   parseCommunitySettings,
+  parseDmThreadMeta,
   sanitizeMessageText,
+  saveInboxReadMap,
   serializeCommunitySettings,
   type CommunityInboxSettings,
+  type ThreadReadStateMap,
 } from './utils/v54Tools';
 import { buildAlertsBundle, type AlertScope } from './utils/alerts';
 import {
@@ -405,9 +418,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', onGlobalKey);
   }, []);
 
-  // Accessibility preferences
+  // Accessibility preferences (auto-migrates older v4.5 saved objects)
   const [a11y, setA11y] = useState<A11yConfig>(() =>
-    loadLocal<A11yConfig>(STORAGE_A11Y_KEY, { fontSize: 'normal', highContrast: false })
+    normalizeA11yConfig(loadLocal<Partial<A11yConfig>>(STORAGE_A11Y_KEY, DEFAULT_A11Y_CONFIG))
   );
 
   // Firebase auth, 4-tier RBAC (guest / verified_member / manager / admin) & delta sync state
@@ -492,21 +505,48 @@ export default function App() {
     [currentUserIdentity, user, isAdmin, effectiveVerifiedMemberId, isManager]
   );
 
-  // Apply a11y preferences to <html>
+  // Apply full A11y preferences to <html> (4 font sizes, 3 themes, bold, spacing, font-family, motion)
   useEffect(() => {
+    const norm = normalizeA11yConfig(a11y);
     const root = document.documentElement;
-    if (a11y.fontSize === 'normal') {
+    if (norm.fontSize === 'normal') {
       root.removeAttribute('data-a11y-font');
     } else {
-      root.setAttribute('data-a11y-font', a11y.fontSize);
+      root.setAttribute('data-a11y-font', norm.fontSize);
     }
-    if (a11y.highContrast) {
-      root.setAttribute('data-a11y-contrast', 'high');
+
+    if (norm.contrastMode === 'high' || norm.contrastMode === 'warm') {
+      root.setAttribute('data-a11y-contrast', norm.contrastMode);
     } else {
       root.removeAttribute('data-a11y-contrast');
     }
+
+    if (norm.boldText) {
+      root.setAttribute('data-a11y-bold', 'on');
+    } else {
+      root.removeAttribute('data-a11y-bold');
+    }
+
+    if (norm.relaxedSpacing) {
+      root.setAttribute('data-a11y-spacing', 'relaxed');
+    } else {
+      root.removeAttribute('data-a11y-spacing');
+    }
+
+    if (norm.readableFont) {
+      root.setAttribute('data-a11y-font-family', 'sans');
+    } else {
+      root.removeAttribute('data-a11y-font-family');
+    }
+
+    if (norm.reducedMotion) {
+      root.setAttribute('data-a11y-motion', 'reduce');
+    } else {
+      root.removeAttribute('data-a11y-motion');
+    }
+
     try {
-      localStorage.setItem(STORAGE_A11Y_KEY, JSON.stringify(a11y));
+      localStorage.setItem(STORAGE_A11Y_KEY, JSON.stringify(norm));
     } catch {
       // ignore storage quota errors
     }
@@ -1025,12 +1065,91 @@ export default function App() {
     [settings]
   );
 
+  // Per-account persistent read receipts for Hộp thư (fixes stale unread dot on own outgoing messages)
+  const inboxReadIdentityKey = currentUserIdentity?.canonicalKey || user?.uid || null;
+  const [inboxReadMap, setInboxReadMap] = useState<ThreadReadStateMap>(() =>
+    loadInboxReadMap(inboxReadIdentityKey)
+  );
+
+  useEffect(() => {
+    setInboxReadMap(loadInboxReadMap(inboxReadIdentityKey));
+  }, [inboxReadIdentityKey]);
+
+  const markInboxThreadReadLocal = useCallback(
+    (threadId: string, activityIso?: string) => {
+      if (!inboxReadIdentityKey) return;
+      const nowIso = new Date().toISOString();
+      const seenIso = activityIso && activityIso > nowIso ? activityIso : nowIso;
+      setInboxReadMap((prev) => {
+        if (prev[threadId] && prev[threadId] >= seenIso) return prev;
+        const next = { ...prev, [threadId]: seenIso };
+        saveInboxReadMap(inboxReadIdentityKey, next);
+        return next;
+      });
+    },
+    [inboxReadIdentityKey]
+  );
+
+  const selfUidSet = useMemo(() => {
+    const s = new Set<string>();
+    if (user?.uid) s.add(user.uid);
+    for (const u of currentUserIdentity?.linkedUids ?? []) {
+      if (u) s.add(u);
+    }
+    return s;
+  }, [user, currentUserIdentity]);
+
+  const selfNameSet = useMemo(() => {
+    const s = new Set<string>();
+    const vm = effectiveVerifiedMemberId
+      ? getMemberById(activeMembers, effectiveVerifiedMemberId)
+      : undefined;
+    for (const candidate of [
+      vm?.fullName,
+      currentUserIdentity?.displayName,
+      user?.displayName,
+      user?.email?.split('@')[0],
+    ]) {
+      const clean = (candidate ?? '').trim().toLowerCase();
+      if (clean) s.add(clean);
+    }
+    return s;
+  }, [activeMembers, effectiveVerifiedMemberId, currentUserIdentity, user]);
+
   const communityBadgeCount = useMemo(() => {
-    if (!canManage) return 0;
-    const pendingMsgs = clanMessages.filter((m) => m.status === 'pending').length;
-    const newThreads = inboxThreads.filter((t) => t.status === 'new').length;
-    return pendingMsgs + newThreads;
-  }, [canManage, clanMessages, inboxThreads]);
+    if (!isUserAuthVerified(user)) return 0;
+    const pendingMsgs = canManage ? clanMessages.filter((m) => m.status === 'pending').length : 0;
+    const selfKey =
+      currentUserIdentity?.canonicalKey ||
+      (effectiveVerifiedMemberId ? `member:${effectiveVerifiedMemberId}` : user?.uid ? `uid:${user.uid}` : '');
+    const unreadThreads = inboxThreads.filter((t) => {
+      const dmMeta = parseDmThreadMeta(t.contactInfo);
+      if (dmMeta) {
+        if (!isDmThreadParticipant(t, currentUserIdentity)) return false;
+      } else if (!canManage && !(t.senderUid && selfUidSet.has(t.senderUid))) {
+        return false;
+      }
+      return isInboxThreadUnreadForUser({
+        thread: t,
+        readMap: inboxReadMap,
+        selfUids: selfUidSet,
+        selfCanonicalKey: selfKey,
+        selfNames: selfNameSet,
+        canManage,
+      });
+    }).length;
+    return pendingMsgs + unreadThreads;
+  }, [
+    user,
+    canManage,
+    clanMessages,
+    inboxThreads,
+    currentUserIdentity,
+    effectiveVerifiedMemberId,
+    inboxReadMap,
+    selfUidSet,
+    selfNameSet,
+  ]);
 
   const chronicleQuote = useMemo(() => {
     const first = [...chronicles].sort((a, b) => a.order - b.order)[0];
@@ -1530,7 +1649,8 @@ export default function App() {
     member: Member,
     pii?: MemberPrivatePii,
     newMarriage?: Marriage,
-    removedMarriageIds?: string[]
+    removedMarriageIds?: string[],
+    familyOps?: MemberFormFamilyOps
   ) => {
     const prevMembers = members;
     const prevMarriages = marriages;
@@ -1575,7 +1695,16 @@ export default function App() {
       spouseIds: mergedSpouseIds,
     };
 
-    // Sync symmetric spouseIds on affected partners + optional auto-attach when creating Father/Mother relative
+    // Quick-created relatives from the smart Member Form
+    const quickCreatedMembers: Member[] = (familyOps?.quickCreatedRelatives ?? []).map((q) => {
+      // If quick-creating both father & mother inline, link them as spouses if needed
+      return q.member;
+    });
+    const quickCreatedIds = new Set(quickCreatedMembers.map((q) => q.id));
+    const linkedExistingChildSet = new Set(familyOps?.linkedExistingChildIds ?? []);
+    const unlinkedChildSet = new Set(familyOps?.unlinkedChildIds ?? []);
+
+    // Sync symmetric spouseIds on affected partners + optional auto-attach when creating Father/Mother relative + linked/unlinked children
     const activeAttachDraft =
       !previous &&
       pendingRelativeDraft &&
@@ -1587,12 +1716,13 @@ export default function App() {
     const changedPartners: Member[] = [];
     const nextMembers = (() => {
       const existsIdx = prevMembers.findIndex((m) => m.id === normalizedMember.id);
+      const baseWithoutQuickDup = prevMembers.filter((m) => !quickCreatedIds.has(m.id));
       const base =
         existsIdx >= 0
-          ? prevMembers.map((m, i) => (i === existsIdx ? normalizedMember : m))
-          : [...prevMembers, normalizedMember];
+          ? baseWithoutQuickDup.map((m) => (m.id === normalizedMember.id ? normalizedMember : m))
+          : [...baseWithoutQuickDup, normalizedMember];
 
-      return base.map((m) => {
+      const updatedBase = base.map((m) => {
         if (m.id === normalizedMember.id) return m;
         let updated = m;
         let modified = false;
@@ -1620,6 +1750,33 @@ export default function App() {
           };
           modified = true;
         }
+        if (linkedExistingChildSet.has(m.id)) {
+          if (normalizedMember.gender === 'male' && updated.fatherId !== normalizedMember.id) {
+            updated = {
+              ...updated,
+              fatherId: normalizedMember.id,
+              fatherRelation: updated.fatherRelation ?? 'ruot',
+            };
+            modified = true;
+          } else if (normalizedMember.gender === 'female' && updated.motherId !== normalizedMember.id) {
+            updated = {
+              ...updated,
+              motherId: normalizedMember.id,
+              motherRelation: updated.motherRelation ?? 'ruot',
+            };
+            modified = true;
+          }
+        }
+        if (unlinkedChildSet.has(m.id)) {
+          if (updated.fatherId === normalizedMember.id) {
+            updated = { ...updated, fatherId: undefined, fatherRelation: undefined };
+            modified = true;
+          }
+          if (updated.motherId === normalizedMember.id) {
+            updated = { ...updated, motherId: undefined, motherRelation: undefined };
+            modified = true;
+          }
+        }
         if (modified) {
           const versioned: Member = {
             ...updated,
@@ -1630,6 +1787,8 @@ export default function App() {
         }
         return m;
       });
+
+      return [...updatedBase, ...quickCreatedMembers];
     })();
 
     const hasPiiValues = Boolean(
@@ -1678,6 +1837,9 @@ export default function App() {
 
     if (user && canCloudWriteMember) {
       try {
+        for (const quickRel of quickCreatedMembers) {
+          await saveMemberToFirestore(quickRel, user.uid, undefined, { forceOverwrite: true });
+        }
         await saveMemberToFirestore(normalizedMember, user.uid, effectivePiiToWrite, {
           expectedVersion: previous?.version,
         });
@@ -2980,6 +3142,7 @@ export default function App() {
 
     if (isVerifiedUser || canManage) {
       setInboxThreads((prev) => [localThread, ...prev]);
+      markInboxThreadReadLocal(cleanId, nowIso);
     }
 
     try {
@@ -3024,6 +3187,7 @@ export default function App() {
     const nextStatus: InboxThreadStatus =
       canManage && target.status === 'new' ? 'in_progress' : target.status;
 
+    const replyNowIso = newReply.createdAtIso;
     setInboxThreads((prev) =>
       prev.map((t) =>
         t.id === threadId
@@ -3031,11 +3195,12 @@ export default function App() {
               ...t,
               replies: nextReplies,
               status: nextStatus,
-              updatedAt: new Date().toISOString(),
+              updatedAt: replyNowIso,
             }
           : t
       )
     );
+    markInboxThreadReadLocal(threadId, replyNowIso);
 
     if (user) {
       try {
@@ -3067,6 +3232,22 @@ export default function App() {
       }
     }
   };
+
+  const handleMarkInboxThreadRead = useCallback(
+    (threadId: string, activityIso?: string) => {
+      const target = inboxThreads.find((t) => t.id === threadId);
+      const effectiveIso = activityIso || (target ? getThreadLatestActivityIso(target) : undefined);
+      markInboxThreadReadLocal(threadId, effectiveIso);
+      // If Manager/Admin opens a new incoming BQT ticket (not 1-on-1 DM), also advance status to 'in_progress'
+      if (canManage && target && target.status === 'new' && !parseDmThreadMeta(target.contactInfo)) {
+        const isFromSelf = Boolean(target.senderUid && selfUidSet.has(target.senderUid));
+        if (!isFromSelf) {
+          void handleUpdateInboxStatus(threadId, 'in_progress');
+        }
+      }
+    },
+    [inboxThreads, markInboxThreadReadLocal, canManage, selfUidSet]
+  );
 
   const handleDeleteInboxThread = async (threadId: string) => {
     setInboxThreads((prev) => prev.filter((t) => t.id !== threadId));
@@ -3536,6 +3717,8 @@ export default function App() {
           onReplyInboxThread={handleReplyInboxThread}
           onUpdateInboxStatus={handleUpdateInboxStatus}
           onDeleteInboxThread={handleDeleteInboxThread}
+          inboxReadMap={inboxReadMap}
+          onMarkThreadRead={handleMarkInboxThreadRead}
           onSelectProfile={openQuickProfile}
           onSignIn={handleSignIn}
         />

@@ -78,6 +78,10 @@ import {
 import { analyzeKinshipV6 } from '../utils/kinship';
 import { buildProfileZaloSummary, splitBurialLocation } from '../utils/x4Tools';
 import {
+  unpackAcademicAndOccupation,
+  unpackZaloAndNotes,
+} from '../utils/memberFormTools';
+import {
   canUseAsProfileImage,
   detectDocumentFormat,
   formatDocCategoryLabel,
@@ -1759,14 +1763,29 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </dd>
                   </div>
                 )}
-                {member.occupation && (
-                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                    <dt className="text-stone-500 font-normal">Nghề nghiệp</dt>
-                    <dd className="text-stone-900 font-medium text-right break-words">
-                      {member.occupation}
-                    </dd>
-                  </div>
-                )}
+                {member.occupation && (() => {
+                  const occUnpacked = unpackAcademicAndOccupation(member.occupation);
+                  return (
+                    <>
+                      {occUnpacked.academicTitle && (
+                        <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
+                          <dt className="text-stone-500 font-normal">Học vị / Chức danh</dt>
+                          <dd className="text-stone-900 font-medium text-right break-words">
+                            {occUnpacked.academicTitle}
+                          </dd>
+                        </div>
+                      )}
+                      {occUnpacked.occupation && (
+                        <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
+                          <dt className="text-stone-500 font-normal">Nghề nghiệp</dt>
+                          <dd className="text-stone-900 font-medium text-right break-words">
+                            {occUnpacked.occupation}
+                          </dd>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </dl>
 
               {(member.biography || member.careerHistory) && (
@@ -1927,14 +1946,29 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       </dd>
                     </div>
                   )}
-                  {privatePii?.internalNotes && (
-                    <div className="pt-2.5 space-y-1 text-[13px] leading-relaxed">
-                      <dt className="text-stone-500 font-normal">Ghi chú nội bộ</dt>
-                      <dd className="text-stone-800 whitespace-pre-line">
-                        {privatePii.internalNotes}
-                      </dd>
-                    </div>
-                  )}
+                  {privatePii?.internalNotes && (() => {
+                    const unpackedZalo = unpackZaloAndNotes(privatePii.internalNotes);
+                    return (
+                      <>
+                        {unpackedZalo.zalo && (
+                          <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
+                            <dt className="text-stone-500 font-normal">Số Zalo</dt>
+                            <dd className="text-stone-900 font-medium text-right break-words tabular-nums">
+                              {unpackedZalo.zalo}
+                            </dd>
+                          </div>
+                        )}
+                        {unpackedZalo.notes && (
+                          <div className="pt-2.5 space-y-1 text-[13px] leading-relaxed">
+                            <dt className="text-stone-500 font-normal">Ghi chú nội bộ</dt>
+                            <dd className="text-stone-800 whitespace-pre-line">
+                              {unpackedZalo.notes}
+                            </dd>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </dl>
               )}
             </section>

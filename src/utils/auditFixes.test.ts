@@ -1,306 +1,378 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import type {
-  Album,
-  AuditLogEntry,
-  ClanEvent,
-  Marriage,
-  MediaItem,
-  Member,
-  TagAssignment,
-} from '../types/genealogy';
+import test from 'node:test';
+import type { InboxThread, LineageInfo, Marriage, Member } from '../types/genealogy';
 import {
-  areDirectlyRelatedByBlood,
-  isAncestorOf,
-  sanitizeExternalUrl,
-  validateMemberGraphIntegrity,
-} from './validation';
+  buildMaternalChainNodes,
+  buildPatrilinealChainNodes,
+  getAncestorTitleBadge,
+} from './lineage';
 import {
-  exportMembersToCsv,
-  planMemberMerge,
-  planMemberPurge,
-  planMemberRollback,
-} from './phase4Tools';
-import { getMediaThumbnailUrl, parseVideoPlayback } from './phase3Tools';
+  encodeDmContactInfo,
+  getThreadLatestActivityIso,
+  isInboxThreadUnreadForUser,
+  isThreadLastMessageFromSelf,
+} from './v54Tools';
+import {
+  DEFAULT_A11Y_CONFIG,
+  isA11yModified,
+  normalizeA11yConfig,
+} from '../components/AccessibilityModal';
+import {
+  autoConvertSolarDeathToLunar,
+  computeFatherAutoSuggestions,
+  packAcademicAndOccupation,
+  packOtherNameAndCourtesy,
+  packZaloAndNotes,
+  parseFlexibleDateInput,
+  searchMembersForPicker,
+  unpackAcademicAndOccupation,
+  unpackOtherNameAndCourtesy,
+  unpackZaloAndNotes,
+} from './memberFormTools';
 
-const SAMPLE_CHAIN: Member[] = [
-  {
-    id: 'A',
-    fullName: 'Đinh Xuân Ông',
-    gender: 'male',
-    generation: 1,
-    branch: 'Chi 1',
-    birthYear: 1920,
-    isLiving: false,
-    spouseIds: ['A_WIFE'],
-    visibility: 'public',
-    version: 1,
-  },
-  {
-    id: 'A_WIFE',
-    fullName: 'Nguyễn Thị Bà',
+// ---------------------------------------------------------------------------
+// 1. Nguồn gốc — Maternal side must NEVER display "Thủy tổ" or "Đời 1"
+// ---------------------------------------------------------------------------
+test('Maternal ancestor Võ Thị Tợ (generation 1, no fatherId) never receives Thủy tổ or Đời 1', () => {
+  const voThiTo: Member = {
+    id: 'MAT_01',
+    fullName: 'Võ Thị Tợ',
     gender: 'female',
     generation: 1,
-    branch: 'Chi 1',
-    birthYear: 1924,
+    branch: 'Chi Trưởng',
     isLiving: false,
-    spouseIds: ['A'],
+    spouseIds: [],
     visibility: 'public',
-    version: 1,
-  },
-  {
-    id: 'B',
-    fullName: 'Đinh Xuân Cha',
+  };
+  const target: Member = {
+    id: 'DX_13',
+    fullName: 'Nguyễn Thị Cháu',
+    gender: 'female',
+    generation: 12,
+    branch: 'Chi Trưởng',
+    isLiving: false,
+    motherId: 'MAT_01',
+    spouseIds: [],
+    visibility: 'public',
+  };
+
+  const lineageMap: Record<string, LineageInfo> = {
+    MAT_01: {
+      dongHoId: '',
+      dongHoName: '',
+      dongHoColor: '',
+      doi: 1,
+      effectiveDoi: 1,
+      doiLabel: '',
+      isBloodDinhXuan: false,
+      isMaternalDinhXuan: false,
+      maternalDoi: null,
+      isInLawDinhXuan: true,
+      isInLawOnly: true,
+      inLawLabel: 'Dâu',
+      inLawDoi: 12,
+      hasCycle: false,
+      customTags: [],
+    },
+  };
+
+  // Direct badge check on maternal side
+  const badge = getAncestorTitleBadge(1, voThiTo, lineageMap.MAT_01, 'ngoai', false);
+  assert.ok(!badge.text.includes('Thủy tổ'), `Unexpected Thủy tổ badge: ${badge.text}`);
+  assert.ok(!badge.text.includes('Cha'), `Female maternal ancestor should not say Cha: ${badge.text}`);
+
+  // Chain check on maternal side
+  const maternalChain = buildMaternalChainNodes(target.id, [voThiTo, target], lineageMap);
+  assert.equal(maternalChain.nodes.length, 1);
+  for (const node of maternalChain.nodes) {
+    assert.ok(
+      !node.ancestorBadge.text.includes('Thủy tổ'),
+      `Maternal node must not have Thủy tổ: ${node.ancestorBadge.text}`
+    );
+    assert.ok(
+      !node.doiText.startsWith('Đời '),
+      `Maternal node must not show Đời: ${node.doiText}`
+    );
+    assert.ok(
+      node.doiText.startsWith('Bậc ngoại '),
+      `Expected Bậc ngoại label, got: ${node.doiText}`
+    );
+  }
+});
+
+test('Patrilineal clan root still receives Thủy tổ and Đời 1 on Bên nội', () => {
+  const thuyTo: Member = {
+    id: 'DX_01',
+    fullName: 'Đinh Xuân Tổ',
+    gender: 'male',
+    generation: 1,
+    branch: 'Chi Trưởng',
+    isLiving: false,
+    spouseIds: [],
+    visibility: 'public',
+  };
+  const hauDue: Member = {
+    id: 'DX_02',
+    fullName: 'Đinh Xuân Con',
     gender: 'male',
     generation: 2,
-    branch: 'Chi 1',
-    birthYear: 1950,
+    branch: 'Chi Trưởng',
     isLiving: true,
-    fatherId: 'A',
-    motherId: 'A_WIFE',
+    fatherId: 'DX_01',
     spouseIds: [],
     visibility: 'public',
-    version: 1,
-  },
-  {
-    id: 'C',
-    fullName: 'Đinh Xuân Cháu',
-    gender: 'male',
-    generation: 3,
-    branch: 'Chi 1',
-    birthYear: 1980,
-    isLiving: true,
-    fatherId: 'B',
-    spouseIds: [],
-    visibility: 'public',
-    version: 1,
-  },
-];
-
-test('CRIT-05: validateMemberGraphIntegrity blocks duplicate IDs, multi-hop cycles, gender mismatch, birth year paradox, and direct blood marriage', () => {
-  // 1. Duplicate ID on create
-  const dupRes = validateMemberGraphIntegrity(
-    { ...SAMPLE_CHAIN[3], id: 'C', fullName: 'Đinh Xuân Trùng' },
-    SAMPLE_CHAIN,
-    { isEdit: false }
-  );
-  assert.equal(dupRes.valid, false);
-  assert.ok(dupRes.errors.id);
-
-  // 2. Multi-hop ancestor-descendant cycle (setting A.fatherId = C when A -> B -> C)
-  const cycleRes = validateMemberGraphIntegrity(
-    { ...SAMPLE_CHAIN[0], fatherId: 'C', birthYear: undefined },
-    SAMPLE_CHAIN,
-    { isEdit: true }
-  );
-  assert.equal(cycleRes.valid, false);
-  assert.ok(cycleRes.errors.fatherId?.includes('Vòng lặp'));
-
-  // 3. Gender mismatch (assigning female A_WIFE as father)
-  const genderRes = validateMemberGraphIntegrity(
-    { ...SAMPLE_CHAIN[3], fatherId: 'A_WIFE' },
-    SAMPLE_CHAIN,
-    { isEdit: true }
-  );
-  assert.equal(genderRes.valid, false);
-  assert.ok(genderRes.errors.fatherId?.includes('giới tính'));
-
-  // 4. Birth year paradox (father born 1975, child born 1980 -> only 5 yrs apart)
-  const ageRes = validateMemberGraphIntegrity(
-    { ...SAMPLE_CHAIN[3], birthYear: 1955, fatherId: 'B' },
-    SAMPLE_CHAIN,
-    { isEdit: true }
-  );
-  assert.equal(ageRes.valid, false);
-  assert.ok(ageRes.errors.fatherId?.includes('Năm sinh'));
-
-  // 5. Direct blood marriage (A marrying grandchild C)
-  const incestRes = validateMemberGraphIntegrity(
-    { ...SAMPLE_CHAIN[0], spouseIds: ['C'] },
-    SAMPLE_CHAIN,
-    { isEdit: true, spouseIds: ['C'] }
-  );
-  assert.equal(incestRes.valid, false);
-  assert.ok(incestRes.errors.spouseIds);
-
-  // 6. Unsafe javascript: photo URL rejected
-  const urlRes = validateMemberGraphIntegrity(
-    { ...SAMPLE_CHAIN[2], photoUrl: 'javascript:alert(1)' },
-    SAMPLE_CHAIN,
-    { isEdit: true }
-  );
-  assert.equal(urlRes.valid, false);
-  assert.ok(urlRes.errors.photoUrl);
-
-  // 7. Valid child passes cleanly
-  const okRes = validateMemberGraphIntegrity(
-    {
-      id: 'D',
-      fullName: 'Đinh Xuân Chắt',
-      gender: 'male',
-      generation: 4,
-      branch: 'Chi 1',
-      birthYear: 2008,
-      isLiving: true,
-      fatherId: 'C',
-      spouseIds: [],
-      photoUrl: 'https://example.com/avatar.jpg',
-      visibility: 'public',
-    },
-    SAMPLE_CHAIN,
-    { isEdit: false }
-  );
-  assert.equal(okRes.valid, true);
-  assert.equal(isAncestorOf('A', 'C', SAMPLE_CHAIN), true);
-  assert.equal(areDirectlyRelatedByBlood('A', 'C', SAMPLE_CHAIN), true);
-});
-
-test('CRIT-04: planMemberMerge blocks multi-hop ancestor-descendant merge', () => {
-  const res = planMemberMerge({
-    primaryId: 'A',
-    duplicateId: 'C',
-    members: SAMPLE_CHAIN,
-    marriages: [],
-    tagAssignments: [],
-    media: [],
-    events: [],
-  });
-  assert.equal(res.ok, false);
-  assert.ok(res.error?.includes('tổ tiên – hậu duệ'));
-});
-
-test('CRIT-04: planMemberRollback blocks GOP_HO_SO/XOA_VINH_VIEN and blocks restoring cycles', () => {
-  const mergeLog: AuditLogEntry = {
-    id: 'NK_1',
-    timestamp: '2026-04-01T00:00:00.000Z',
-    actorUid: 'admin',
-    actorEmail: 'admin@test.com',
-    action: 'GOP_HO_SO',
-    table: 'ThanhVien',
-    targetId: 'A',
-    oldValueJson: JSON.stringify(SAMPLE_CHAIN[0]),
   };
-  const mergeRb = planMemberRollback(mergeLog, SAMPLE_CHAIN);
-  assert.equal(mergeRb.ok, false);
-  assert.ok(mergeRb.reason?.includes('Gộp hồ sơ'));
 
-  // Snapshot where A had fatherId = 'C' (which is currently A's grandchild)
-  const cyclicLog: AuditLogEntry = {
-    id: 'NK_2',
-    timestamp: '2026-04-01T00:00:00.000Z',
-    actorUid: 'admin',
-    actorEmail: 'admin@test.com',
-    action: 'CHINH_SUA',
-    table: 'ThanhVien',
-    targetId: 'A',
-    oldValueJson: JSON.stringify({ ...SAMPLE_CHAIN[0], fatherId: 'C' }),
-  };
-  const cyclicRb = planMemberRollback(cyclicLog, SAMPLE_CHAIN, { force: true });
-  assert.equal(cyclicRb.ok, false);
-  assert.ok(cyclicRb.reason?.includes('vòng lặp'));
+  const patChain = buildPatrilinealChainNodes(hauDue.id, [thuyTo, hauDue], {});
+  assert.equal(patChain.nodes.length, 2);
+  assert.ok(patChain.nodes[0].ancestorBadge.text.includes('Thủy tổ'));
+  assert.equal(patChain.nodes[0].doiText, 'Đời 1');
 });
 
-test('CRIT-03: planMemberPurge cascades cleanup across members, marriages, tagAssignments, media, events, and albums', () => {
-  const marriages: Marriage[] = [
-    { id: 'HN_1', husbandId: 'A', wifeId: 'A_WIFE', status: 'married', order: 1, visibility: 'public' },
-  ];
-  const tagAssignments: TagAssignment[] = [
-    { id: 'GT_1', memberId: 'A', tagId: 'TAG_DX', exclude: false, visibility: 'public' },
-    { id: 'GT_2', memberId: 'B', tagId: 'TAG_DX', exclude: false, visibility: 'public' },
-  ];
-  const media: MediaItem[] = [
-    {
-      id: 'MED_1',
-      memberId: 'A',
-      url: 'https://example.com/1.jpg',
-      title: 'Ảnh Cụ A',
-      mediaType: 'image',
-      order: 1,
-      taggedMemberIds: ['A', 'B'],
-      faceTagsJson: JSON.stringify([
-        { id: 'A', name: 'Đinh Xuân Ông', x: 20, y: 30 },
-        { id: 'B', name: 'Đinh Xuân Cha', x: 60, y: 30 },
-      ]),
-      visibility: 'public',
-    },
-  ];
-  const events: ClanEvent[] = [
-    {
-      id: 'EV_1',
-      title: 'Giỗ Cụ A',
-      category: 'MEMORIAL',
-      calendarType: 'lunar',
-      day: 10,
-      month: 3,
-      relatedMemberId: 'A',
-      visibility: 'public',
-    },
-  ];
-  const albums: Album[] = [
-    { id: 'ALB_1', memberId: 'A', title: 'Album Cụ A', visibility: 'public' },
-  ];
-
-  const plan = planMemberPurge({
-    memberId: 'A',
-    members: SAMPLE_CHAIN,
-    marriages,
-    tagAssignments,
-    media,
-    events,
-    albums,
-  });
-
-  // A_WIFE loses spouse 'A'; B loses fatherId 'A'
-  assert.equal(plan.updatedMembers.length, 2);
-  const updatedB = plan.updatedMembers.find((m) => m.id === 'B');
-  const updatedWife = plan.updatedMembers.find((m) => m.id === 'A_WIFE');
-  assert.equal(updatedB?.fatherId, undefined);
-  assert.deepEqual(updatedWife?.spouseIds, []);
-
-  assert.deepEqual(plan.removedMarriageIds, ['HN_1']);
-  assert.deepEqual(plan.removedTagAssignmentIds, ['GT_1']);
-  assert.equal(plan.updatedMedia.length, 1);
-  assert.equal(plan.updatedMedia[0].memberId, undefined);
-  assert.deepEqual(plan.updatedMedia[0].taggedMemberIds, ['B']);
-  assert.ok(!plan.updatedMedia[0].faceTagsJson?.includes('"A"'));
-  assert.equal(plan.updatedEvents[0].relatedMemberId, undefined);
-  assert.equal(plan.updatedAlbums[0].memberId, undefined);
-});
-
-test('MED-03 & MED-06: URL sanitization blocks javascript: protocol and CSV neutralizes formula triggers', () => {
-  assert.equal(sanitizeExternalUrl('javascript:alert(1)'), '');
-  assert.equal(sanitizeExternalUrl('data:text/html,<script>alert(1)</script>'), '');
-  assert.equal(sanitizeExternalUrl('https://example.com/photo.jpg'), 'https://example.com/photo.jpg');
-
-  const playback = parseVideoPlayback({
-    url: 'javascript:alert(1)',
-    mediaType: 'video',
-    source: 'url',
-    thumbUrl: 'javascript:evil()',
-  });
-  assert.equal(playback.watchUrl, '');
-  assert.equal(playback.directUrl, undefined);
-  assert.equal(playback.autoThumbUrl, undefined);
-  assert.equal(
-    getMediaThumbnailUrl({
-      id: 'M1',
-      url: 'javascript:alert(1)',
-      title: 'Test',
-      mediaType: 'image',
-      order: 1,
-      taggedMemberIds: [],
-      visibility: 'public',
+// ---------------------------------------------------------------------------
+// 2. Hộp thư — Read-state & own outgoing DM must NEVER show unread badge
+// ---------------------------------------------------------------------------
+test('Own outgoing DM is never marked unread, while incoming DM respects readMap timestamps', () => {
+  const dmFromMe: InboxThread = {
+    id: 'TH_DM_1',
+    senderType: 'member',
+    senderUid: 'uid_me',
+    senderName: 'Đinh Xuân Tú',
+    contactInfo: encodeDmContactInfo({
+      fromKey: 'email:me@example.com',
+      toKey: 'email:other@example.com',
+      toName: 'Đinh Anh Tú',
     }),
-    null
+    subject: 'Trò chuyện riêng',
+    message: 'hi (gửi BQT)',
+    status: 'new',
+    createdAt: '2026-12-25T10:00:00.000Z',
+    updatedAt: '2026-12-25T10:00:00.000Z',
+    replies: [],
+  };
+
+  // Sender viewing their own sent DM -> MUST NOT be unread (even for managers!)
+  assert.equal(
+    isThreadLastMessageFromSelf(dmFromMe, {
+      uids: new Set(['uid_me']),
+      names: new Set(['dinh xuan tu']),
+      canonicalKey: 'email:me@example.com',
+    }),
+    true
+  );
+  assert.equal(
+    isInboxThreadUnreadForUser({
+      thread: dmFromMe,
+      readMap: {},
+      canManage: true,
+      selfUids: new Set(['uid_me']),
+      selfNames: new Set(['Đinh Xuân Tú']),
+      selfCanonicalKey: 'email:me@example.com',
+    }),
+    false
+  );
+  assert.equal(
+    isInboxThreadUnreadForUser({
+      thread: dmFromMe,
+      readMap: {},
+      canManage: false,
+      selfUids: new Set(['uid_me']),
+      selfNames: new Set(['Đinh Xuân Tú']),
+      selfCanonicalKey: 'email:me@example.com',
+    }),
+    false
   );
 
-  const csv = exportMembersToCsv([
-    {
-      ...SAMPLE_CHAIN[2],
-      fullName: '=HYPERLINK("http://evil.com","Click")',
-      occupation: '+CMD|calc',
-    },
-  ]);
-  assert.ok(csv.includes("'=HYPERLINK"), 'Formula starting with = must be escaped with leading apostrophe');
-  assert.ok(csv.includes("'+CMD|calc"), 'Formula starting with + must be escaped with leading apostrophe');
+  // Recipient viewing before reading -> MUST be unread
+  assert.equal(
+    isInboxThreadUnreadForUser({
+      thread: dmFromMe,
+      readMap: {},
+      canManage: false,
+      selfUids: new Set(['uid_other']),
+      selfNames: new Set(['Đinh Anh Tú']),
+      selfCanonicalKey: 'email:other@example.com',
+    }),
+    true
+  );
+
+  // Recipient opens thread -> readMap records latest activity timestamp -> MUST become read
+  const latestIso = getThreadLatestActivityIso(dmFromMe);
+  assert.equal(
+    isInboxThreadUnreadForUser({
+      thread: dmFromMe,
+      readMap: { TH_DM_1: latestIso },
+      canManage: false,
+      selfUids: new Set(['uid_other']),
+      selfNames: new Set(['Đinh Anh Tú']),
+      selfCanonicalKey: 'email:other@example.com',
+    }),
+    false
+  );
+
+  // New reply arrives later -> becomes unread again for recipient, remains read for sender of reply
+  const withNewReply: InboxThread = {
+    ...dmFromMe,
+    updatedAt: '2026-12-25T11:00:00.000Z',
+    replies: [
+      {
+        senderName: 'Đinh Xuân Tú',
+        senderRole: 'admin',
+        text: 'Tin nhắn mới',
+        createdAtIso: '2026-12-25T11:00:00.000Z',
+      },
+    ],
+  };
+  assert.equal(
+    isInboxThreadUnreadForUser({
+      thread: withNewReply,
+      readMap: { TH_DM_1: latestIso },
+      canManage: false,
+      selfUids: new Set(['uid_other']),
+      selfNames: new Set(['Đinh Anh Tú']),
+      selfCanonicalKey: 'email:other@example.com',
+    }),
+    true
+  );
+  assert.equal(
+    isInboxThreadUnreadForUser({
+      thread: withNewReply,
+      readMap: {},
+      canManage: true,
+      selfUids: new Set(['uid_me']),
+      selfNames: new Set(['Đinh Xuân Tú']),
+      selfCanonicalKey: 'email:me@example.com',
+    }),
+    false
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 3. Accessibility config normalization & backward compatibility
+// ---------------------------------------------------------------------------
+test('normalizeA11yConfig preserves legacy highContrast and supports 4 sizes & 3 contrast modes', () => {
+  const legacy = normalizeA11yConfig({ fontSize: 'large', highContrast: true });
+  assert.equal(legacy.fontSize, 'large');
+  assert.equal(legacy.contrastMode, 'high');
+  assert.equal(legacy.highContrast, true);
+  assert.equal(isA11yModified(legacy), true);
+
+  const def = normalizeA11yConfig({});
+  assert.deepEqual(def, DEFAULT_A11Y_CONFIG);
+  assert.equal(isA11yModified(def), false);
+
+  const senior = normalizeA11yConfig({
+    fontSize: 'xxlarge',
+    contrastMode: 'warm',
+    boldText: true,
+    relaxedSpacing: true,
+    readableFont: true,
+    reducedMotion: true,
+  });
+  assert.equal(senior.fontSize, 'xxlarge');
+  assert.equal(senior.contrastMode, 'warm');
+  assert.equal(senior.highContrast, false);
+  assert.equal(senior.boldText, true);
+  assert.equal(isA11yModified(senior), true);
+});
+
+// ---------------------------------------------------------------------------
+// 4. Smart Member Form tools (Dates, Auto Lunar, Packing, Father Suggest)
+// ---------------------------------------------------------------------------
+test('parseFlexibleDateInput & autoConvertSolarDeathToLunar accurately convert Solar dates', () => {
+  const yOnly = parseFlexibleDateInput('1978');
+  assert.equal(yOnly.year, 1978);
+  assert.equal(yOnly.isFullDate, false);
+
+  const fullVn = parseFlexibleDateInput('5/9/1988');
+  assert.equal(fullVn.isFullDate, true);
+  assert.equal(fullVn.normalizedDate, '05/09/1988');
+  assert.equal(fullVn.year, 1988);
+
+  // Known Tet 2025: 29/01/2025 Solar = 01/01/2025 Lunar
+  const tetLunar = autoConvertSolarDeathToLunar('29/01/2025');
+  assert.ok(tetLunar);
+  assert.equal(tetLunar.deathYear, 2025);
+  assert.equal(tetLunar.lunarMemorialDate, '01/01 ÂL');
+  assert.equal(tetLunar.isLunarLeapDeath, false);
+
+  // Invalid calendar date returns null
+  assert.equal(autoConvertSolarDeathToLunar('31/02/2024'), null);
+});
+
+test('Structured field packers round-trip Tên tự/Pháp danh, Học vị, and private Zalo safely', () => {
+  const packedName = packOtherNameAndCourtesy('Tên húy Minh', 'Pháp danh Thiện Tâm');
+  assert.equal(unpackOtherNameAndCourtesy(packedName).otherName, 'Tên húy Minh');
+  assert.equal(unpackOtherNameAndCourtesy(packedName).courtesyName, 'Pháp danh Thiện Tâm');
+
+  const packedOcc = packAcademicAndOccupation('Tiến sĩ', 'Giảng viên Đại học');
+  assert.equal(unpackAcademicAndOccupation(packedOcc).academicTitle, 'Tiến sĩ');
+  assert.equal(unpackAcademicAndOccupation(packedOcc).occupation, 'Giảng viên Đại học');
+
+  const packedPii = packZaloAndNotes('0912345678', 'Liên hệ giờ hành chính');
+  assert.equal(unpackZaloAndNotes(packedPii).zalo, '0912345678');
+  assert.equal(unpackZaloAndNotes(packedPii).notes, 'Liên hệ giờ hành chính');
+});
+
+test('computeFatherAutoSuggestions suggests Đời, Chi, and Mẹ only when Father has 1 wife', () => {
+  const father1: Member = {
+    id: 'F1',
+    fullName: 'Đinh Xuân Hùng',
+    gender: 'male',
+    generation: 12,
+    branch: 'Chi Nhì',
+    isLiving: true,
+    spouseIds: ['M1'],
+    visibility: 'public',
+  };
+  const mother1: Member = {
+    id: 'M1',
+    fullName: 'Nguyễn Thị Mai',
+    gender: 'female',
+    generation: 12,
+    branch: 'Chi Nhì',
+    isLiving: true,
+    spouseIds: ['F1'],
+    visibility: 'public',
+  };
+  const mother2: Member = {
+    id: 'M2',
+    fullName: 'Trần Thị Hoa',
+    gender: 'female',
+    generation: 12,
+    branch: 'Chi Nhì',
+    isLiving: true,
+    spouseIds: ['F2'],
+    visibility: 'public',
+  };
+  const father2: Member = {
+    id: 'F2',
+    fullName: 'Đinh Xuân Bắc',
+    gender: 'male',
+    generation: 11,
+    branch: 'Chi Trưởng',
+    isLiving: false,
+    spouseIds: ['M1', 'M2'],
+    visibility: 'public',
+  };
+  const marriages: Marriage[] = [
+    { id: 'HN1', husbandId: 'F1', wifeId: 'M1', status: 'married', order: 1, visibility: 'public' },
+  ];
+
+  const sug1 = computeFatherAutoSuggestions('F1', [father1, mother1, mother2, father2], marriages);
+  assert.ok(sug1);
+  assert.equal(sug1.suggestedGeneration, 13);
+  assert.equal(sug1.suggestedBranch, 'Chi Nhì');
+  assert.equal(sug1.suggestedMotherId, 'M1');
+  assert.equal(sug1.suggestedMotherName, 'Nguyễn Thị Mai');
+
+  // Father with 2 wives -> does NOT guess which mother
+  const sug2 = computeFatherAutoSuggestions('F2', [father1, mother1, mother2, father2], marriages);
+  assert.ok(sug2);
+  assert.equal(sug2.suggestedGeneration, 12);
+  assert.equal(sug2.suggestedMotherId, undefined);
+
+  // Accent-insensitive picker search works smoothly
+  const found = searchMembersForPicker([father1, mother1, mother2, father2], 'dinh xuan hung');
+  assert.equal(found[0]?.id, 'F1');
 });

@@ -35,11 +35,14 @@ import {
   checkGuestCooldown,
   DEFAULT_COMMUNITY_SETTINGS,
   encodeDmContactInfo,
+  getThreadLatestActivityIso,
   isDmThreadParticipant,
+  isInboxThreadUnreadForUser,
   markGuestPostTimestamp,
   parseDmThreadMeta,
   sanitizeMessageText,
   type CommunityInboxSettings,
+  type ThreadReadStateMap,
 } from '../utils/v54Tools';
 import {
   isUserAuthVerified,
@@ -81,6 +84,8 @@ interface CommunityHubViewProps {
   onReplyInboxThread: (threadId: string, replyText: string) => Promise<void>;
   onUpdateInboxStatus: (threadId: string, status: InboxThreadStatus) => Promise<void>;
   onDeleteInboxThread: (threadId: string) => Promise<void>;
+  inboxReadMap?: ThreadReadStateMap;
+  onMarkThreadRead?: (threadId: string, activityIso?: string) => void;
   onSelectProfile: (memberId: string) => void;
   onSignIn: () => Promise<void>;
 }
@@ -196,6 +201,8 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   onReplyInboxThread,
   onUpdateInboxStatus,
   onDeleteInboxThread,
+  inboxReadMap = {},
+  onMarkThreadRead,
   onSelectProfile,
   onSignIn,
 }) => {
@@ -222,6 +229,30 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     user?.displayName ||
     user?.email?.split('@')[0] ||
     '';
+
+  const myNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const candidate of [
+      verifiedMember?.fullName,
+      currentIdentity?.displayName,
+      user?.displayName,
+      defaultMemberName,
+    ]) {
+      const clean = (candidate ?? '').trim().toLowerCase();
+      if (clean) names.add(clean);
+    }
+    return names;
+  }, [verifiedMember, currentIdentity, user, defaultMemberName]);
+
+  const isThreadUnread = (thread: InboxThread): boolean =>
+    isInboxThreadUnreadForUser({
+      thread,
+      readMap: inboxReadMap,
+      selfUids: myUids,
+      selfCanonicalKey: myCanonicalKey,
+      selfNames: myNames,
+      canManage,
+    });
 
   // Navigation & Messenger/Zalo master-detail state
   const [activeConv, setActiveConv] = useState<ActiveConversation>({ kind: 'group' });
@@ -296,11 +327,6 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   const pendingCount = useMemo(
     () => messages.filter((m) => m.status === 'pending').length,
     [messages]
-  );
-
-  const newInboxCount = useMemo(
-    () => inboxThreads.filter((t) => t.status === 'new').length,
-    [inboxThreads]
   );
 
   // Approved + own messages for group chat (chronological: oldest -> newest)
@@ -381,11 +407,16 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     return [...visible].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
   }, [inboxThreads, currentIdentity, canManage, myUids]);
 
+  const unreadThreadsCount = useMemo(
+    () => sortedThreads.filter((t) => isThreadUnread(t)).length,
+    [sortedThreads, inboxReadMap, myUids, myCanonicalKey, myNames, canManage]
+  );
+
   // Filtered conversations by search query & list tab
   const filteredThreads = useMemo(() => {
     const q = normalizeTextVi(searchQuery);
     return sortedThreads.filter((t) => {
-      if (listTab === 'unread' && t.status !== 'new') return false;
+      if (listTab === 'unread' && !isThreadUnread(t)) return false;
       if (listTab === 'pending') return false;
       if (!q) return true;
       const info = getThreadDisplayInfo(t);
@@ -395,7 +426,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
       );
       return hay.includes(q);
     });
-  }, [sortedThreads, searchQuery, listTab, registeredContacts, myUids, myCanonicalKey, canManage]);
+  }, [sortedThreads, searchQuery, listTab, registeredContacts, myUids, myCanonicalKey, myNames, canManage, inboxReadMap]);
 
   // Searchable registered accounts (for finding people who have accounts to start a 1-on-1 DM)
   const matchingRegisteredContacts = useMemo(() => {
@@ -459,10 +490,10 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
         shortName: getShortFirstName(contact.displayName),
         member: resolveMember(contact.memberId, contact.displayName),
         existingThreadId: existingDm?.id,
-        hasUnread: existingDm?.status === 'new',
+        hasUnread: existingDm ? isThreadUnread(existingDm) : false,
       };
     });
-  }, [registeredContacts, sortedThreads, myCanonicalKey, memberById, memberByLowerName]);
+  }, [registeredContacts, sortedThreads, myCanonicalKey, memberById, memberByLowerName, inboxReadMap, myUids, myNames, canManage]);
 
   const activeThread = useMemo(() => {
     if (activeConv.kind !== 'thread') return null;
@@ -476,6 +507,23 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
       setMobileShowChat(false);
     }
   }, [activeConv, activeThread]);
+
+  // Automatically mark the currently open private thread as read whenever viewed or updated
+  useEffect(() => {
+    if (activeConv.kind !== 'thread' || !activeThread) return;
+    const latestIso = getThreadLatestActivityIso(activeThread);
+    if (isThreadUnread(activeThread) || !inboxReadMap[activeThread.id] || inboxReadMap[activeThread.id] < latestIso) {
+      onMarkThreadRead?.(activeThread.id, latestIso);
+    }
+  }, [
+    activeConv.kind,
+    activeThread?.id,
+    activeThread?.updatedAt,
+    activeThread?.replies.length,
+    activeThread?.status,
+    inboxReadMap,
+    onMarkThreadRead,
+  ]);
 
   // Smooth scroll to bottom when conversation changes or new messages arrive
   const scrollTriggerCount =
@@ -498,6 +546,10 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     setMobileShowChat(true);
     setGroupToast(null);
     setInboxNotice(null);
+    if (next.kind === 'thread') {
+      const target = inboxThreads.find((t) => t.id === next.threadId);
+      onMarkThreadRead?.(next.threadId, target ? getThreadLatestActivityIso(target) : undefined);
+    }
   };
 
   // Open or start a 1-on-1 Direct Message with a registered account
@@ -765,9 +817,9 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
             <h1 className="font-serif text-2xl font-bold text-emerald-950 tracking-tight truncate">
               Hộp thư
             </h1>
-            {canManage && newInboxCount + pendingCount > 0 && (
+            {isSignedIn && unreadThreadsCount + (canManage ? pendingCount : 0) > 0 && (
               <span className="px-2 py-0.5 rounded-full bg-emerald-900 text-white font-mono text-[11px] font-semibold tabular-nums">
-                {newInboxCount + pendingCount}
+                {unreadThreadsCount + (canManage ? pendingCount : 0)}
               </span>
             )}
           </div>
@@ -917,7 +969,10 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                 ? [
                     {
                       id: 'unread',
-                      label: newInboxCount > 0 ? `Chưa xử lý (${newInboxCount})` : 'Chưa xử lý',
+                      label:
+                        unreadThreadsCount > 0
+                          ? `Chưa đọc (${unreadThreadsCount})`
+                          : 'Chưa đọc',
                     },
                   ]
                 : []),
@@ -1043,11 +1098,11 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
             filteredThreads.map((thread) => {
               const isSelected =
                 activeConv.kind === 'thread' && activeConv.threadId === thread.id;
-              const isUnread = thread.status === 'new';
+              const isUnread = isThreadUnread(thread);
               const info = getThreadDisplayInfo(thread);
               const lastReply = thread.replies[thread.replies.length - 1];
               const previewSender = lastReply
-                ? lastReply.senderName === defaultMemberName
+                ? myNames.has(lastReply.senderName.trim().toLowerCase())
                   ? 'Bạn'
                   : getShortFirstName(lastReply.senderName)
                 : thread.senderUid && myUids.has(thread.senderUid)
@@ -1066,7 +1121,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                 >
                   {isUnread && (
                     <span
-                      aria-label="Chưa xử lý"
+                      aria-label="Tin chưa đọc"
                       className="w-2 h-2 rounded-full bg-emerald-700 shrink-0 -ml-1.5"
                     />
                   )}
@@ -1768,9 +1823,18 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                       >
                         {activeThread.message}
                       </div>
-                      <span className="px-1 text-[10px] text-stone-400 tabular-nums">
-                        {formatDayDivider(activeThread.createdAt)} ·{' '}
-                        {formatBubbleTime(activeThread.createdAt)}
+                      <span className="px-1 text-[10px] text-stone-400 tabular-nums inline-flex items-center gap-1">
+                        <span>
+                          {formatDayDivider(activeThread.createdAt)} ·{' '}
+                          {formatBubbleTime(activeThread.createdAt)}
+                        </span>
+                        {isMine && activeThread.replies.length === 0 && (
+                          <>
+                            <span>·</span>
+                            <Check className="w-3 h-3 text-emerald-700" aria-hidden="true" />
+                            <span className="text-emerald-800/80 font-medium">Đã gửi</span>
+                          </>
+                        )}
                       </span>
                     </div>
                   </div>
@@ -1829,7 +1893,12 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                       </div>
                       <span className="px-1 text-[10px] text-stone-400 tabular-nums inline-flex items-center gap-1">
                         <span>{formatBubbleTime(rep.createdAtIso)}</span>
-                        {isMine && <Check className="w-3 h-3 text-emerald-700" />}
+                        {isMine && idx === activeThread.replies.length - 1 && (
+                          <>
+                            <CheckCheck className="w-3 h-3 text-emerald-700" aria-hidden="true" />
+                            <span className="text-emerald-800/80 font-medium">Đã gửi</span>
+                          </>
+                        )}
                       </span>
                     </div>
                   </div>

@@ -35,7 +35,7 @@ import {
   getUserAuthPhone,
   isSyntheticPhoneEmail,
 } from '../utils/rbacTools';
-import type { A11yConfig } from './AccessibilityModal';
+import { isA11yModified, type A11yConfig } from './AccessibilityModal';
 import { ClanEmblem } from './ClanEmblem';
 import { PWAInstallButton } from './PWAControls';
 
@@ -464,18 +464,18 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
         {/* Single-Tier Top Header Bar with iOS Dynamic Island / Notch Safe-Area Clearance */}
-        <header className="sticky top-0 z-30 pt-safe px-safe bg-[#FAF8F4]/95 backdrop-blur-md border-b border-[#E7E2D8] no-print">
-          <div className="h-[52px] md:h-14 px-3 sm:px-5 flex items-center justify-between gap-2">
+        <header className="a11y-chrome-clamp sticky top-0 z-30 pt-safe px-safe bg-[#FAF8F4]/95 backdrop-blur-md border-b border-[#E7E2D8] no-print">
+          <div className="min-h-[52px] md:min-h-[56px] px-3 sm:px-5 py-1.5 flex items-center justify-between gap-2">
             {/* Left: Mobile Brand / Active Page Label or Desktop Contextual Page Title */}
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => onNavigateTab('home')}
                 aria-label={clanName}
-                className="md:hidden inline-flex items-center gap-2 font-serif text-[15px] font-semibold text-emerald-950 min-w-0 cursor-pointer"
+                className="md:hidden inline-flex items-center gap-2 font-serif text-[15px] font-semibold text-emerald-950 min-w-0 max-w-full cursor-pointer"
               >
                 <ClanEmblem size="sm" />
-                <span className="truncate max-w-[130px] sm:max-w-none">
+                <span className="truncate max-w-[175px] min-[400px]:max-w-[215px] sm:max-w-none">
                   {activeTab === 'home' ? clanName : TAB_TITLES[activeTab]}
                 </span>
               </button>
@@ -484,7 +484,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </span>
             </div>
 
-            {/* Right: Quick Search + Quick-Access Buttons beside Font Size + Alerts + Login/Account */}
+            {/* Right: Decluttered Mobile Header (<=4 comfortable actions) & Complete Desktop Utilities */}
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               {activeTab !== 'home' && (
                 <button
@@ -492,9 +492,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                   onClick={onOpenCommandPalette}
                   data-testid="open-command-palette-btn"
                   aria-label="Mở tìm kiếm nhanh toàn phả hệ"
-                  className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-full border border-[#DCD6CA] bg-white text-xs text-stone-600 hover:border-emerald-900/50 hover:text-stone-950 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] min-w-[38px] sm:px-2.5 rounded-full border border-[#DCD6CA] bg-white text-xs text-stone-600 hover:border-emerald-900/50 hover:text-stone-950 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Search className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+                  <Search className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="hidden lg:inline">Tìm nhanh</span>
                 </button>
               )}
@@ -505,13 +505,13 @@ export const AppShell: React.FC<AppShellProps> = ({
                   type="button"
                   data-testid="header-quick-community"
                   onClick={() => onNavigateTab('community')}
-                  title="Phòng giao lưu & Hộp thư Ban Quản trị"
+                  title="Phòng giao lưu & Hộp thư"
                   aria-label={
                     communityBadgeCount > 0
-                      ? `Phòng giao lưu và Hộp thư Ban Quản trị (${communityBadgeCount} mục chờ)`
-                      : 'Phòng giao lưu và Hộp thư Ban Quản trị'
+                      ? `Phòng giao lưu và Hộp thư (${communityBadgeCount} tin chưa đọc)`
+                      : 'Phòng giao lưu và Hộp thư'
                   }
-                  className={`relative min-h-[36px] min-w-[36px] rounded-full border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                  className={`relative min-h-[38px] min-w-[38px] rounded-full border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                     activeTab === 'community'
                       ? 'border-emerald-900/35 bg-emerald-950/[0.08] text-emerald-950'
                       : 'border-transparent hover:bg-white hover:border-[#E7E2D8] text-stone-600 hover:text-emerald-950'
@@ -526,14 +526,14 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </button>
               )}
 
-              {/* Single Balanced Timeline Icon (Lịch năm & Biên niên sử GAS) */}
+              {/* Timeline shortcut: visible on sm+ (on mobile, lives cleanly inside Di sản sheet to avoid cramped header) */}
               <button
                 type="button"
                 data-testid="header-quick-timeline"
                 onClick={onOpenTimeline}
                 title="Dòng thời gian · Lịch năm & Biên niên sử dòng họ"
                 aria-label="Dòng thời gian, Lịch năm và Biên niên sử"
-                className={`min-h-[36px] min-w-[36px] rounded-full border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                className={`hidden sm:flex min-h-[38px] min-w-[38px] rounded-full border items-center justify-center shrink-0 transition-colors cursor-pointer ${
                   activeTab === 'timeline'
                     ? 'border-emerald-900/35 bg-emerald-950/[0.08] text-emerald-950'
                     : 'border-transparent hover:bg-white hover:border-[#E7E2D8] text-stone-600 hover:text-emerald-950'
@@ -542,21 +542,21 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <Clock className="w-[18px] h-[18px]" aria-hidden="true" />
               </button>
 
-              {/* Font Size / Accessibility */}
+              {/* Font Size / Accessibility: visible on sm+ (on mobile, quick 1-tap in Account menu & Di sản sheet) */}
               <button
                 type="button"
                 data-testid="header-font-size-btn"
                 onClick={onOpenA11y}
                 aria-label="Tùy chỉnh cỡ chữ và độ tương phản"
-                title="Cỡ chữ & Hiển thị"
-                className={`min-h-[36px] min-w-[36px] px-2 rounded-full border text-xs font-medium flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  a11y.fontSize !== 'normal' || a11y.highContrast
-                    ? 'border-emerald-900/30 bg-emerald-950/[0.07] text-emerald-950'
+                title="Cỡ chữ & Trợ năng hiển thị"
+                className={`hidden sm:flex min-h-[38px] min-w-[38px] px-2 rounded-full border text-xs font-medium items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  isA11yModified(a11y)
+                    ? 'border-emerald-900/30 bg-emerald-950/[0.08] text-emerald-950'
                     : 'border-transparent hover:bg-white hover:border-[#E7E2D8] text-stone-600 hover:text-emerald-950'
                 }`}
               >
                 <Type className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
-                {(a11y.fontSize !== 'normal' || a11y.highContrast) && (
+                {isA11yModified(a11y) && (
                   <span className="font-mono text-[10px] font-semibold">A+</span>
                 )}
               </button>
@@ -573,7 +573,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                       : 'Thông báo và lịch 5 đời'
                   }
                   title="Cảnh báo 5 đời · Giỗ, sinh nhật & mừng thọ"
-                  className="relative min-h-[36px] min-w-[36px] rounded-full border border-transparent hover:bg-white hover:border-[#E7E2D8] flex items-center justify-center text-stone-600 hover:text-emerald-950 shrink-0 transition-colors cursor-pointer"
+                  className="relative min-h-[38px] min-w-[38px] rounded-full border border-transparent hover:bg-white hover:border-[#E7E2D8] flex items-center justify-center text-stone-600 hover:text-emerald-950 shrink-0 transition-colors cursor-pointer"
                 >
                   <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
                   {unreadAlertsCount > 0 && (
@@ -585,7 +585,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               )}
 
               {/* PWA Install Button (visible on desktop & tablet when not yet installed) */}
-              <div className="hidden sm:block shrink-0">
+              <div className="hidden md:block shrink-0">
                 <PWAInstallButton compact />
               </div>
 
@@ -682,6 +682,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                           type="button"
                           onClick={() => {
                             setAccountMenuOpen(false);
+                            onOpenA11y();
+                          }}
+                          className="w-full min-h-[38px] px-3 rounded-xl border border-[#E7E2D8] text-xs font-medium text-stone-700 hover:bg-[#FAF8F4] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Type className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                          <span>Cỡ chữ &amp; Trợ năng hiển thị</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
                             onOpenAdmin();
                           }}
                           className="w-full min-h-[36px] px-3 rounded-xl border border-[#E7E2D8] text-xs font-medium text-stone-700 hover:bg-[#FAF8F4] inline-flex items-center justify-center gap-1.5 cursor-pointer"
@@ -757,6 +768,18 @@ export const AppShell: React.FC<AppShellProps> = ({
                             type="button"
                             onClick={() => {
                               setAccountMenuOpen(false);
+                              onOpenA11y();
+                            }}
+                            className="w-full min-h-[38px] px-3 rounded-xl bg-[#FAF8F4] hover:bg-emerald-950/[0.06] text-left text-xs font-medium text-stone-800 inline-flex items-center gap-2 cursor-pointer"
+                          >
+                            <Type className="w-4 h-4 text-emerald-900" aria-hidden="true" />
+                            <span>Cỡ chữ &amp; Trợ năng hiển thị</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAccountMenuOpen(false);
                               onOpenAdmin();
                             }}
                             className="w-full min-h-[38px] px-3 rounded-xl bg-[#FAF8F4] hover:bg-emerald-950/[0.06] text-left text-xs font-medium text-stone-800 inline-flex items-center gap-2 cursor-pointer"
@@ -803,9 +826,9 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Mobile Fixed Bottom Navigation Bar (5 thumb-zone items) */}
       <nav
         aria-label="Điều hướng di động"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E7E2D8] pb-safe no-print"
+        className="a11y-chrome-clamp md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E7E2D8] pb-safe no-print"
       >
-        <div className="grid grid-cols-5 h-15">
+        <div className="grid grid-cols-5 min-h-[58px]">
           {(
             [
               { id: 'home', label: 'Tra cứu', icon: Search },
@@ -934,6 +957,20 @@ export const AppShell: React.FC<AppShellProps> = ({
                 })}
             </div>
             <div className="pt-1 flex flex-wrap items-center gap-2 border-t border-[#EFECE4]">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  onOpenA11y();
+                }}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-[#DCD6CA] bg-[#FAF8F4] text-xs font-semibold text-stone-800 inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Type className="w-4 h-4 text-emerald-900" aria-hidden="true" />
+                <span>
+                  Cỡ chữ &amp; Trợ năng hiển thị
+                  {isA11yModified(a11y) ? ' (Đang bật)' : ''}
+                </span>
+              </button>
               <PWAInstallButton fullWidth />
               {legacyGasUrl && (
                 <a

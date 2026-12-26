@@ -725,4 +725,170 @@ export function isDmThreadParticipant(
   return false;
 }
 
+/* ============================================================================
+ * Per-User Inbox & 1-on-1 DM Read-State Helpers (Zero Firestore Rules Changes)
+ * Ensures:
+ * 1) Outgoing messages sent by self NEVER trigger an unread badge or dot.
+ * 2) Opening a conversation immediately marks it read and persists per identity.
+ * 3) Header badge, sidebar badge, and Inbox filter tabs share ONE unified rule.
+ * ============================================================================ */
+
+export type ThreadReadStateMap = Record<string, string>;
+
+function normalizeCompareName(raw?: string | null): string {
+  return (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function getThreadLatestActivityIso(thread: {
+  createdAt?: string;
+  updatedAt?: string;
+  replies?: Array<{ createdAtIso?: string }>;
+}): string {
+  const replies = thread.replies ?? [];
+  const lastReplyIso = replies.length > 0 ? replies[replies.length - 1]?.createdAtIso || '' : '';
+  const candidates = [lastReplyIso, thread.updatedAt || '', thread.createdAt || ''].filter(Boolean);
+  if (candidates.length === 0) return '';
+  return candidates.sort().pop() || '';
+}
+
+export function isThreadLastMessageFromSelf(
+  thread: {
+    senderUid?: string;
+    senderName?: string;
+    contactInfo?: string;
+    replies?: Array<{ senderName: string; senderRole: string; createdAtIso: string }>;
+  },
+  self: {
+    uids: Set<string>;
+    names: Set<string>;
+    canonicalKey?: string;
+  }
+): boolean {
+  const replies = thread.replies ?? [];
+  if (replies.length === 0) {
+    if (thread.senderUid && self.uids.has(thread.senderUid)) return true;
+    const dmMeta = parseDmThreadMeta(thread.contactInfo);
+    if (dmMeta && self.canonicalKey && dmMeta.fromKey.toLowerCase() === self.canonicalKey.toLowerCase()) {
+      return true;
+    }
+    const senderNorm = normalizeCompareName(thread.senderName);
+    if (senderNorm && self.names.has(senderNorm)) return true;
+    return false;
+  }
+  const lastReply = replies[replies.length - 1];
+  const lastNorm = normalizeCompareName(lastReply.senderName);
+  return Boolean(lastNorm && self.names.has(lastNorm));
+}
+
+export function isInboxThreadUnreadForUser(params: {
+  thread: {
+    id: string;
+    senderUid?: string;
+    senderName?: string;
+    contactInfo?: string;
+    status: 'new' | 'in_progress' | 'resolved';
+    createdAt?: string;
+    updatedAt?: string;
+    replies?: Array<{ senderName: string; senderRole: string; createdAtIso: string }>;
+  };
+  readMap: ThreadReadStateMap;
+  canManage: boolean;
+  selfUids: Set<string>;
+  selfNames: Set<string>;
+  selfCanonicalKey?: string;
+}): boolean {
+  const { thread, readMap, canManage, selfUids, selfNames, selfCanonicalKey } = params;
+  const normalizedNames = new Set<string>();
+  for (const n of selfNames) {
+    const clean = normalizeCompareName(n);
+    if (clean) normalizedNames.add(clean);
+  }
+
+  // Rule 1: Never mark a thread unread when the latest message was sent by SELF
+  if (
+    isThreadLastMessageFromSelf(thread, {
+      uids: selfUids,
+      names: normalizedNames,
+      canonicalKey: selfCanonicalKey,
+    })
+  ) {
+    return false;
+  }
+
+  const latestIso = getThreadLatestActivityIso(thread);
+  const readIso = readMap[thread.id];
+  const hasReadLatest = Boolean(readIso && (!latestIso || readIso >= latestIso));
+
+  const dmMeta = parseDmThreadMeta(thread.contactInfo);
+  if (dmMeta) {
+    // Rule 2: For 1-on-1 DM threads where the OTHER person sent the last message,
+    // it is unread until the user opens it (readIso >= latestIso).
+    return !hasReadLatest;
+  }
+
+  // Rule 3: For BQT threads (non-DM)
+  if (canManage) {
+    if (thread.status === 'resolved') return false;
+    if (hasReadLatest) return false;
+    // Unread for Managers/Admins if status is 'new' or latest reply is from a member
+    if (thread.status === 'new') return true;
+    const replies = thread.replies ?? [];
+    if (replies.length > 0) {
+      const last = replies[replies.length - 1];
+      return last.senderRole === 'member';
+    }
+    return false;
+  }
+
+  // Regular member viewing their own BQT thread: unread only when BQT replied after last read
+  const replies = thread.replies ?? [];
+  if (replies.length === 0) return false;
+  const last = replies[replies.length - 1];
+  const fromBqt = last.senderRole === 'admin' || last.senderRole === 'manager';
+  return fromBqt && !hasReadLatest;
+}
+
+export function getInboxReadStorageKey(identityKey?: string | null): string {
+  const safe = (identityKey || 'anon').replace(/[^a-zA-Z0-9_:-]+/g, '_').slice(0, 80);
+  return `gp_dx_inbox_read_v1_${safe}`;
+}
+
+export function loadInboxReadMap(identityKey?: string | null): ThreadReadStateMap {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(getInboxReadStorageKey(identityKey));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: ThreadReadStateMap = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof k === 'string' && typeof v === 'string') out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveInboxReadMap(identityKey: string | null | undefined, map: ThreadReadStateMap): void {
+  if (typeof window === 'undefined') return;
+  try {
+    // Keep most recent 250 entries to stay lightweight
+    const entries = Object.entries(map).slice(-250);
+    window.localStorage.setItem(
+      getInboxReadStorageKey(identityKey),
+      JSON.stringify(Object.fromEntries(entries))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+
 

@@ -6,6 +6,10 @@
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
 }
 
+:root {
+  --a11y-scale: 1;
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
@@ -15,17 +19,20 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  /* 4 distinct, clearly visible font size steps */
   html[data-a11y-font="large"] {
-    font-size: 18px;
+    font-size: 18.4px;
+    --a11y-scale: 1.15;
   }
 
   html[data-a11y-font="xlarge"] {
-    font-size: 20px;
+    font-size: 20.8px;
+    --a11y-scale: 1.3;
   }
 
-  html[data-a11y-contrast="high"] body {
-    background-color: #ffffff;
-    color: #09090b;
+  html[data-a11y-font="xxlarge"] {
+    font-size: 23px;
+    --a11y-scale: 1.44;
   }
 
   h1, h2, .font-heritage {
@@ -46,6 +53,169 @@
     outline: 2px solid #064e3b;
     outline-offset: 2px;
   }
+}
+
+/* ============================================================================
+ * ACCESSIBILITY & LAYOUT-SAFE SCALING ENGINE
+ * Scales hardcoded pixel utility sizes inside main content so all typography
+ * visibly responds, while clamping sticky chrome bars to prevent breakage.
+ * ============================================================================ */
+
+html[data-a11y-font] main .text-\[10px\] {
+  font-size: calc(10px * var(--a11y-scale)) !important;
+}
+html[data-a11y-font] main .text-\[10\.5px\] {
+  font-size: calc(10.5px * var(--a11y-scale)) !important;
+}
+html[data-a11y-font] main .text-\[11px\] {
+  font-size: calc(11px * var(--a11y-scale)) !important;
+}
+html[data-a11y-font] main .text-\[12px\] {
+  font-size: calc(12px * var(--a11y-scale)) !important;
+}
+html[data-a11y-font] main .text-\[13px\] {
+  font-size: calc(13px * var(--a11y-scale)) !important;
+}
+html[data-a11y-font] main .text-\[13\.5px\] {
+  font-size: calc(13.5px * var(--a11y-scale)) !important;
+}
+html[data-a11y-font] main .text-\[14px\] {
+  font-size: calc(14px * var(--a11y-scale)) !important;
+}
+html[data-a11y-font] main .text-\[15px\] {
+  font-size: calc(15px * var(--a11y-scale)) !important;
+}
+
+/* Anti-breakage guards when scaling up to 130%–145% on mobile & desktop */
+html[data-a11y-font] main {
+  overflow-wrap: break-word;
+}
+html[data-a11y-font="xlarge"] .a11y-chrome-clamp,
+html[data-a11y-font="xxlarge"] .a11y-chrome-clamp {
+  font-size: 16px;
+}
+html[data-a11y-font="xlarge"] header.a11y-chrome-clamp,
+html[data-a11y-font="xxlarge"] header.a11y-chrome-clamp,
+html[data-a11y-font="xlarge"] nav.a11y-chrome-clamp,
+html[data-a11y-font="xxlarge"] nav.a11y-chrome-clamp {
+  font-size: 15px;
+  line-height: 1.2;
+}
+html[data-a11y-font="xlarge"] header.a11y-chrome-clamp .text-xs,
+html[data-a11y-font="xxlarge"] header.a11y-chrome-clamp .text-xs {
+  font-size: 13px;
+}
+html[data-a11y-font="xlarge"] nav.a11y-chrome-clamp .text-\[10px\],
+html[data-a11y-font="xxlarge"] nav.a11y-chrome-clamp .text-\[10px\] {
+  font-size: 11px;
+}
+
+/* High-Contrast Mode (True WCAG AAA readability boost) */
+html[data-a11y-contrast="high"],
+html[data-a11y-contrast="high"] body {
+  background-color: #ffffff !important;
+  color: #09090b !important;
+}
+html[data-a11y-contrast="high"] .bg-\[\#FAF8F4\],
+html[data-a11y-contrast="high"] .bg-\[\#FAF8F4\]\/95,
+html[data-a11y-contrast="high"] .bg-\[\#FAF8F4\]\/70,
+html[data-a11y-contrast="high"] .bg-\[\#FAF8F4\]\/50 {
+  background-color: #ffffff !important;
+}
+html[data-a11y-contrast="high"] .bg-\[\#F3F1EC\],
+html[data-a11y-contrast="high"] .bg-stone-100 {
+  background-color: #f4f4f5 !important;
+}
+html[data-a11y-contrast="high"] .text-stone-400,
+html[data-a11y-contrast="high"] .text-stone-500 {
+  color: #27272a !important;
+}
+html[data-a11y-contrast="high"] .text-stone-600,
+html[data-a11y-contrast="high"] .text-stone-700 {
+  color: #09090b !important;
+}
+html[data-a11y-contrast="high"] .border-\[\#E7E2D8\],
+html[data-a11y-contrast="high"] .border-\[\#DCD6CA\],
+html[data-a11y-contrast="high"] .border-\[\#EFECE4\],
+html[data-a11y-contrast="high"] .border-\[\#E6E1D6\] {
+  border-color: #52525b !important;
+}
+html[data-a11y-contrast="high"] button:focus-visible,
+html[data-a11y-contrast="high"] a:focus-visible,
+html[data-a11y-contrast="high"] input:focus-visible,
+html[data-a11y-contrast="high"] select:focus-visible,
+html[data-a11y-contrast="high"] textarea:focus-visible {
+  outline: 3px solid #022c22 !important;
+  outline-offset: 2px;
+}
+
+/* Warm Low-Glare Reading Paper Mode (Dịu mắt ấm) */
+html[data-a11y-contrast="warm"],
+html[data-a11y-contrast="warm"] body {
+  background-color: #f4ebda !important;
+  color: #231a10 !important;
+}
+html[data-a11y-contrast="warm"] .bg-\[\#FAF8F4\],
+html[data-a11y-contrast="warm"] .bg-\[\#FAF8F4\]\/95 {
+  background-color: #f4ebda !important;
+}
+html[data-a11y-contrast="warm"] .bg-white,
+html[data-a11y-contrast="warm"] .bg-white\/95 {
+  background-color: #fbf5e6 !important;
+}
+html[data-a11y-contrast="warm"] .border-\[\#E7E2D8\],
+html[data-a11y-contrast="warm"] .border-\[\#EFECE4\] {
+  border-color: #d6c5a9 !important;
+}
+html[data-a11y-contrast="warm"] .text-stone-500,
+html[data-a11y-contrast="warm"] .text-stone-600 {
+  color: #4f3d2a !important;
+}
+
+/* Bold Text Boost */
+html[data-a11y-bold="on"] main,
+html[data-a11y-bold="on"] main p,
+html[data-a11y-bold="on"] main span,
+html[data-a11y-bold="on"] main td,
+html[data-a11y-bold="on"] main th,
+html[data-a11y-bold="on"] main button,
+html[data-a11y-bold="on"] main label {
+  font-weight: 600;
+}
+html[data-a11y-bold="on"] main h1,
+html[data-a11y-bold="on"] main h2,
+html[data-a11y-bold="on"] main h3 {
+  font-weight: 800;
+}
+
+/* Relaxed Line Height & Letter Spacing */
+html[data-a11y-spacing="relaxed"] main {
+  line-height: 1.72;
+  letter-spacing: 0.015em;
+}
+html[data-a11y-spacing="relaxed"] main p,
+html[data-a11y-spacing="relaxed"] main li {
+  line-height: 1.78;
+}
+
+/* Sans-serif High-Legibility Override */
+html[data-a11y-font-family="sans"] main,
+html[data-a11y-font-family="sans"] main h1,
+html[data-a11y-font-family="sans"] main h2,
+html[data-a11y-font-family="sans"] main h3,
+html[data-a11y-font-family="sans"] main .font-serif,
+html[data-a11y-font-family="sans"] main .font-heritage {
+  font-family: var(--font-sans) !important;
+}
+
+/* Explicit Reduced Motion Toggle */
+html[data-a11y-motion="reduce"] *,
+html[data-a11y-motion="reduce"] *::before,
+html[data-a11y-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }
 
 .tabular-nums {
