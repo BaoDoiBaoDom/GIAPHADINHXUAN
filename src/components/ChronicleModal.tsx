@@ -18,8 +18,10 @@ import {
   Image as ImageIcon,
   List,
   MapPin,
+  Palette,
   Pencil,
   Plus,
+  Printer,
   Quote,
   Search,
   Sparkles,
@@ -59,11 +61,22 @@ import { buildClanTimeline, type TimelineEntryKind } from '../utils/phase5Tools'
 import { sanitizeId } from '../utils/validation';
 import { PhotoPickerModal } from './PhotoPickerModal';
 import {
-  AntiqueLotusDivider,
   CraneCornerMotif,
   DongSonDrumWatermark,
   VermilionSealMark,
 } from './HeritageOrnaments';
+import {
+  ChroniclePageBorder,
+  ChroniclePaperTexture,
+  ChronicleThemedDivider,
+  ChronicleWatermark,
+} from './ChronicleDecorations';
+import { ThemeCustomizerPanel } from './ThemeCustomizerPanel';
+import {
+  formatChroniclePageLabel,
+  formatChroniclePageNumber,
+  useChronicleTheme,
+} from '../hooks/useChronicleTheme';
 
 export type TimelineHubView = 'timeline' | 'yearly' | 'chronicle';
 export type ChroniclePageMode = 'chronicle' | 'timeline' | 'hub';
@@ -148,12 +161,21 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   const [selectedId, setSelectedId] = useState(chapters[0]?.id ?? '');
   const [sectionFilter, setSectionFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
-  const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>('md');
-  const [fontFamily, setFontFamily] = useState<'serif' | 'sans'>('serif');
   const [chapterPageIdx, setChapterPageIdx] = useState(0);
   const [mobileTocOpen, setMobileTocOpen] = useState(false);
   const [copiedZalo, setCopiedZalo] = useState(false);
+  const [customizerOpen, setCustomizerOpen] = useState(false);
   const articleTopRef = useRef<HTMLDivElement | null>(null);
+
+  const {
+    theme: bookTheme,
+    typography: bookTypography,
+    bookAppliedNotice,
+    applyPreset: applyBookPreset,
+    updateTheme: updateBookTheme,
+    resetTheme: resetBookTheme,
+    applyToWholeBook,
+  } = useChronicleTheme();
 
   // Rich editor illustration picker & live preview state
   const [draftCoverRef, setDraftCoverRef] = useState('');
@@ -214,9 +236,32 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   }, [visibleChapters, selectedId]);
 
   const activeChapter = visibleChapters[activeIndex] ?? chapters[0];
-  const proseSize =
-    fontSize === 'sm' ? 'text-sm' : fontSize === 'lg' ? 'text-lg' : 'text-base';
-  const proseFontClass = fontFamily === 'serif' ? 'font-serif' : 'font-sans';
+  const proseSize = bookTypography.fontSizeClass;
+  const proseFontClass =
+    bookTheme.fontPreset === 'modern-sans' ? 'font-sans' : 'font-serif';
+
+  const bookCssVars = useMemo(
+    () =>
+      ({
+        '--chronicle-bg': bookTheme.backgroundColor,
+        '--chronicle-surface': bookTheme.surfaceTint,
+        '--chronicle-text': bookTheme.textColor,
+        '--chronicle-muted': bookTheme.mutedTextColor,
+        '--chronicle-primary': bookTheme.primaryColor,
+        '--chronicle-accent': bookTheme.accentColor,
+        '--chronicle-border': bookTheme.borderColor,
+        '--chronicle-heading-font': bookTypography.headingFontFamily,
+        '--chronicle-body-font': bookTypography.bodyFontFamily,
+      }) as React.CSSProperties,
+    [bookTheme, bookTypography]
+  );
+
+  // Harmonized outer chrome / TOC / backdrop colors when syncChromeWithTheme is active
+  const chromeBg = bookTheme.syncChromeWithTheme ? bookTheme.chromeBg : '#3D2618';
+  const chromeText = bookTheme.syncChromeWithTheme ? bookTheme.chromeText : '#FBF6EC';
+  const tocBg = bookTheme.syncChromeWithTheme ? bookTheme.tocBg : '#EFE5D1';
+  const backdropBg = bookTheme.syncChromeWithTheme ? bookTheme.backdropBg : '#F4EBDA';
+  const chromeBorderColor = bookTheme.syncChromeWithTheme ? bookTheme.borderColor : '#C9B38C';
 
   useEffect(() => {
     setChapterPageIdx(0);
@@ -260,7 +305,11 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
     parseChronicleRichSegments(text).map((seg, sIdx) => {
       if (seg.type === 'bold') {
         return (
-          <strong key={sIdx} className="font-semibold text-[#2A190F]">
+          <strong
+            key={sIdx}
+            className="font-semibold"
+            style={{ color: 'var(--chronicle-text, #2A190F)' }}
+          >
             {seg.text}
           </strong>
         );
@@ -274,7 +323,11 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
               onSelectProfile(seg.memberId!);
               if (!asPage) onClose();
             }}
-            className="font-semibold text-[#8C1D18] underline decoration-[#9A6F26]/55 underline-offset-2 hover:decoration-[#8C1D18] cursor-pointer"
+            className="font-semibold underline underline-offset-2 cursor-pointer"
+            style={{
+              color: 'var(--chronicle-primary, #8C1D18)',
+              textDecorationColor: 'var(--chronicle-accent, #9A6F26)',
+            }}
           >
             {seg.text}
           </button>
@@ -291,11 +344,26 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         return (
           <HeadingTag
             key={idx}
-            className={`font-serif font-bold text-[#3D2618] pt-3 border-b border-[#D8C5A2] pb-1.5 flex items-baseline gap-2 ${
-              block.level === 2 ? 'text-xl sm:text-2xl' : 'text-lg'
+            className={`font-bold pt-3 pb-1.5 flex items-baseline gap-2 border-b ${
+              block.level === 2
+                ? bookTypography.isCalligraphyHeading
+                  ? 'text-2xl sm:text-[28px]'
+                  : 'text-xl sm:text-2xl'
+                : bookTypography.isCalligraphyHeading
+                  ? 'text-xl'
+                  : 'text-lg'
             }`}
+            style={{
+              fontFamily: 'var(--chronicle-heading-font, var(--font-serif))',
+              color: 'var(--chronicle-primary, #3D2618)',
+              borderColor: 'color-mix(in srgb, var(--chronicle-border, #D8C5A2) 55%, transparent)',
+            }}
           >
-            <span aria-hidden="true" className="text-[#8C1D18] text-sm">
+            <span
+              aria-hidden="true"
+              className="text-sm not-italic"
+              style={{ color: 'var(--chronicle-accent, #8C1D18)' }}
+            >
               ❖
             </span>
             <span>{renderInlineRich(block.text)}</span>
@@ -306,18 +374,25 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         return (
           <blockquote
             key={idx}
-            className="my-4 bg-[#F3E9D6] border-y border-[#C9B38C] px-5 py-4 text-[#3D2618] italic relative"
+            className="my-4 border-y px-5 py-4 italic relative rounded-sm"
+            style={{
+              backgroundColor: 'var(--chronicle-surface, #F3E9D6)',
+              borderColor: 'color-mix(in srgb, var(--chronicle-border, #C9B38C) 65%, transparent)',
+              color: 'var(--chronicle-text, #3D2618)',
+            }}
           >
             <span
               aria-hidden="true"
-              className="font-serif text-3xl leading-none text-[#8C1D18]/75 mr-1.5 align-top"
+              className="font-serif text-3xl leading-none mr-1.5 align-top opacity-75"
+              style={{ color: 'var(--chronicle-primary, #8C1D18)' }}
             >
               “
             </span>
             <span>{renderInlineRich(block.text)}</span>
             <span
               aria-hidden="true"
-              className="font-serif text-3xl leading-none text-[#8C1D18]/75 ml-1 align-bottom"
+              className="font-serif text-3xl leading-none ml-1 align-bottom opacity-75"
+              style={{ color: 'var(--chronicle-primary, #8C1D18)' }}
             >
               ”
             </span>
@@ -326,10 +401,18 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
       }
       if (block.type === 'list') {
         return (
-          <ul key={idx} className="space-y-2 pl-1 text-[#261810]">
+          <ul
+            key={idx}
+            className="space-y-2 pl-1"
+            style={{ color: 'var(--chronicle-text, #261810)' }}
+          >
             {block.items.map((item, i) => (
-              <li key={i} className="leading-[1.82] flex items-start gap-2.5">
-                <span aria-hidden="true" className="text-[#8C1D18] font-bold mt-0.5 shrink-0">
+              <li key={i} className={`${bookTypography.lineHeightClass} flex items-start gap-2.5`}>
+                <span
+                  aria-hidden="true"
+                  className="font-bold mt-0.5 shrink-0"
+                  style={{ color: 'var(--chronicle-primary, #8C1D18)' }}
+                >
                   •
                 </span>
                 <span>{renderInlineRich(item)}</span>
@@ -342,26 +425,52 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         return (
           <div
             key={idx}
-            className="overflow-x-auto rounded-lg border border-[#C9B38C] bg-[#FBF6EC] my-4"
+            className="overflow-x-auto rounded-lg border my-4"
+            style={{
+              borderColor: 'color-mix(in srgb, var(--chronicle-border, #C9B38C) 70%, transparent)',
+              backgroundColor: 'var(--chronicle-bg, #FBF6EC)',
+            }}
           >
             <table className="w-full text-left border-collapse text-xs sm:text-sm">
               <thead>
-                <tr className="bg-[#EFE3CC] border-b border-[#C9B38C]">
+                <tr
+                  className="border-b"
+                  style={{
+                    backgroundColor: 'var(--chronicle-surface, #EFE3CC)',
+                    borderColor:
+                      'color-mix(in srgb, var(--chronicle-border, #C9B38C) 70%, transparent)',
+                  }}
+                >
                   {block.headers.map((head, hIdx) => (
                     <th
                       key={hIdx}
-                      className="px-3.5 py-2.5 font-serif font-bold text-[#3D2618] whitespace-nowrap"
+                      className="px-3.5 py-2.5 font-bold whitespace-nowrap"
+                      style={{
+                        fontFamily: 'var(--chronicle-heading-font, var(--font-serif))',
+                        color: 'var(--chronicle-primary, #3D2618)',
+                      }}
                     >
                       {renderInlineRich(head)}
                     </th>
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E4D5B7]">
+              <tbody>
                 {block.rows.map((row, rIdx) => (
-                  <tr key={rIdx} className="hover:bg-[#F4EBDA]/80">
+                  <tr
+                    key={rIdx}
+                    className="border-t"
+                    style={{
+                      borderColor:
+                        'color-mix(in srgb, var(--chronicle-border, #E4D5B7) 40%, transparent)',
+                    }}
+                  >
                     {row.map((cell, cIdx) => (
-                      <td key={cIdx} className="px-3.5 py-2.5 text-[#261810] align-top">
+                      <td
+                        key={cIdx}
+                        className="px-3.5 py-2.5 align-top"
+                        style={{ color: 'var(--chronicle-text, #261810)' }}
+                      >
                         {renderInlineRich(cell)}
                       </td>
                     ))}
@@ -376,22 +485,41 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         return (
           <figure
             key={idx}
-            className="my-5 rounded-lg overflow-hidden border border-[#C9B38C] bg-[#FBF6EC] p-1.5"
+            className="my-5 rounded-lg overflow-hidden border p-1.5"
+            style={{
+              borderColor: 'color-mix(in srgb, var(--chronicle-border, #C9B38C) 70%, transparent)',
+              backgroundColor: 'var(--chronicle-bg, #FBF6EC)',
+            }}
           >
             {block.url ? (
               <img
                 src={block.url}
                 alt={block.alt || 'Hình ảnh minh họa Sử tộc'}
                 referrerPolicy="no-referrer"
-                className="w-full max-h-[420px] object-cover rounded-[4px] bg-[#EFE3CC]"
+                className="w-full max-h-[420px] object-cover rounded-[4px]"
+                style={{ backgroundColor: 'var(--chronicle-surface, #EFE3CC)' }}
               />
             ) : (
-              <div className="py-10 text-center text-xs text-[#6D5442] bg-[#F4EBDA]">
+              <div
+                className="py-10 text-center text-xs"
+                style={{
+                  color: 'var(--chronicle-muted, #6D5442)',
+                  backgroundColor: 'var(--chronicle-surface, #F4EBDA)',
+                }}
+              >
                 Hình minh họa chưa tải được ({block.alt || 'ảnh sử tộc'})
               </div>
             )}
             {block.alt && (
-              <figcaption className="px-4 py-2 text-xs italic text-[#5B4433] bg-[#F6EFE2] border-t border-[#DFCFAF] text-center">
+              <figcaption
+                className="px-4 py-2 text-xs italic border-t text-center"
+                style={{
+                  color: 'var(--chronicle-muted, #5B4433)',
+                  backgroundColor: 'var(--chronicle-surface, #F6EFE2)',
+                  borderColor:
+                    'color-mix(in srgb, var(--chronicle-border, #DFCFAF) 55%, transparent)',
+                }}
+              >
                 {block.alt}
               </figcaption>
             )}
@@ -404,11 +532,8 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
       return (
         <p
           key={idx}
-          className={`leading-[1.85] text-[#261810] ${
-            isDropCap
-              ? 'first-letter:font-serif first-letter:text-5xl first-letter:font-bold first-letter:float-left first-letter:mr-3 first-letter:mt-1 first-letter:leading-[0.82] first-letter:text-[#8C1D18]'
-              : ''
-          }`}
+          className={`${bookTypography.lineHeightClass} ${isDropCap ? 'chronicle-dropcap' : ''}`}
+          style={{ color: 'var(--chronicle-text, #261810)' }}
         >
           {renderInlineRich(block.text)}
         </p>
@@ -616,44 +741,59 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
       <div
         className={
           asPage
-            ? `w-full flex flex-col rounded-2xl overflow-hidden border ${
-                activeView === 'chronicle'
-                  ? 'bg-[#F4EBDA] border-[#C9B38C]'
-                  : 'bg-white border-[#E7E2D8]'
+            ? `chronicle-print-shell w-full flex flex-col rounded-2xl overflow-hidden border ${
+                activeView === 'chronicle' ? '' : 'bg-white border-[#E7E2D8]'
               }`
-            : `w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl shadow-2xl overflow-hidden border ${
-                activeView === 'chronicle'
-                  ? 'bg-[#F4EBDA] border-[#C9B38C]'
-                  : 'bg-[#FAF8F4] border-[#E7E2D8]'
+            : `chronicle-print-shell w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl shadow-2xl overflow-hidden border ${
+                activeView === 'chronicle' ? '' : 'bg-[#FAF8F4] border-[#E7E2D8]'
               }`
+        }
+        style={
+          activeView === 'chronicle'
+            ? {
+                backgroundColor: backdropBg,
+                borderColor: `color-mix(in srgb, ${chromeBorderColor} 65%, transparent)`,
+              }
+            : undefined
         }
       >
         {/* Header + Mode-Aware Tab Switcher */}
         <div
-          className={`px-4 sm:px-6 pt-4 pb-3.5 border-b space-y-3 relative overflow-hidden ${
-            activeView === 'chronicle'
-              ? 'bg-[#3D2618] text-[#FBF6EC] border-[#8A6220]/60'
-              : 'bg-white border-[#EFECE4]'
+          className={`no-print px-3.5 sm:px-6 pt-3.5 pb-3 border-b space-y-2.5 relative overflow-hidden ${
+            activeView === 'chronicle' ? '' : 'bg-white border-[#EFECE4]'
           }`}
+          style={
+            activeView === 'chronicle'
+              ? {
+                  backgroundColor: chromeBg,
+                  color: chromeText,
+                  borderColor: `color-mix(in srgb, ${chromeBorderColor} 45%, transparent)`,
+                }
+              : undefined
+          }
         >
           {activeView === 'chronicle' && (
             <>
-              <DongSonDrumWatermark className="w-56 h-56 text-[#D8B46E] opacity-[0.08] absolute -right-10 -top-16" />
-              <CraneCornerMotif className="w-28 h-14 text-[#D8B46E] opacity-[0.14] absolute left-2 bottom-0 hidden sm:block" />
+              <DongSonDrumWatermark className="w-56 h-56 opacity-[0.08] absolute -right-10 -top-16 pointer-events-none" />
+              <CraneCornerMotif className="w-28 h-14 opacity-[0.14] absolute left-2 bottom-0 hidden sm:block pointer-events-none" />
             </>
           )}
-          <div className="relative flex items-center justify-between gap-3">
+          <div className="relative flex items-center justify-between gap-2 sm:gap-3">
             <div className="min-w-0">
               {activeView === 'chronicle' && (
-                <p className="text-[10.5px] font-semibold uppercase tracking-[0.2em] text-[#E2C282] mb-0.5">
+                <p
+                  className="text-[10px] sm:text-[10.5px] font-semibold uppercase tracking-[0.18em] mb-0.5 opacity-80 truncate"
+                  style={{ color: chromeText }}
+                >
                   Gia Phả Lưu Truyền · Đinh Xuân Tộc
                 </p>
               )}
               <h2
                 id="chronicle-modal-title"
-                className={`font-serif text-xl sm:text-2xl font-semibold truncate ${
-                  activeView === 'chronicle' ? 'text-[#FBF6EC]' : 'text-stone-900'
+                className={`font-serif text-lg sm:text-2xl font-semibold truncate ${
+                  activeView === 'chronicle' ? '' : 'text-stone-900'
                 }`}
+                style={activeView === 'chronicle' ? { color: chromeText } : undefined}
               >
                 {mode === 'chronicle'
                   ? 'Lịch sử & Sử tộc Dòng họ'
@@ -662,29 +802,54 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                     : 'Dòng thời gian · Lịch năm & Sử tộc'}
               </h2>
               <p
-                className={`text-xs mt-0.5 tabular-nums ${
-                  activeView === 'chronicle' ? 'text-[#DFCFAF]' : 'text-stone-500'
+                className={`text-[11px] sm:text-xs mt-0.5 tabular-nums truncate ${
+                  activeView === 'chronicle' ? 'opacity-80' : 'text-stone-500'
                 }`}
+                style={activeView === 'chronicle' ? { color: chromeText } : undefined}
               >
                 {mode === 'chronicle'
-                  ? `${chapters.length} chương Sử tộc · Tộc ước & Gia phong lưu truyền hậu thế`
+                  ? `${chapters.length} chương Sử tộc · Tộc ước & Gia phong`
                   : mode === 'timeline'
-                    ? `${timelineEntries.length} dấu mốc biên niên · ${totalYearlyEntries} sự kiện lịch năm 12 tháng`
-                    : `${timelineEntries.length} dấu mốc biên niên · ${totalYearlyEntries} sự kiện lịch năm · ${chapters.length} chương Sử tộc`}
+                    ? `${timelineEntries.length} dấu mốc biên niên · ${totalYearlyEntries} sự kiện lịch năm`
+                    : `${timelineEntries.length} dấu mốc · ${totalYearlyEntries} sự kiện lịch năm · ${chapters.length} chương Sử tộc`}
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {activeView === 'chronicle' && editorMode === 'none' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setCustomizerOpen(true)}
+                    title="Tùy chỉnh giao diện, họa tiết, thư pháp, mục lục và phân trang"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-white/12 border border-white/25 text-xs font-semibold hover:bg-white/20 cursor-pointer"
+                    style={{ color: chromeText }}
+                  >
+                    <Palette className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Tùy chỉnh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    title="In trang sách hiện tại (Ctrl+P)"
+                    aria-label="In trang sách hiện tại"
+                    className="inline-flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 sm:py-2 rounded-lg bg-white/10 border border-white/20 text-xs font-medium hover:bg-white/20 cursor-pointer"
+                    style={{ color: chromeText }}
+                  >
+                    <Printer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="hidden sm:inline">In trang</span>
+                  </button>
+                </>
+              )}
               {canManage && onSaveChapter && activeView === 'chronicle' && (
                 <button
                   type="button"
                   onClick={() =>
                     editorMode === 'create' ? setEditorMode('none') : openCreateForm()
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#8C1D18] text-[#FBF6EC] border border-[#C9A258]/40 text-xs font-semibold hover:bg-[#751713] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#8C1D18] text-[#FBF6EC] border border-white/20 text-xs font-semibold hover:bg-[#751713] cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span className="hidden sm:inline">Thêm chương</span>
-                  <span className="sm:hidden">Thêm</span>
                 </button>
               )}
               {!asPage && (
@@ -692,11 +857,12 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                   type="button"
                   onClick={onClose}
                   aria-label="Đóng cửa sổ"
-                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg cursor-pointer ${
+                  className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg cursor-pointer ${
                     activeView === 'chronicle'
-                      ? 'text-[#DFCFAF] hover:bg-white/10'
+                      ? 'hover:bg-white/10'
                       : 'text-stone-500 hover:bg-stone-100'
                   }`}
+                  style={activeView === 'chronicle' ? { color: chromeText } : undefined}
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -1122,115 +1288,116 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         {/* ================================================================= */}
         {activeView === 'chronicle' && (
           <>
-            {/* Solemn Traditional Search, Section Filter & Reading Typography Bar */}
-            <div className="px-4 sm:px-6 py-3 bg-[#EFE4CE] border-b border-[#C9B38C] flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-2.5 flex-1">
-                <div className="relative flex-1 min-w-[190px] max-w-xs">
-                  <Search
-                    className="w-3.5 h-3.5 text-[#7A5B3E] absolute left-3 top-1/2 -translate-y-1/2"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="search"
-                    aria-label="Tìm trong lịch sử dòng họ"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Tìm theo từ khóa, giai đoạn..."
-                    className="w-full min-h-[36px] pl-8 pr-3 rounded-lg bg-[#FBF6EC] border border-[#C9B38C] text-xs text-[#261810] placeholder:text-[#8A715B] focus:outline-none focus:border-[#8C1D18]"
-                  />
-                </div>
-
-                {sections.length > 1 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                    <button
-                      type="button"
-                      onClick={() => setSectionFilter('ALL')}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                        sectionFilter === 'ALL'
-                          ? 'bg-[#8C1D18] text-[#FBF6EC]'
-                          : 'bg-[#FBF6EC] border border-[#D4C09B] text-[#3D2618] hover:bg-[#F5EBDA]'
-                      }`}
-                    >
-                      Tất cả phân mục
-                    </button>
-                    {sections.map((sec) => (
-                      <button
-                        key={sec}
-                        type="button"
-                        onClick={() => setSectionFilter(sec)}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                          sectionFilter === sec
-                            ? 'bg-[#8C1D18] text-[#FBF6EC]'
-                            : 'bg-[#FBF6EC] border border-[#D4C09B] text-[#3D2618] hover:bg-[#F5EBDA]'
-                        }`}
-                      >
-                        {formatSectionLabel(sec)}
-                      </button>
-                    ))}
-                  </div>
-                )}
+            {/* Compact Search & Section Filter Bar (Zero Duplicate Controls on Mobile PWA & PC) */}
+            <div
+              className="no-print px-3.5 sm:px-6 py-2.5 border-b flex flex-wrap items-center gap-2"
+              style={{
+                backgroundColor: tocBg,
+                borderColor: `color-mix(in srgb, ${chromeBorderColor} 55%, transparent)`,
+              }}
+            >
+              <div className="relative flex-1 min-w-[165px] max-w-xs">
+                <Search
+                  className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 opacity-60"
+                  style={{ color: bookTheme.textColor }}
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  aria-label="Tìm trong lịch sử dòng họ"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Tìm từ khóa, giai đoạn..."
+                  className="w-full min-h-[34px] pl-8 pr-3 rounded-lg border text-xs focus:outline-none"
+                  style={{
+                    backgroundColor: bookTheme.backgroundColor,
+                    borderColor: `color-mix(in srgb, ${chromeBorderColor} 65%, transparent)`,
+                    color: bookTheme.textColor,
+                  }}
+                />
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <div
-                  className="flex items-center p-0.5 rounded-lg bg-[#E6D6B8] border border-[#C9B38C]"
-                  role="group"
-                  aria-label="Kiểu chữ đọc Sử tộc"
-                >
-                  {(
-                    [
-                      { id: 'serif', label: 'Chữ sách cổ' },
-                      { id: 'sans', label: 'Nét thẳng' },
-                    ] as const
-                  ).map((opt) => (
+              {sections.length > 1 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
+                  <button
+                    type="button"
+                    onClick={() => setSectionFilter('ALL')}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer border"
+                    style={
+                      sectionFilter === 'ALL'
+                        ? {
+                            backgroundColor: bookTheme.primaryColor,
+                            borderColor: bookTheme.primaryColor,
+                            color: '#FFFFFF',
+                          }
+                        : {
+                            backgroundColor: bookTheme.backgroundColor,
+                            borderColor: `color-mix(in srgb, ${chromeBorderColor} 60%, transparent)`,
+                            color: bookTheme.textColor,
+                          }
+                    }
+                  >
+                    Tất cả
+                  </button>
+                  {sections.map((sec) => (
                     <button
-                      key={opt.id}
+                      key={sec}
                       type="button"
-                      onClick={() => setFontFamily(opt.id)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                        fontFamily === opt.id
-                          ? 'bg-[#FBF6EC] text-[#8C1D18] font-semibold shadow-2xs'
-                          : 'text-[#5B4433]'
-                      }`}
+                      onClick={() => setSectionFilter(sec)}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer border"
+                      style={
+                        sectionFilter === sec
+                          ? {
+                              backgroundColor: bookTheme.primaryColor,
+                              borderColor: bookTheme.primaryColor,
+                              color: '#FFFFFF',
+                            }
+                          : {
+                              backgroundColor: bookTheme.backgroundColor,
+                              borderColor: `color-mix(in srgb, ${chromeBorderColor} 60%, transparent)`,
+                              color: bookTheme.textColor,
+                            }
+                      }
                     >
-                      {opt.label}
+                      {formatSectionLabel(sec)}
                     </button>
                   ))}
                 </div>
+              )}
 
-                <div
-                  className="flex items-center p-0.5 rounded-lg bg-[#E6D6B8] border border-[#C9B38C]"
-                  role="group"
-                  aria-label="Cỡ chữ đọc lịch sử"
+              {/* Quick chapter dropdown when TOC is hidden so focus-reading mode stays navigable */}
+              {bookTheme.tocLayout === 'hidden' && visibleChapters.length > 1 && (
+                <select
+                  aria-label="Chọn nhanh chương Sử tộc"
+                  value={activeChapter?.id ?? ''}
+                  onChange={(e) => {
+                    setSelectedId(e.target.value);
+                    setChapterPageIdx(0);
+                    setConfirmDeleteId(null);
+                    articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className="min-h-[34px] px-2.5 rounded-lg border text-xs font-medium max-w-[220px] sm:ml-auto cursor-pointer"
+                  style={{
+                    backgroundColor: bookTheme.backgroundColor,
+                    borderColor: `color-mix(in srgb, ${chromeBorderColor} 65%, transparent)`,
+                    color: bookTheme.textColor,
+                  }}
                 >
-                  {(
-                    [
-                      { id: 'sm', label: 'A-' },
-                      { id: 'md', label: 'A' },
-                      { id: 'lg', label: 'A+' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setFontSize(opt.id)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                        fontSize === opt.id
-                          ? 'bg-[#FBF6EC] text-[#8C1D18] font-semibold shadow-2xs'
-                          : 'text-[#5B4433]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
+                  {visibleChapters.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {bookTheme.showTocChapterNumbers
+                        ? `Chương ${String(ch.order).padStart(2, '0')} · ${ch.title}`
+                        : ch.title}
+                    </option>
                   ))}
-                </div>
-              </div>
+                </select>
+              )}
             </div>
 
             {statusMsg && (
               <div
                 role="status"
-                className="mx-4 sm:mx-6 mt-3 rounded-lg border border-[#9A6F26]/40 bg-[#FBF6EC] px-4 py-2 text-xs font-medium text-[#3D2618]"
+                className="no-print mx-4 sm:mx-6 mt-3 rounded-lg border border-[#9A6F26]/40 bg-[#FBF6EC] px-4 py-2 text-xs font-medium text-[#3D2618]"
               >
                 {statusMsg}
               </div>
@@ -1519,138 +1686,355 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                 </div>
               </form>
             ) : (
-              <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-12 bg-[#F4EBDA]">
-                {/* Collapsible Mobile Table of Contents + Fixed Antique Parchment TOC on Desktop */}
-                <nav
-                  aria-label="Mục lục lịch sử dòng họ"
-                  className="md:col-span-4 border-b md:border-b-0 md:border-r border-[#C9B38C] bg-[#EFE5D1] p-3.5 sm:p-5 space-y-2.5"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setMobileTocOpen((o) => !o)}
-                    aria-expanded={mobileTocOpen}
-                    className="w-full md:cursor-default flex items-center justify-between gap-2 text-left"
+              <div
+                className={`flex-1 overflow-y-auto ${
+                  bookTheme.tocLayout === 'sidebar'
+                    ? 'grid grid-cols-1 md:grid-cols-12'
+                    : 'flex flex-col'
+                }`}
+                style={{ backgroundColor: backdropBg }}
+              >
+                {/* TOC MODE 1: SIDEBAR (Collapsible on Mobile PWA, Side Column on Desktop PC) */}
+                {bookTheme.tocLayout === 'sidebar' && (
+                  <nav
+                    aria-label="Mục lục lịch sử dòng họ"
+                    className="no-print md:col-span-4 border-b md:border-b-0 md:border-r p-3.5 sm:p-5 space-y-2.5"
+                    style={{
+                      backgroundColor: tocBg,
+                      borderColor: `color-mix(in srgb, ${chromeBorderColor} 55%, transparent)`,
+                    }}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <BookOpen className="w-4 h-4 text-[#8C1D18] shrink-0" aria-hidden="true" />
-                      <span className="font-serif text-sm font-bold text-[#3D2618] uppercase tracking-wider truncate">
-                        Mục lục Sử tộc ({visibleChapters.length})
+                    <button
+                      type="button"
+                      onClick={() => setMobileTocOpen((o) => !o)}
+                      aria-expanded={mobileTocOpen}
+                      className="w-full md:cursor-default flex items-center justify-between gap-2 text-left"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <BookOpen
+                          className="w-4 h-4 shrink-0"
+                          style={{ color: bookTheme.primaryColor }}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className="font-serif text-sm font-bold uppercase tracking-wider truncate"
+                          style={{ color: bookTheme.textColor }}
+                        >
+                          Mục lục Sử tộc ({visibleChapters.length})
+                        </span>
+                      </div>
+                      <span
+                        className="md:hidden inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+                        style={{ color: bookTheme.primaryColor }}
+                      >
+                        <span>{mobileTocOpen ? 'Thu gọn' : 'Chọn chương'}</span>
+                        {mobileTocOpen ? (
+                          <ChevronUp className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" aria-hidden="true" />
+                        )}
                       </span>
-                    </div>
-                    <span className="md:hidden inline-flex items-center gap-1 text-xs font-medium text-[#8C1D18] shrink-0">
-                      <span>{mobileTocOpen ? 'Thu gọn' : 'Chọn chương'}</span>
-                      {mobileTocOpen ? (
-                        <ChevronUp className="w-4 h-4" aria-hidden="true" />
-                      ) : (
-                        <ChevronDown className="w-4 h-4" aria-hidden="true" />
-                      )}
-                    </span>
-                  </button>
+                    </button>
 
-                  {/* Current chapter summary pill on mobile when TOC is collapsed */}
-                  {!mobileTocOpen && activeChapter && (
-                    <p className="md:hidden text-xs text-[#5B4433] truncate pl-6">
-                      Đang đọc: <strong className="text-[#3D2618]">{activeChapter.title}</strong>
-                    </p>
-                  )}
-
-                  <div className={`${mobileTocOpen ? 'block' : 'hidden'} md:block space-y-1.5 pt-1`}>
-                    {visibleChapters.length === 0 ? (
-                      <p className="text-xs text-[#6D5442] py-4">
-                        Không tìm thấy mục nào khớp từ khóa &ldquo;{search}&rdquo;.
+                    {!mobileTocOpen && activeChapter && (
+                      <p
+                        className="md:hidden text-xs truncate pl-6"
+                        style={{ color: bookTheme.mutedTextColor }}
+                      >
+                        Đang đọc:{' '}
+                        <strong style={{ color: bookTheme.textColor }}>
+                          {activeChapter.title}
+                        </strong>
                       </p>
-                    ) : (
-                      visibleChapters.map((ch) => {
-                        const isSelected = activeChapter?.id === ch.id;
-                        return (
-                          <button
-                            key={ch.id}
-                            type="button"
-                            onClick={() => {
-                              setSelectedId(ch.id);
-                              setChapterPageIdx(0);
-                              setConfirmDeleteId(null);
-                              setMobileTocOpen(false);
-                              articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                            }}
-                            className={`w-full text-left p-3 rounded-lg border transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'bg-[#FBF6EC] border-[#8C1D18]/65 shadow-2xs text-[#261810]'
-                                : 'bg-[#F6EFE2]/65 border-[#D8C5A2]/70 hover:bg-[#FBF6EC] text-[#4E3929]'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
-                              <span
-                                className={`font-semibold uppercase tracking-wide ${
-                                  isSelected ? 'text-[#8C1D18]' : 'text-[#8A6220]'
-                                }`}
-                              >
-                                Chương {String(ch.order).padStart(2, '0')} ·{' '}
-                                {ch.section ? formatSectionLabel(ch.section) : ch.period ?? ''}
-                              </span>
-                            </div>
-                            <p
-                              className={`font-serif text-[15px] mt-0.5 leading-snug ${
-                                isSelected ? 'font-bold text-[#2A190F]' : 'font-semibold text-[#3D2618]'
-                              }`}
-                            >
-                              {ch.title}
-                            </p>
-                          </button>
-                        );
-                      })
                     )}
-                  </div>
-                </nav>
 
-                {/* Solemn Archival Book Page Canvas with Subtle Dong Son / Lotus / Crane Watermarks */}
+                    <div
+                      className={`${mobileTocOpen ? 'block' : 'hidden'} md:block pt-1 ${
+                        bookTheme.tocStyle === 'classic-list' ? 'divide-y' : 'space-y-1.5'
+                      }`}
+                      style={
+                        bookTheme.tocStyle === 'classic-list'
+                          ? {
+                              borderColor: `color-mix(in srgb, ${chromeBorderColor} 45%, transparent)`,
+                            }
+                          : undefined
+                      }
+                    >
+                      {visibleChapters.length === 0 ? (
+                        <p className="text-xs py-4" style={{ color: bookTheme.mutedTextColor }}>
+                          Không tìm thấy mục nào khớp từ khóa &ldquo;{search}&rdquo;.
+                        </p>
+                      ) : (
+                        visibleChapters.map((ch) => {
+                          const isSelected = activeChapter?.id === ch.id;
+                          const itemClasses =
+                            bookTheme.tocStyle === 'cards'
+                              ? 'w-full text-left p-3 rounded-lg border transition-colors cursor-pointer'
+                              : bookTheme.tocStyle === 'classic-list'
+                                ? 'w-full text-left py-2.5 px-2.5 border-l-2 transition-colors cursor-pointer'
+                                : 'w-full text-left py-2 px-2.5 rounded-lg transition-colors cursor-pointer';
+
+                          const itemStyle: React.CSSProperties =
+                            bookTheme.tocStyle === 'cards'
+                              ? isSelected
+                                ? {
+                                    backgroundColor: bookTheme.backgroundColor,
+                                    borderColor: bookTheme.primaryColor,
+                                    color: bookTheme.textColor,
+                                  }
+                                : {
+                                    backgroundColor: `color-mix(in srgb, ${bookTheme.backgroundColor} 65%, transparent)`,
+                                    borderColor: `color-mix(in srgb, ${chromeBorderColor} 55%, transparent)`,
+                                    color: bookTheme.textColor,
+                                  }
+                              : bookTheme.tocStyle === 'classic-list'
+                                ? isSelected
+                                  ? {
+                                      backgroundColor: `color-mix(in srgb, ${bookTheme.backgroundColor} 80%, transparent)`,
+                                      borderLeftColor: bookTheme.primaryColor,
+                                      color: bookTheme.textColor,
+                                    }
+                                  : {
+                                      borderLeftColor: 'transparent',
+                                      color: bookTheme.textColor,
+                                    }
+                                : isSelected
+                                  ? {
+                                      backgroundColor: `color-mix(in srgb, ${bookTheme.primaryColor} 12%, transparent)`,
+                                      color: bookTheme.primaryColor,
+                                    }
+                                  : {
+                                      color: bookTheme.textColor,
+                                    };
+
+                          return (
+                            <button
+                              key={ch.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedId(ch.id);
+                                setChapterPageIdx(0);
+                                setConfirmDeleteId(null);
+                                setMobileTocOpen(false);
+                                articleTopRef.current?.scrollIntoView({
+                                  behavior: 'smooth',
+                                  block: 'start',
+                                });
+                              }}
+                              className={itemClasses}
+                              style={itemStyle}
+                            >
+                              {(bookTheme.showTocChapterNumbers || ch.section || ch.period) && (
+                                <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                                  <span
+                                    className="font-semibold uppercase tracking-wide truncate"
+                                    style={{
+                                      color: isSelected
+                                        ? bookTheme.primaryColor
+                                        : bookTheme.mutedTextColor,
+                                    }}
+                                  >
+                                    {[
+                                      bookTheme.showTocChapterNumbers
+                                        ? `Chương ${String(ch.order).padStart(2, '0')}`
+                                        : null,
+                                      ch.section ? formatSectionLabel(ch.section) : ch.period ?? null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </span>
+                                </div>
+                              )}
+                              <p
+                                className={`font-serif text-[15px] mt-0.5 leading-snug ${
+                                  isSelected ? 'font-bold' : 'font-semibold'
+                                }`}
+                                style={{
+                                  color:
+                                    bookTheme.tocStyle === 'minimal' && isSelected
+                                      ? bookTheme.primaryColor
+                                      : bookTheme.textColor,
+                                }}
+                              >
+                                {ch.title}
+                              </p>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </nav>
+                )}
+
+                {/* TOC MODE 2: TOP-BAR (Horizontal Compact Strip above Full-Width Book Page) */}
+                {bookTheme.tocLayout === 'top-bar' && visibleChapters.length > 0 && (
+                  <nav
+                    aria-label="Mục lục ngang Sử tộc"
+                    className="no-print px-3.5 sm:px-6 py-2.5 border-b flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0"
+                    style={{
+                      backgroundColor: tocBg,
+                      borderColor: `color-mix(in srgb, ${chromeBorderColor} 55%, transparent)`,
+                    }}
+                  >
+                    {visibleChapters.map((ch) => {
+                      const isSelected = activeChapter?.id === ch.id;
+                      return (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedId(ch.id);
+                            setChapterPageIdx(0);
+                            setConfirmDeleteId(null);
+                            articleTopRef.current?.scrollIntoView({
+                              behavior: 'smooth',
+                              block: 'start',
+                            });
+                          }}
+                          className={`shrink-0 px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                            bookTheme.tocStyle === 'classic-list'
+                              ? 'border-b-2 rounded-none'
+                              : bookTheme.tocStyle === 'minimal'
+                                ? 'rounded-md'
+                                : 'rounded-lg border'
+                          }`}
+                          style={
+                            isSelected
+                              ? bookTheme.tocStyle === 'classic-list'
+                                ? {
+                                    borderBottomColor: bookTheme.primaryColor,
+                                    color: bookTheme.primaryColor,
+                                  }
+                                : {
+                                    backgroundColor: bookTheme.primaryColor,
+                                    borderColor: bookTheme.primaryColor,
+                                    color: '#FFFFFF',
+                                  }
+                              : {
+                                  backgroundColor:
+                                    bookTheme.tocStyle === 'cards'
+                                      ? bookTheme.backgroundColor
+                                      : 'transparent',
+                                  borderColor:
+                                    bookTheme.tocStyle === 'cards'
+                                      ? `color-mix(in srgb, ${chromeBorderColor} 60%, transparent)`
+                                      : 'transparent',
+                                  color: bookTheme.textColor,
+                                }
+                          }
+                        >
+                          {bookTheme.showTocChapterNumbers
+                            ? `Ch.${String(ch.order).padStart(2, '0')} · `
+                            : ''}
+                          {ch.title}
+                        </button>
+                      );
+                    })}
+                  </nav>
+                )}
+
+                {/* Dynamic Archival Book Page Canvas (Live Preview + Print-Exact) */}
                 <article
                   ref={articleTopRef}
-                  className="md:col-span-8 p-3.5 sm:p-6 lg:p-8 bg-[#F4EBDA]"
+                  className={`chronicle-print-article p-3 sm:p-6 lg:p-8 ${
+                    bookTheme.tocLayout === 'sidebar'
+                      ? 'md:col-span-8'
+                      : 'w-full max-w-4xl mx-auto'
+                  }`}
+                  style={{ backgroundColor: backdropBg }}
                 >
-                  <div className="relative rounded-xl border-2 border-[#C9B38C] bg-[#FBF6EC] p-1.5 sm:p-2 shadow-sm overflow-hidden">
-                    {/* Inner Double-Hairline Traditional Book Frame */}
-                    <div className="relative rounded-lg border border-[#DFCFAF] px-4 py-5 sm:px-8 sm:py-7 space-y-6 overflow-hidden">
-                      {/* Static Subtle Watermarks (3%–5% opacity, zero animation) */}
-                      <DongSonDrumWatermark className="w-[340px] h-[340px] sm:w-[440px] sm:h-[440px] text-[#8A6220] opacity-[0.045] absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" />
-                      <CraneCornerMotif className="w-24 h-12 text-[#8A6220] opacity-[0.12] absolute top-2 left-2 hidden sm:block" />
-                      <CraneCornerMotif
-                        flip
-                        className="w-24 h-12 text-[#8A6220] opacity-[0.12] absolute top-2 right-2 hidden sm:block"
-                      />
+                  <div
+                    className="chronicle-book-page relative rounded-xl shadow-sm overflow-hidden transition-colors duration-200"
+                    style={{
+                      ...bookCssVars,
+                      backgroundColor: bookTheme.backgroundColor,
+                      color: bookTheme.textColor,
+                      fontFamily: bookTypography.bodyFontFamily,
+                    }}
+                  >
+                    {/* Procedural Paper Grain Texture (Inline SVG, toggleable) */}
+                    <ChroniclePaperTexture enabled={bookTheme.paperTexture} />
 
-                      {/* Cover Scroll Illustration framed in antique bronze */}
-                      <div className="relative rounded-lg overflow-hidden border border-[#C9B38C] aspect-16/7 bg-[#E8DBC2] shadow-2xs">
-                        <img
-                          src={activeCoverAndBody.coverUrl || CHRONICLE_IMG}
-                          alt={
-                            activeChapter
-                              ? `Minh họa chương ${activeChapter.title}`
-                              : 'Tư liệu gia phả cổ giấy dó và ấn triện dòng họ Đinh Xuân'
-                          }
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover sepia-[0.12]"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-[#2A190F]/35 via-transparent to-transparent pointer-events-none" />
-                      </div>
+                    {/* Center Watermark Layer (100% Inline SVG, 2%–40% Opacity & Scale) */}
+                    <ChronicleWatermark
+                      type={bookTheme.watermarkType}
+                      color={bookTheme.accentColor}
+                      opacity={bookTheme.watermarkOpacity}
+                      scale={bookTheme.watermarkScale}
+                    />
+
+                    {/* Dynamic Page Border Frame (100% Inline SVG, 7 Styles) */}
+                    <ChroniclePageBorder
+                      styleType={bookTheme.borderStyle}
+                      color={bookTheme.borderColor}
+                      thickness={bookTheme.borderThickness}
+                      opacity={bookTheme.borderOpacity}
+                    />
+
+                    {/* Inner Book Content Padding */}
+                    <div
+                      className={`relative z-10 space-y-6 ${
+                        bookTheme.borderStyle === 'none'
+                          ? 'px-5 py-6 sm:px-10 sm:py-9'
+                          : 'px-6 py-8 sm:px-12 sm:py-11'
+                      }`}
+                    >
+                      {/* Optional Cover Scroll Illustration framed in current theme border color */}
+                      {bookTheme.showCoverBanner && (
+                        <div
+                          className="relative rounded-lg overflow-hidden border aspect-16/7 shadow-2xs"
+                          style={{
+                            borderColor:
+                              'color-mix(in srgb, var(--chronicle-border, #C9B38C) 75%, transparent)',
+                            backgroundColor: 'var(--chronicle-surface, #E8DBC2)',
+                          }}
+                        >
+                          <img
+                            src={activeCoverAndBody.coverUrl || CHRONICLE_IMG}
+                            alt={
+                              activeChapter
+                                ? `Minh họa chương ${activeChapter.title}`
+                                : 'Tư liệu gia phả cổ giấy dó và ấn triện dòng họ Đinh Xuân'
+                            }
+                            referrerPolicy="no-referrer"
+                            className={`w-full h-full object-cover ${
+                              bookTheme.presetId === 'thanh-lich' ? '' : 'sepia-[0.12]'
+                            }`}
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-[#2A190F]/35 via-transparent to-transparent pointer-events-none" />
+                        </div>
+                      )}
 
                       {activeChapter && (
                         <div className="relative space-y-5 max-w-[68ch] mx-auto">
                           {/* Chapter Header Metadata & Actions */}
                           <div className="flex flex-wrap items-center justify-between gap-2.5">
                             <div className="flex flex-wrap items-center gap-2">
-                              <VermilionSealMark
-                                label={`Chương ${String(activeChapter.order).padStart(2, '0')}`}
-                              />
-                              <p className="text-xs font-medium text-[#7C5720]">
+                              {bookTheme.showSealMark && (
+                                <VermilionSealMark
+                                  label={`Chương ${String(activeChapter.order).padStart(2, '0')}`}
+                                  className="border-current"
+                                />
+                              )}
+                              <p
+                                className="text-xs font-medium"
+                                style={{ color: 'var(--chronicle-muted, #7C5720)' }}
+                              >
                                 {[
+                                  !bookTheme.showSealMark
+                                    ? `Chương ${String(activeChapter.order).padStart(2, '0')}`
+                                    : null,
                                   activeChapter.section
                                     ? formatSectionLabel(activeChapter.section)
                                     : null,
                                   activeChapter.period,
                                   activeChapter.updatedLabel,
-                                  activePages.length > 1
-                                    ? `Trang ${safePageIdx + 1}/${activePages.length}`
+                                  bookTheme.paginationMode === 'paged' && activePages.length > 1
+                                    ? formatChroniclePageLabel(
+                                        safePageIdx + 1,
+                                        activePages.length,
+                                        bookTheme.pageNumberStyle
+                                      )
                                     : null,
                                 ]
                                   .filter(Boolean)
@@ -1658,18 +2042,32 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                               </p>
                             </div>
 
-                            <div className="flex items-center gap-1.5">
+                            <div className="no-print flex items-center gap-1.5">
                               <button
                                 type="button"
                                 onClick={handleCopyZalo}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#C9B38C] bg-[#F6EFE2] text-xs font-medium text-[#3D2618] hover:bg-[#EFE4CE] cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer hover:opacity-90"
+                                style={{
+                                  borderColor:
+                                    'color-mix(in srgb, var(--chronicle-border, #C9B38C) 75%, transparent)',
+                                  backgroundColor: 'var(--chronicle-surface, #F6EFE2)',
+                                  color: 'var(--chronicle-text, #3D2618)',
+                                }}
                               >
                                 {copiedZalo ? (
-                                  <Check className="w-3.5 h-3.5 text-[#8C1D18]" aria-hidden="true" />
+                                  <Check
+                                    className="w-3.5 h-3.5"
+                                    style={{ color: 'var(--chronicle-primary, #8C1D18)' }}
+                                    aria-hidden="true"
+                                  />
                                 ) : (
-                                  <Copy className="w-3.5 h-3.5 text-[#8C1D18]" aria-hidden="true" />
+                                  <Copy
+                                    className="w-3.5 h-3.5"
+                                    style={{ color: 'var(--chronicle-primary, #8C1D18)' }}
+                                    aria-hidden="true"
+                                  />
                                 )}
-                                <span>{copiedZalo ? 'Đã sao chép Zalo' : 'Sao chép Zalo'}</span>
+                                <span>{copiedZalo ? 'Đã sao chép' : 'Zalo'}</span>
                               </button>
 
                               {canManage && onSaveChapter && (
@@ -1677,7 +2075,13 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                                   type="button"
                                   onClick={() => openEditForm(activeChapter)}
                                   aria-label={`Sửa chương ${activeChapter.title}`}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#C9B38C] bg-[#F6EFE2] text-xs font-medium text-[#3D2618] hover:bg-[#EFE4CE] cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer hover:opacity-90"
+                                  style={{
+                                    borderColor:
+                                      'color-mix(in srgb, var(--chronicle-border, #C9B38C) 75%, transparent)',
+                                    backgroundColor: 'var(--chronicle-surface, #F6EFE2)',
+                                    color: 'var(--chronicle-text, #3D2618)',
+                                  }}
                                 >
                                   <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                                   <span className="hidden sm:inline">Sửa</span>
@@ -1711,61 +2115,156 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                             </div>
                           </div>
 
-                          {/* Solemn Chapter Title */}
-                          <header className="text-center space-y-2.5 pt-1">
-                            <h3 className="font-serif text-2xl sm:text-3xl font-bold text-[#2A190F] leading-snug tracking-tight">
+                          {/* Solemn Chapter Title (Align, Scale & Calligraphic Font) */}
+                          <header
+                            className={`space-y-2.5 pt-1 ${
+                              bookTheme.titleAlign === 'left' ? 'text-left' : 'text-center'
+                            }`}
+                          >
+                            <h3
+                              className={`font-bold tracking-tight ${bookTypography.titleSizeClass}`}
+                              style={{
+                                fontFamily: bookTypography.headingFontFamily,
+                                color: bookTheme.primaryColor,
+                              }}
+                            >
                               {activeChapter.title}
                             </h3>
-                            <AntiqueLotusDivider className="max-w-xs mx-auto" />
+                            <ChronicleThemedDivider
+                              borderStyle={bookTheme.borderStyle}
+                              accentColor={bookTheme.accentColor}
+                              primaryColor={bookTheme.primaryColor}
+                              className={`max-w-xs ${
+                                bookTheme.titleAlign === 'left' ? 'mr-auto' : 'mx-auto'
+                              }`}
+                            />
                           </header>
 
-                          {activeChapter.summary && safePageIdx === 0 && (
-                            <p className="text-sm italic text-[#5B4433] bg-[#F4EBDA]/80 border-y border-[#D8C5A2] px-4 py-3 text-center leading-relaxed">
-                              {activeChapter.summary}
-                            </p>
-                          )}
+                          {activeChapter.summary &&
+                            (bookTheme.paginationMode === 'scroll' || safePageIdx === 0) && (
+                              <p
+                                className={`text-sm italic border-y px-4 py-3 leading-relaxed ${
+                                  bookTheme.titleAlign === 'left' ? 'text-left' : 'text-center'
+                                }`}
+                                style={{
+                                  color: 'var(--chronicle-muted, #5B4433)',
+                                  backgroundColor:
+                                    'color-mix(in srgb, var(--chronicle-surface, #F4EBDA) 78%, transparent)',
+                                  borderColor:
+                                    'color-mix(in srgb, var(--chronicle-border, #D8C5A2) 65%, transparent)',
+                                }}
+                              >
+                                {activeChapter.summary}
+                              </p>
+                            )}
 
-                          {/* Book Page Prose Body */}
+                          {/* Book Page Prose Body (Paged or Continuous Scroll) */}
                           <div
-                            className={`space-y-4 text-[#261810] ${proseFontClass} ${proseSize}`}
+                            className={`space-y-4 ${proseFontClass} ${proseSize}`}
+                            style={{
+                              fontFamily: bookTypography.bodyFontFamily,
+                              color: bookTheme.textColor,
+                            }}
                           >
-                            {renderChronicleBlocks(currentPageBlocks, safePageIdx === 0)}
+                            {renderChronicleBlocks(
+                              bookTheme.paginationMode === 'scroll'
+                                ? activeBlocks
+                                : currentPageBlocks,
+                              bookTheme.showDropCap &&
+                                (bookTheme.paginationMode === 'scroll' || safePageIdx === 0)
+                            )}
                           </div>
 
-                          <AntiqueLotusDivider className="pt-2" />
+                          <ChronicleThemedDivider
+                            borderStyle={bookTheme.borderStyle}
+                            accentColor={bookTheme.accentColor}
+                            primaryColor={bookTheme.primaryColor}
+                            className="pt-2"
+                          />
 
-                          {/* Book-Page Pagination inside Chapter */}
-                          {activePages.length > 1 && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F4EBDA] px-3.5 py-2.5 rounded-lg border border-[#C9B38C]">
+                          {/* Archival Book Page Footer Number (Visible on Screen & Print) */}
+                          {bookTheme.showPageFooterNumber && (
+                            <div
+                              className="text-center text-xs tracking-widest uppercase tabular-nums pt-0.5"
+                              style={{
+                                fontFamily: bookTypography.headingFontFamily,
+                                color: 'var(--chronicle-muted, #7C5720)',
+                              }}
+                            >
+                              —{' '}
+                              {bookTheme.paginationMode === 'paged'
+                                ? formatChroniclePageLabel(
+                                    safePageIdx + 1,
+                                    Math.max(1, activePages.length),
+                                    bookTheme.pageNumberStyle
+                                  )
+                                : `Chương ${String(activeChapter.order).padStart(2, '0')} · Toàn văn`}{' '}
+                              —
+                            </div>
+                          )}
+
+                          {/* Book-Page Pagination inside Chapter (Only in 'paged' mode) */}
+                          {bookTheme.paginationMode === 'paged' && activePages.length > 1 && (
+                            <div
+                              className="no-print flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border"
+                              style={{
+                                backgroundColor: 'var(--chronicle-surface, #F4EBDA)',
+                                borderColor:
+                                  'color-mix(in srgb, var(--chronicle-border, #C9B38C) 70%, transparent)',
+                              }}
+                            >
                               <button
                                 type="button"
                                 disabled={safePageIdx <= 0}
                                 onClick={() => {
                                   setChapterPageIdx((p) => Math.max(0, p - 1));
-                                  articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                  articleTopRef.current?.scrollIntoView({
+                                    behavior: 'smooth',
+                                    block: 'start',
+                                  });
                                 }}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#C9B38C] bg-[#FBF6EC] text-xs font-semibold text-[#3D2618] hover:bg-[#EFE4CE] disabled:opacity-40 cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--chronicle-bg, #FBF6EC)',
+                                  borderColor:
+                                    'color-mix(in srgb, var(--chronicle-border, #C9B38C) 75%, transparent)',
+                                  color: 'var(--chronicle-text, #3D2618)',
+                                }}
                               >
                                 <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>Trang trước</span>
+                                <span className="hidden sm:inline">Trang trước</span>
+                                <span className="sm:hidden">Trước</span>
                               </button>
 
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-1 flex-wrap justify-center">
                                 {activePages.map((_, pIdx) => (
                                   <button
                                     key={pIdx}
                                     type="button"
                                     onClick={() => {
                                       setChapterPageIdx(pIdx);
-                                      articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                      articleTopRef.current?.scrollIntoView({
+                                        behavior: 'smooth',
+                                        block: 'start',
+                                      });
                                     }}
-                                    className={`min-w-[30px] h-[30px] rounded-md text-xs font-mono font-semibold cursor-pointer ${
+                                    className="min-w-[30px] px-2 h-[30px] rounded-md text-xs font-serif font-semibold cursor-pointer border"
+                                    style={
                                       pIdx === safePageIdx
-                                        ? 'bg-[#8C1D18] text-[#FBF6EC]'
-                                        : 'bg-[#FBF6EC] border border-[#C9B38C] text-[#3D2618] hover:bg-[#EFE4CE]'
-                                    }`}
+                                        ? {
+                                            backgroundColor: bookTheme.primaryColor,
+                                            borderColor: bookTheme.primaryColor,
+                                            color: '#FFFFFF',
+                                          }
+                                        : {
+                                            backgroundColor: bookTheme.backgroundColor,
+                                            borderColor:
+                                              'color-mix(in srgb, var(--chronicle-border, #C9B38C) 75%, transparent)',
+                                            color: bookTheme.textColor,
+                                          }
+                                    }
                                   >
-                                    {pIdx + 1}
+                                    {formatChroniclePageNumber(pIdx + 1, bookTheme.pageNumberStyle)}
                                   </button>
                                 ))}
                               </div>
@@ -1775,11 +2274,21 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                                 disabled={safePageIdx >= activePages.length - 1}
                                 onClick={() => {
                                   setChapterPageIdx((p) => Math.min(activePages.length - 1, p + 1));
-                                  articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                  articleTopRef.current?.scrollIntoView({
+                                    behavior: 'smooth',
+                                    block: 'start',
+                                  });
                                 }}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#C9B38C] bg-[#FBF6EC] text-xs font-semibold text-[#3D2618] hover:bg-[#EFE4CE] disabled:opacity-40 cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--chronicle-bg, #FBF6EC)',
+                                  borderColor:
+                                    'color-mix(in srgb, var(--chronicle-border, #C9B38C) 75%, transparent)',
+                                  color: 'var(--chronicle-text, #3D2618)',
+                                }}
                               >
-                                <span>Trang sau</span>
+                                <span className="hidden sm:inline">Trang sau</span>
+                                <span className="sm:hidden">Sau</span>
                                 <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             </div>
@@ -1787,7 +2296,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
 
                           {/* Previous / Next Chapter Navigation */}
                           {visibleChapters.length > 1 && (
-                            <div className="pt-2 flex items-center justify-between gap-3">
+                            <div className="no-print pt-2 flex items-center justify-between gap-2 sm:gap-3">
                               <button
                                 type="button"
                                 disabled={activeIndex <= 0}
@@ -1796,16 +2305,28 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                                   if (prev) {
                                     setSelectedId(prev.id);
                                     setChapterPageIdx(0);
-                                    articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                    articleTopRef.current?.scrollIntoView({
+                                      behavior: 'smooth',
+                                      block: 'start',
+                                    });
                                   }
                                 }}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#C9B38C] bg-[#F6EFE2] text-xs font-semibold text-[#3D2618] hover:bg-[#EFE4CE] disabled:opacity-40 cursor-pointer"
+                                className="inline-flex items-center gap-1 sm:gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--chronicle-surface, #F6EFE2)',
+                                  borderColor:
+                                    'color-mix(in srgb, var(--chronicle-border, #C9B38C) 75%, transparent)',
+                                  color: 'var(--chronicle-text, #3D2618)',
+                                }}
                               >
                                 <ChevronLeft className="w-4 h-4" aria-hidden="true" />
                                 <span>Chương trước</span>
                               </button>
-                              <span className="font-serif text-xs font-semibold text-[#7C5720] tabular-nums">
-                                Chương {activeIndex + 1} / {visibleChapters.length}
+                              <span
+                                className="font-serif text-xs font-semibold tabular-nums"
+                                style={{ color: 'var(--chronicle-muted, #7C5720)' }}
+                              >
+                                {activeIndex + 1} / {visibleChapters.length}
                               </span>
                               <button
                                 type="button"
@@ -1815,10 +2336,19 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                                   if (next) {
                                     setSelectedId(next.id);
                                     setChapterPageIdx(0);
-                                    articleTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                    articleTopRef.current?.scrollIntoView({
+                                      behavior: 'smooth',
+                                      block: 'start',
+                                    });
                                   }
                                 }}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#C9B38C] bg-[#F6EFE2] text-xs font-semibold text-[#3D2618] hover:bg-[#EFE4CE] disabled:opacity-40 cursor-pointer"
+                                className="inline-flex items-center gap-1 sm:gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--chronicle-surface, #F6EFE2)',
+                                  borderColor:
+                                    'color-mix(in srgb, var(--chronicle-border, #C9B38C) 75%, transparent)',
+                                  color: 'var(--chronicle-text, #3D2618)',
+                                }}
                               >
                                 <span>Chương tiếp</span>
                                 <ChevronRight className="w-4 h-4" aria-hidden="true" />
@@ -1835,6 +2365,20 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
           </>
         )}
       </div>
+
+      {/* Independent Theme & Layout Customizer Drawer / Bottom Sheet */}
+      {activeView === 'chronicle' && (
+        <ThemeCustomizerPanel
+          open={customizerOpen}
+          theme={bookTheme}
+          bookAppliedNotice={bookAppliedNotice}
+          onClose={() => setCustomizerOpen(false)}
+          onApplyPreset={applyBookPreset}
+          onUpdateTheme={updateBookTheme}
+          onResetTheme={resetBookTheme}
+          onApplyToWholeBook={applyToWholeBook}
+        />
+      )}
 
       {imagePickerTarget && (
         <PhotoPickerModal

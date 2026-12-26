@@ -210,12 +210,15 @@ import {
   saveScholarshipAwardToFirestore,
   subscribeClanMessages,
   subscribeInboxThreads,
+  subscribeUserPresence,
   updateInboxThreadInFirestore,
+  upsertUserPresenceToFirestore,
   V54RulesPendingError,
 } from './lib/v54Service';
 import {
   COMMUNITY_SETTINGS_KEY,
   GUEST_AUTO_APPROVE_SETTING_KEY,
+  PRESENCE_HEARTBEAT_INTERVAL_MS,
   getThreadLatestActivityIso,
   isDmThreadParticipant,
   isInboxThreadUnreadForUser,
@@ -227,6 +230,7 @@ import {
   serializeCommunitySettings,
   type CommunityInboxSettings,
   type ThreadReadStateMap,
+  type UserPresenceRecord,
 } from './utils/v54Tools';
 import { buildAlertsBundle, type AlertScope } from './utils/alerts';
 import {
@@ -431,6 +435,7 @@ export default function App() {
   const [verifiedMemberId, setVerifiedMemberId] = useState<string | undefined>(undefined);
   const [ownPhone, setOwnPhone] = useState<string>('');
   const [verificationRequests, setVerificationRequests] = useState<VerificationRequest[]>([]);
+  const [presenceRecords, setPresenceRecords] = useState<UserPresenceRecord[]>([]);
   const [cloudSynced, setCloudSynced] = useState(false);
   const [syncManifest, setSyncManifest] = useState<SyncManifest | null>(() =>
     loadLocal<SyncManifest | null>(STORAGE_SYNC_MANIFEST_KEY, null)
@@ -859,6 +864,58 @@ export default function App() {
     );
     return () => unsubInbox();
   }, [user, canManage]);
+
+  // Real-time User Presence: subscribe for signed-in accounts + quota-friendly 3-min heartbeat
+  useEffect(() => {
+    if (!user) {
+      setPresenceRecords([]);
+      return;
+    }
+
+    const unsubPresence = subscribeUserPresence(
+      (records) => {
+        setPresenceRecords(records);
+      },
+      () => {
+        // Silent fallback if offline or presence rules not yet deployed
+      }
+    );
+
+    const markOnline = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void upsertUserPresenceToFirestore(user.uid, 'online', effectiveVerifiedMemberId);
+    };
+
+    const markOffline = () => {
+      void upsertUserPresenceToFirestore(user.uid, 'offline', effectiveVerifiedMemberId);
+    };
+
+    markOnline();
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void upsertUserPresenceToFirestore(user.uid, 'online', effectiveVerifiedMemberId);
+      }
+    }, PRESENCE_HEARTBEAT_INTERVAL_MS);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        markOnline();
+      } else {
+        markOffline();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', markOffline);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', markOffline);
+      unsubPresence();
+    };
+  }, [user, effectiveVerifiedMemberId]);
 
   const activeMembers = useMemo(() => getActiveMembers(members), [members]);
   const activeMedia = useMemo(() => media.filter((m) => !m.isDeleted), [media]);
@@ -1638,6 +1695,9 @@ export default function App() {
 
   const handleSignOut = async () => {
     try {
+      if (user) {
+        await upsertUserPresenceToFirestore(user.uid, 'offline', effectiveVerifiedMemberId);
+      }
       await signOut(auth);
     } catch (err) {
       reportCloudError('Đăng xuất thất bại', err);
@@ -3703,6 +3763,7 @@ export default function App() {
           inboxThreads={inboxThreads}
           members={activeMembers}
           registeredContacts={registeredChatContacts}
+          presenceRecords={presenceRecords}
           currentIdentity={currentUserIdentity}
           user={user}
           roleTier={roleTier}

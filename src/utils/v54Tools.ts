@@ -890,5 +890,118 @@ export function saveInboxReadMap(identityKey: string | null | undefined, map: Th
   }
 }
 
+/* ============================================================================
+ * 8. REAL-TIME PRESENCE (Đang online / Mới offline / Offline)
+ * ============================================================================ */
+
+export interface UserPresenceRecord {
+  uid: string;
+  memberId?: string;
+  status: 'online' | 'offline';
+  lastSeenAt: string;
+}
+
+export type PresenceTier = 'online' | 'recent' | 'offline';
+
+export interface PresenceDisplay {
+  tier: PresenceTier;
+  label: string;
+  shortLabel: string;
+  lastSeenAt?: string;
+}
+
+export const PRESENCE_ONLINE_WINDOW_MS = 5 * 60 * 1000; // 5 phút
+export const PRESENCE_RECENT_OFFLINE_WINDOW_MS = 60 * 60 * 1000; // 60 phút
+export const PRESENCE_HEARTBEAT_INTERVAL_MS = 3 * 60 * 1000; // 3 phút (tiết kiệm quota)
+
+export function evaluatePresenceRecord(
+  record: UserPresenceRecord | null | undefined,
+  nowMs: number = Date.now()
+): PresenceDisplay {
+  if (!record || !record.lastSeenAt) {
+    return { tier: 'offline', label: 'Offline', shortLabel: 'Offline' };
+  }
+  const seenMs = new Date(record.lastSeenAt).getTime();
+  if (Number.isNaN(seenMs)) {
+    return { tier: 'offline', label: 'Offline', shortLabel: 'Offline' };
+  }
+  const diffMs = Math.max(0, nowMs - seenMs);
+
+  if (record.status === 'online' && diffMs <= PRESENCE_ONLINE_WINDOW_MS) {
+    return {
+      tier: 'online',
+      label: 'Đang online',
+      shortLabel: 'Online',
+      lastSeenAt: record.lastSeenAt,
+    };
+  }
+
+  if (diffMs <= PRESENCE_RECENT_OFFLINE_WINDOW_MS) {
+    const mins = Math.max(1, Math.floor(diffMs / 60_000));
+    return {
+      tier: 'recent',
+      label: mins <= 1 ? 'Mới offline · Vừa xong' : `Mới offline · ${mins} phút trước`,
+      shortLabel: 'Mới offline',
+      lastSeenAt: record.lastSeenAt,
+    };
+  }
+
+  const hours = Math.floor(diffMs / (60 * 60 * 1000));
+  if (hours < 24) {
+    return {
+      tier: 'offline',
+      label: `Offline · ${hours} giờ trước`,
+      shortLabel: 'Offline',
+      lastSeenAt: record.lastSeenAt,
+    };
+  }
+
+  return {
+    tier: 'offline',
+    label: 'Offline',
+    shortLabel: 'Offline',
+    lastSeenAt: record.lastSeenAt,
+  };
+}
+
+export function resolveContactPresence(
+  records: UserPresenceRecord[],
+  target: { uid?: string; linkedUids?: string[]; memberId?: string } | null | undefined,
+  nowMs: number = Date.now()
+): PresenceDisplay {
+  if (!target || records.length === 0) {
+    return { tier: 'offline', label: 'Offline', shortLabel: 'Offline' };
+  }
+  const uidSet = new Set<string>();
+  if (target.uid) uidSet.add(target.uid);
+  for (const u of target.linkedUids ?? []) {
+    if (u) uidSet.add(u);
+  }
+  const memberId = target.memberId?.trim() || '';
+
+  let best: UserPresenceRecord | null = null;
+  let bestMs = -1;
+
+  for (const rec of records) {
+    const matched =
+      (rec.uid && uidSet.has(rec.uid)) ||
+      (memberId !== '' && rec.memberId === memberId);
+    if (!matched) continue;
+    const ms = new Date(rec.lastSeenAt).getTime();
+    const score = Number.isNaN(ms) ? 0 : ms;
+    if (
+      !best ||
+      score > bestMs ||
+      (score === bestMs && rec.status === 'online' && best.status !== 'online')
+    ) {
+      best = rec;
+      bestMs = score;
+    }
+  }
+
+  return evaluatePresenceRecord(best, nowMs);
+}
+
+
 
 

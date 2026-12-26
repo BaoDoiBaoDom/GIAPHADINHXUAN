@@ -105,6 +105,14 @@ function clampInt(val: unknown, min: number, max: number, fallback: number): num
   return Math.min(max, Math.max(min, Math.round(val)));
 }
 
+function sanitizePlausibleMarriageYear(val: unknown): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return 0;
+  const rounded = Math.round(val);
+  const maxYear = new Date().getFullYear() + 1;
+  if (rounded < 1700 || rounded > maxYear) return 0;
+  return rounded;
+}
+
 const VALID_MEDIA_SOURCES = new Set(['drive', 'drive_video', 'r2', 'youtube', 'url']);
 function sanitizeMediaSource(raw: unknown): string {
   const s = String(raw ?? 'url');
@@ -1062,8 +1070,8 @@ export async function saveMarriageToFirestore(marriage: Marriage, uid: string): 
       husbandId: sanitizeId(marriage.husbandId),
       wifeId: sanitizeId(marriage.wifeId),
       status: marriage.status,
-      marriageYear: typeof marriage.marriageYear === 'number' ? marriage.marriageYear : 0,
-      divorceYear: typeof marriage.divorceYear === 'number' ? marriage.divorceYear : 0,
+      marriageYear: sanitizePlausibleMarriageYear(marriage.marriageYear),
+      divorceYear: sanitizePlausibleMarriageYear(marriage.divorceYear),
       order: Math.max(1, Math.round(marriage.order ?? 1)),
       note: clampString(marriage.note, 400),
       visibility: marriage.visibility ?? 'public',
@@ -1138,8 +1146,8 @@ export async function batchImportFullBundleToFirestore(
         husbandId: sanitizeId(mr.husbandId),
         wifeId: sanitizeId(mr.wifeId),
         status: sanitizeMarriageStatus(mr.status),
-        marriageYear: clampInt(mr.marriageYear, 0, 2100, 0),
-        divorceYear: clampInt(mr.divorceYear, 0, 2100, 0),
+        marriageYear: sanitizePlausibleMarriageYear(mr.marriageYear),
+        divorceYear: sanitizePlausibleMarriageYear(mr.divorceYear),
         order: clampInt(mr.order, 1, 20, 1),
         note: clampString(mr.note, 400),
         visibility: mr.visibility === 'private' ? 'private' : 'public',

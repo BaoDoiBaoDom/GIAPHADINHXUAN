@@ -337,8 +337,64 @@ function parseOptionalInt(raw: unknown): number | undefined {
 
 function extractYearFromDate(raw?: string): number | undefined {
   if (!raw) return undefined;
-  const match = raw.match(/\b(1[5-9]\d{2}|20\d{2}|2100)\b/);
+  const match = raw.match(/\b(1[5-9]\d{2}|20\d{2})\b/);
   return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * Safely parses a marriage or divorce year from Google Sheets / JSON v4.2.
+ * Supports pure 4-digit years, dd/mm/yyyy, ISO yyyy-mm-dd, and Excel/Sheets serial numbers,
+ * while strictly rejecting implausible future years (never clamping to 2100).
+ */
+export function parsePlausibleMarriageYear(
+  raw: unknown,
+  nowYear: number = new Date().getFullYear()
+): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const maxYear = nowYear + 1;
+
+  // Numeric cell from Excel/Sheets: either a 4-digit year or an Excel serial date (~1900..2060)
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const rounded = Math.round(raw);
+    if (rounded >= 1700 && rounded <= maxYear) return rounded;
+    if (rounded >= 10000 && rounded <= 65000) {
+      const serialYear = new Date(Date.UTC(1899, 11, 30) + rounded * 86_400_000).getUTCFullYear();
+      if (serialYear >= 1700 && serialYear <= maxYear) return serialYear;
+    }
+    return undefined;
+  }
+
+  const text = String(raw).trim();
+  if (!text) return undefined;
+
+  // Exact 4-digit year
+  if (/^\d{4}$/.test(text)) {
+    const y = Number(text);
+    return y >= 1700 && y <= maxYear ? y : undefined;
+  }
+
+  // ISO yyyy-mm-dd or yyyy/mm/dd or timestamp
+  const iso = text.match(/^(\d{4})[-/.]\d{1,2}[-/.]\d{1,2}/);
+  if (iso) {
+    const y = Number(iso[1]);
+    return y >= 1700 && y <= maxYear ? y : undefined;
+  }
+
+  // Vietnamese dd/mm/yyyy or mm/yyyy
+  const vn = text.match(/(?:^|\D)(\d{1,2})[/.-](\d{4})(?:\D|$)/);
+  if (vn) {
+    const y = Number(vn[2]);
+    return y >= 1700 && y <= maxYear ? y : undefined;
+  }
+
+  // Fallback: extract embedded plausible 4-digit year
+  const embedded = text.match(/\b(1[7-9]\d{2}|20\d{2})\b/);
+  if (embedded) {
+    const y = Number(embedded[1]);
+    return y >= 1700 && y <= maxYear ? y : undefined;
+  }
+
+  return undefined;
 }
 
 function parseDayMonth(raw?: string): { day: number; month: number } {
@@ -813,14 +869,8 @@ export function parseSchemaV42Bundle(rawText: string): FullMigrationReport {
       husbandId,
       wifeId,
       status: parseMarriageStatus(pickField(row, ['TrangThaiHonNhan', 'status'])),
-      marriageYear: (() => {
-        const y = parseOptionalInt(pickField(row, ['NamKetHon', 'marriageYear']));
-        return y !== undefined && y >= 0 && y <= 2100 ? y : undefined;
-      })(),
-      divorceYear: (() => {
-        const y = parseOptionalInt(pickField(row, ['NamLyHon', 'divorceYear']));
-        return y !== undefined && y >= 0 && y <= 2100 ? y : undefined;
-      })(),
+      marriageYear: parsePlausibleMarriageYear(pickField(row, ['NamKetHon', 'marriageYear'])),
+      divorceYear: parsePlausibleMarriageYear(pickField(row, ['NamLyHon', 'divorceYear'])),
       order: Math.min(20, Math.max(1, parseOptionalInt(pickField(row, ['ThuTu', 'order'])) ?? 1)),
       note: clampString(String(pickField(row, ['GhiChu', 'note']) ?? ''), 400) || undefined,
       visibility: 'public',

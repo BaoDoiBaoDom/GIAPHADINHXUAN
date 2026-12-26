@@ -277,6 +277,28 @@ export function planUnlinkParentChild(
   };
 }
 
+export function validateMarriageYears(
+  marriageYear?: number,
+  divorceYear?: number,
+  nowYear: number = new Date().getFullYear()
+): string | null {
+  const maxYear = nowYear + 1;
+  if (marriageYear !== undefined) {
+    if (!Number.isInteger(marriageYear) || marriageYear < 1700 || marriageYear > maxYear) {
+      return `Năm kết hôn (${marriageYear}) không hợp lệ — chỉ chấp nhận từ 1700 đến ${maxYear}.`;
+    }
+  }
+  if (divorceYear !== undefined) {
+    if (!Number.isInteger(divorceYear) || divorceYear < 1700 || divorceYear > maxYear) {
+      return `Năm ly hôn (${divorceYear}) không hợp lệ — chỉ chấp nhận từ 1700 đến ${maxYear}.`;
+    }
+  }
+  if (marriageYear !== undefined && divorceYear !== undefined && divorceYear < marriageYear) {
+    return 'Năm ly hôn không được nhỏ hơn năm kết hôn.';
+  }
+  return null;
+}
+
 /**
  * Atomically links two existing members in a Marriage record and updates BOTH
  * members' `spouseIds` arrays bidirectionally (with direct-bloodline & duplicate checks).
@@ -294,6 +316,17 @@ export function planLinkSpouseMarriage(
     note?: string;
   }
 ): RelationPlanResult {
+  const yearErr = validateMarriageYears(details?.marriageYear, details?.divorceYear);
+  if (yearErr) {
+    return {
+      ok: false,
+      error: yearErr,
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
   const a = members.find((m) => m.id === memberAId && !m.isDeleted);
   const b = members.find((m) => m.id === memberBId && !m.isDeleted);
 
@@ -431,14 +464,11 @@ export function planUpdateSpouseMarriage(
     };
   }
 
-  if (
-    patch.marriageYear &&
-    patch.divorceYear &&
-    patch.divorceYear < patch.marriageYear
-  ) {
+  const yearErr = validateMarriageYears(patch.marriageYear, patch.divorceYear);
+  if (yearErr) {
     return {
       ok: false,
-      error: 'Năm ly hôn không được nhỏ hơn năm kết hôn.',
+      error: yearErr,
       updatedMembers: [],
       upsertedMarriages: [],
       removedMarriageIds: [],

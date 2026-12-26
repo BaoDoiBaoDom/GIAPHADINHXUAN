@@ -9,20 +9,26 @@ import type {
 } from '../types/genealogy';
 import {
   DEFAULT_COMMUNITY_SETTINGS,
+  type UserPresenceRecord,
   aggregateClanGeography,
   buildGoogleMapsSearchUrl,
   buildZaloShareText,
   escapeHtml,
+  evaluatePresenceRecord,
   formatVnd,
   matchVietnamRegion,
   parseCommunitySettings,
   parseVietnameseGenealogyText,
+  resolveContactPresence,
   sanitizeMessageText,
   serializeCommunitySettings,
   stripVietnameseDiacritics,
   summarizeClanFunds,
 } from './v54Tools';
 import { buildGenealogyBookHtml } from './pdfBookBuilder';
+import { validateMarriageYears } from './relationshipEngine';
+import { parsePlausibleMarriageYear } from './importer';
+import { runGenealogyHealthCheck } from './phase3Tools';
 
 const SAMPLE_MEMBERS: Member[] = [
   {
@@ -324,4 +330,89 @@ test('v5.4 CommunityInboxSettings parses JSON, clamps numeric limits, and respec
   assert.equal(parsed.groupRoomName, 'Phòng Trà Đinh Xuân');
   assert.equal(parsed.compactBubbles, true);
 });
+
+test('Presence: evaluates 3-tier online/recent/offline and resolves merged UIDs/memberIds', () => {
+  const now = Date.parse('2026-12-26T12:00:00.000Z');
+  const onlineRec: UserPresenceRecord = {
+    uid: 'uid-google-1',
+    memberId: 'DX-14-001',
+    status: 'online',
+    lastSeenAt: '2026-12-26T11:57:00.000Z', // 3 mins ago
+  };
+  const recentRec: UserPresenceRecord = {
+    uid: 'uid-phone-1',
+    memberId: 'DX-14-001',
+    status: 'offline',
+    lastSeenAt: '2026-12-26T11:45:00.000Z', // 15 mins ago
+  };
+  const oldRec: UserPresenceRecord = {
+    uid: 'uid-old',
+    status: 'online',
+    lastSeenAt: '2026-12-26T09:00:00.000Z', // 3 hours ago -> stale online becomes offline
+  };
+
+  assert.equal(evaluatePresenceRecord(onlineRec, now).tier, 'online');
+  assert.equal(evaluatePresenceRecord(onlineRec, now).label, 'Đang online');
+
+  const recentEval = evaluatePresenceRecord(recentRec, now);
+  assert.equal(recentEval.tier, 'recent');
+  assert.match(recentEval.label, /Mới offline · 15 phút trước/);
+
+  const oldEval = evaluatePresenceRecord(oldRec, now);
+  assert.equal(oldEval.tier, 'offline');
+  assert.match(oldEval.label, /Offline · 3 giờ trước/);
+
+  // Merged account matching: phone UID target picks fresher Google UID presence via linkedUids/memberId
+  const merged = resolveContactPresence(
+    [recentRec, onlineRec],
+    { uid: 'uid-phone-1', linkedUids: ['uid-google-1'], memberId: 'DX-14-001' },
+    now
+  );
+  assert.equal(merged.tier, 'online');
+  assert.equal(resolveContactPresence([], { uid: 'missing' }, now).tier, 'offline');
+});
+
+test('Marriage year safeguards: rejects 2100/future years, parses dates & Excel serials, flags in Health Check', () => {
+  assert.equal(validateMarriageYears(2010, undefined, 2026), null);
+  assert.equal(validateMarriageYears(2010, 2020, 2026), null);
+  assert.match(validateMarriageYears(2100, undefined, 2026) ?? '', /2100/);
+  assert.match(validateMarriageYears(1650, undefined, 2026) ?? '', /1650/);
+  assert.match(validateMarriageYears(2015, 2010, 2026) ?? '', /nhỏ hơn/);
+
+  // Importer smart parsing
+  assert.equal(parsePlausibleMarriageYear('2012', 2026), 2012);
+  assert.equal(parsePlausibleMarriageYear('15/08/2015', 2026), 2015);
+  assert.equal(parsePlausibleMarriageYear('2018-05-12', 2026), 2018);
+  assert.equal(parsePlausibleMarriageYear(43232, 2026), 2018); // Excel serial date (2018-05-12)
+  assert.equal(parsePlausibleMarriageYear(2100, 2026), undefined);
+  assert.equal(parsePlausibleMarriageYear('20100', 2026), undefined);
+
+  // Health Check flags existing abnormal marriageYear: 2100
+  const health = runGenealogyHealthCheck({
+    members: SAMPLE_MEMBERS,
+    marriages: [
+      {
+        id: 'MAR-BAD',
+        husbandId: 'DX-02-001',
+        wifeId: 'DX-02-002',
+        status: 'married',
+        marriageYear: 2100,
+        order: 1,
+        visibility: 'public',
+      },
+    ],
+    tags: [],
+    tagAssignments: [],
+    albums: [],
+    media: [],
+    events: [],
+    chronicles: [],
+    lineageMap: {},
+  });
+  const marriageCheck = health.checks.find((it) => it.id === 3);
+  assert.ok(marriageCheck);
+  assert.equal(marriageCheck.status, 'WARN');
+  assert.match(marriageCheck.detail, /năm cưới\/ly hôn bất thường/i);
+});
+
 

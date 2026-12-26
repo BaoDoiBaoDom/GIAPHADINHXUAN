@@ -281,11 +281,27 @@ html[data-a11y-motion="reduce"] *::after {
   display: none;
 }
 
+.chronicle-book-page {
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.chronicle-dropcap::first-letter {
+  font-family: var(--chronicle-heading-font, var(--font-serif));
+  font-size: 3rem;
+  font-weight: 700;
+  float: left;
+  margin-right: 0.75rem;
+  margin-top: 0.2rem;
+  line-height: 0.82;
+  color: var(--chronicle-primary, #8c1d18);
+}
+
 /* Archival Dossier & Family Tree Print Stylesheet */
 @media print {
   @page {
     size: A4 portrait;
-    margin: 14mm;
+    margin: 12mm;
   }
 
   html,
@@ -293,6 +309,8 @@ html[data-a11y-motion="reduce"] *::after {
     background: #ffffff !important;
     color: #111111 !important;
     font-size: 11pt !important;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
   }
 
   .no-print {
@@ -309,10 +327,37 @@ html[data-a11y-motion="reduce"] *::after {
     margin: 0 !important;
   }
 
+  .chronicle-print-shell {
+    border: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border-radius: 0 !important;
+  }
+
+  .chronicle-print-article {
+    grid-column: 1 / -1 !important;
+    padding: 0 !important;
+    background: transparent !important;
+  }
+
+  .chronicle-book-page {
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+    box-shadow: none !important;
+    break-inside: auto !important;
+    min-height: 262mm;
+  }
+
   section,
   article {
     break-inside: avoid;
     box-shadow: none !important;
+  }
+
+  article.chronicle-print-article {
+    break-inside: auto;
   }
 }
 

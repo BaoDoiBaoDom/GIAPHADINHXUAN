@@ -40,9 +40,13 @@ import {
   isInboxThreadUnreadForUser,
   markGuestPostTimestamp,
   parseDmThreadMeta,
+  resolveContactPresence,
   sanitizeMessageText,
   type CommunityInboxSettings,
+  type PresenceDisplay,
+  type PresenceTier,
   type ThreadReadStateMap,
+  type UserPresenceRecord,
 } from '../utils/v54Tools';
 import {
   isUserAuthVerified,
@@ -58,6 +62,7 @@ interface CommunityHubViewProps {
   inboxThreads: InboxThread[];
   members?: Member[];
   registeredContacts?: RegisteredChatContact[];
+  presenceRecords?: UserPresenceRecord[];
   currentIdentity?: ResolvedUserIdentity | null;
   user: User | null;
   roleTier: UserRoleTier;
@@ -187,6 +192,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   inboxThreads,
   members = [],
   registeredContacts = [],
+  presenceRecords = [],
   currentIdentity = null,
   user,
   roleTier,
@@ -267,6 +273,44 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   const [savingSettings, setSavingSettings] = useState(false);
   const [approvingAllPending, setApprovingAllPending] = useState(false);
   const [pinnedExpanded, setPinnedExpanded] = useState(false);
+  const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setPresenceNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const getPresenceForContact = (
+    contact?: RegisteredChatContact | null,
+    fallbackUid?: string,
+    fallbackMemberId?: string
+  ): PresenceDisplay => {
+    return resolveContactPresence(
+      presenceRecords,
+      contact
+        ? {
+            uid: contact.uid,
+            linkedUids: contact.linkedUids,
+            memberId: contact.memberId,
+          }
+        : {
+            uid: fallbackUid,
+            memberId: fallbackMemberId,
+          },
+      presenceNowMs
+    );
+  };
+
+  const onlineMembersCount = useMemo(() => {
+    let count = 0;
+    for (const c of registeredContacts) {
+      if (getPresenceForContact(c).tier === 'online') count++;
+    }
+    if (user && !registeredContacts.some((c) => c.uid === user.uid || c.linkedUids.includes(user.uid))) {
+      count++;
+    }
+    return count;
+  }, [registeredContacts, presenceRecords, presenceNowMs, user]);
 
   useEffect(() => {
     setSettingsDraft(communitySettings);
@@ -476,24 +520,42 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     return hay.includes(q);
   }, [listTab, canManage, pendingCount, searchQuery, roomDisplayName, latestGroupMessage]);
 
-  // Top horizontal circular strip: STRICTLY REGISTERED ACCOUNTS ONLY (clicking opens 1-on-1 DM!)
+  // Top horizontal circular strip: STRICTLY REGISTERED ACCOUNTS ONLY (online users prioritized first)
   const quickRegisteredStrip = useMemo(() => {
-    return registeredContacts.slice(0, 12).map((contact) => {
-      const existingDm = myCanonicalKey
-        ? sortedThreads.find((t) => {
-            const meta = parseDmThreadMeta(t.contactInfo);
-            return meta && meta.pairKey === buildDmPairKey(myCanonicalKey, contact.key);
-          })
-        : undefined;
-      return {
-        contact,
-        shortName: getShortFirstName(contact.displayName),
-        member: resolveMember(contact.memberId, contact.displayName),
-        existingThreadId: existingDm?.id,
-        hasUnread: existingDm ? isThreadUnread(existingDm) : false,
-      };
-    });
-  }, [registeredContacts, sortedThreads, myCanonicalKey, memberById, memberByLowerName, inboxReadMap, myUids, myNames, canManage]);
+    const tierRank: Record<PresenceTier, number> = { online: 0, recent: 1, offline: 2 };
+    return registeredContacts
+      .map((contact) => {
+        const existingDm = myCanonicalKey
+          ? sortedThreads.find((t) => {
+              const meta = parseDmThreadMeta(t.contactInfo);
+              return meta && meta.pairKey === buildDmPairKey(myCanonicalKey, contact.key);
+            })
+          : undefined;
+        const presence = getPresenceForContact(contact);
+        return {
+          contact,
+          shortName: getShortFirstName(contact.displayName),
+          member: resolveMember(contact.memberId, contact.displayName),
+          presence,
+          existingThreadId: existingDm?.id,
+          hasUnread: existingDm ? isThreadUnread(existingDm) : false,
+        };
+      })
+      .sort((a, b) => tierRank[a.presence.tier] - tierRank[b.presence.tier])
+      .slice(0, 12);
+  }, [
+    registeredContacts,
+    sortedThreads,
+    myCanonicalKey,
+    memberById,
+    memberByLowerName,
+    inboxReadMap,
+    myUids,
+    myNames,
+    canManage,
+    presenceRecords,
+    presenceNowMs,
+  ]);
 
   const activeThread = useMemo(() => {
     if (activeConv.kind !== 'thread') return null;
@@ -766,7 +828,8 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     name: string,
     member?: Member,
     sizeClass = 'w-12 h-12 text-sm',
-    badge?: 'online' | 'lock'
+    badge?: PresenceTier | 'lock',
+    badgeTitle?: string
   ) => {
     return (
       <div className={`relative shrink-0 ${sizeClass}`}>
@@ -781,8 +844,23 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
         )}
         {badge === 'online' && (
           <span
-            aria-hidden="true"
-            className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-600 ring-2 ring-white"
+            title={badgeTitle || 'Đang online'}
+            aria-label={badgeTitle || 'Đang online'}
+            className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-white"
+          />
+        )}
+        {badge === 'recent' && (
+          <span
+            title={badgeTitle || 'Mới offline'}
+            aria-label={badgeTitle || 'Mới offline'}
+            className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-stone-400 ring-2 ring-white"
+          />
+        )}
+        {badge === 'offline' && (
+          <span
+            title={badgeTitle || 'Offline'}
+            aria-label={badgeTitle || 'Offline'}
+            className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-stone-300 ring-2 ring-white"
           />
         )}
         {badge === 'lock' && (
@@ -921,15 +999,27 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
               </span>
             </button>
 
-            {/* Clan Group Quick Circle */}
+            {/* Clan Group Quick Circle (No misleading fake online dot) */}
             <button
               type="button"
               onClick={() => openConversation({ kind: 'group' })}
+              title={
+                onlineMembersCount > 0
+                  ? `${roomDisplayName} · ${onlineMembersCount} tài khoản đang online`
+                  : roomDisplayName
+              }
               className="flex flex-col items-center gap-1 w-[58px] shrink-0 group cursor-pointer"
             >
               <div className="relative w-12 h-12">
                 <ClanEmblem size="md" />
-                <span className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-white" />
+                {onlineMembersCount > 0 && (
+                  <span
+                    aria-label={`${onlineMembersCount} người đang online`}
+                    className="absolute -bottom-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-700 text-white ring-2 ring-white text-[9.5px] font-bold flex items-center justify-center tabular-nums"
+                  >
+                    {onlineMembersCount}
+                  </span>
+                )}
               </div>
               <span className="text-[11px] text-stone-700 truncate w-full text-center font-medium">
                 Cả họ
@@ -942,14 +1032,15 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                 key={item.contact.key}
                 type="button"
                 onClick={() => openDirectChatWith(item.contact)}
-                title={`Nhắn riêng cho ${item.contact.displayName}`}
+                title={`Nhắn riêng cho ${item.contact.displayName} (${item.presence.label})`}
                 className="flex flex-col items-center gap-1 w-[58px] shrink-0 group cursor-pointer"
               >
                 {renderPersonAvatar(
                   item.contact.displayName,
                   item.member,
                   'w-12 h-12 text-sm',
-                  'online'
+                  item.presence.tier,
+                  item.presence.label
                 )}
                 <span className="text-[11px] text-stone-700 truncate w-full text-center font-medium">
                   {item.shortName}
@@ -1021,10 +1112,6 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
             >
               <div className="relative shrink-0">
                 <ClanEmblem size="md" />
-                <span
-                  aria-hidden="true"
-                  className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-white"
-                />
               </div>
 
               <div className="min-w-0 flex-1">
@@ -1126,14 +1213,22 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                     />
                   )}
 
-                  {info.isDm || canManage ? (
-                    renderPersonAvatar(
+                  {info.isDm || canManage ? (() => {
+                    const dmPresence = info.isDm
+                      ? getPresenceForContact(
+                          info.partnerContact,
+                          thread.senderUid && !myUids.has(thread.senderUid) ? thread.senderUid : undefined,
+                          info.partnerMember?.id
+                        )
+                      : null;
+                    return renderPersonAvatar(
                       info.partnerName,
                       info.partnerMember,
                       'w-12 h-12 text-sm',
-                      info.isDm ? 'online' : 'lock'
-                    )
-                  ) : (
+                      dmPresence ? dmPresence.tier : 'lock',
+                      dmPresence?.label
+                    );
+                  })() : (
                     <div className="relative w-12 h-12 rounded-full bg-emerald-900/10 border border-emerald-900/20 text-emerald-950 flex items-center justify-center shrink-0">
                       <ShieldCheck className="w-5 h-5" aria-hidden="true" />
                     </div>
@@ -1177,6 +1272,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
               </p>
               {matchingRegisteredContacts.map((contact) => {
                 const mem = resolveMember(contact.memberId, contact.displayName);
+                const presence = getPresenceForContact(contact);
                 const roleLabel =
                   contact.role4Tier === 'admin'
                     ? 'Quản trị viên'
@@ -1190,12 +1286,24 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                     onClick={() => openDirectChatWith(contact)}
                     className="w-full px-3.5 py-2.5 flex items-center gap-3 text-left hover:bg-emerald-50/60 transition-colors cursor-pointer"
                   >
-                    {renderPersonAvatar(contact.displayName, mem, 'w-10 h-10 text-xs', 'online')}
+                    {renderPersonAvatar(
+                      contact.displayName,
+                      mem,
+                      'w-10 h-10 text-xs',
+                      presence.tier,
+                      presence.label
+                    )}
                     <div className="min-w-0 flex-1">
                       <p className="text-[13.5px] font-semibold text-stone-900 truncate">
                         {contact.displayName}
                       </p>
-                      <p className="text-[11px] text-stone-500 truncate">{roleLabel}</p>
+                      <p className="text-[11px] text-stone-500 truncate">
+                        <span className={presence.tier === 'online' ? 'text-emerald-700 font-medium' : ''}>
+                          {presence.label}
+                        </span>
+                        {' · '}
+                        {roleLabel}
+                      </p>
                     </div>
                     <span className="px-2.5 py-1 rounded-full bg-emerald-900/10 text-emerald-950 text-[11px] font-semibold shrink-0">
                       Nhắn riêng
@@ -1686,14 +1794,24 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                 >
                   <ArrowLeft className="w-5 h-5" />
                 </button>
-                {threadInfo.isDm || canManage ? (
-                  renderPersonAvatar(
+                {threadInfo.isDm || canManage ? (() => {
+                  const activeDmPresence = threadInfo.isDm
+                    ? getPresenceForContact(
+                        threadInfo.partnerContact,
+                        activeThread.senderUid && !myUids.has(activeThread.senderUid)
+                          ? activeThread.senderUid
+                          : undefined,
+                        threadInfo.partnerMember?.id
+                      )
+                    : null;
+                  return renderPersonAvatar(
                     threadInfo.partnerName,
                     threadInfo.partnerMember,
                     'w-9 h-9 text-xs',
-                    threadInfo.isDm ? 'online' : undefined
-                  )
-                ) : (
+                    activeDmPresence ? activeDmPresence.tier : undefined,
+                    activeDmPresence?.label
+                  );
+                })() : (
                   <div className="w-9 h-9 rounded-full bg-emerald-900 text-amber-100 flex items-center justify-center shrink-0">
                     <ShieldCheck className="w-4 h-4" aria-hidden="true" />
                   </div>
@@ -1702,16 +1820,52 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                   <h2 className="font-sans font-semibold text-sm sm:text-[15px] text-stone-950 truncate leading-tight">
                     {threadInfo.title}
                   </h2>
-                  <p className="text-[11px] text-stone-500 truncate flex items-center gap-1">
-                    <Lock className="w-3 h-3 text-emerald-800 shrink-0" aria-hidden="true" />
-                    <span className="truncate">
-                      {threadInfo.isDm
-                        ? 'Trò chuyện riêng tư 1-1 giữa 2 tài khoản'
-                        : canManage
-                          ? activeThread.contactInfo || activeThread.subject
-                          : 'Riêng tư với Ban Quản trị'}
-                    </span>
-                  </p>
+                  {(() => {
+                    const activeDmPresence = threadInfo.isDm
+                      ? getPresenceForContact(
+                          threadInfo.partnerContact,
+                          activeThread.senderUid && !myUids.has(activeThread.senderUid)
+                            ? activeThread.senderUid
+                            : undefined,
+                          threadInfo.partnerMember?.id
+                        )
+                      : null;
+                    return (
+                      <p className="text-[11px] text-stone-500 truncate flex items-center gap-1">
+                        {activeDmPresence ? (
+                          <>
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                activeDmPresence.tier === 'online'
+                                  ? 'bg-emerald-500'
+                                  : activeDmPresence.tier === 'recent'
+                                    ? 'bg-stone-400'
+                                    : 'bg-stone-300'
+                              }`}
+                            />
+                            <span
+                              className={
+                                activeDmPresence.tier === 'online'
+                                  ? 'text-emerald-700 font-medium truncate'
+                                  : 'truncate'
+                              }
+                            >
+                              {activeDmPresence.label}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3 h-3 text-emerald-800 shrink-0" aria-hidden="true" />
+                            <span className="truncate">
+                              {canManage
+                                ? activeThread.contactInfo || activeThread.subject
+                                : 'Riêng tư với Ban Quản trị'}
+                            </span>
+                          </>
+                        )}
+                      </p>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -1964,6 +2118,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
         {activeConv.kind === 'dm_draft' && (() => {
           const contact = activeConv.contact;
           const partnerMember = resolveMember(contact.memberId, contact.displayName);
+          const draftPresence = getPresenceForContact(contact);
           return (
             <>
               <header className="h-[60px] px-3 sm:px-4 bg-white border-b border-[#E7E2D8] flex items-center justify-between gap-2 shrink-0">
@@ -1976,14 +2131,30 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                   >
                     <ArrowLeft className="w-5 h-5" />
                   </button>
-                  {renderPersonAvatar(contact.displayName, partnerMember, 'w-9 h-9 text-xs', 'online')}
+                  {renderPersonAvatar(
+                    contact.displayName,
+                    partnerMember,
+                    'w-9 h-9 text-xs',
+                    draftPresence.tier,
+                    draftPresence.label
+                  )}
                   <div className="min-w-0">
                     <h2 className="font-sans font-semibold text-sm sm:text-[15px] text-stone-950 truncate leading-tight">
                       {contact.displayName}
                     </h2>
                     <p className="text-[11px] text-stone-500 truncate flex items-center gap-1">
-                      <Lock className="w-3 h-3 text-emerald-800 shrink-0" aria-hidden="true" />
-                      <span>Tài khoản đã đăng ký · Nhắn riêng 1-1</span>
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          draftPresence.tier === 'online'
+                            ? 'bg-emerald-500'
+                            : draftPresence.tier === 'recent'
+                              ? 'bg-stone-400'
+                              : 'bg-stone-300'
+                        }`}
+                      />
+                      <span className={draftPresence.tier === 'online' ? 'text-emerald-700 font-medium' : ''}>
+                        {draftPresence.label}
+                      </span>
                     </p>
                   </div>
                 </div>
@@ -1999,7 +2170,13 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
               </header>
 
               <div className="flex-1 overflow-y-auto px-4 py-10 flex flex-col items-center justify-center text-center space-y-3">
-                {renderPersonAvatar(contact.displayName, partnerMember, 'w-16 h-16 text-lg', 'online')}
+                {renderPersonAvatar(
+                  contact.displayName,
+                  partnerMember,
+                  'w-16 h-16 text-lg',
+                  draftPresence.tier,
+                  draftPresence.label
+                )}
                 <div>
                   <p className="font-serif text-lg font-bold text-stone-900">
                     {contact.displayName}
@@ -2289,6 +2466,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                       ) : (
                         composeFilteredContacts.map((contact) => {
                           const mem = resolveMember(contact.memberId, contact.displayName);
+                          const presence = getPresenceForContact(contact);
                           return (
                             <button
                               key={`compose_dm_${contact.key}`}
@@ -2296,12 +2474,22 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                               onClick={() => openDirectChatWith(contact)}
                               className="w-full px-3.5 py-2.5 flex items-center gap-3 text-left hover:bg-emerald-50/70 transition-colors cursor-pointer"
                             >
-                              {renderPersonAvatar(contact.displayName, mem, 'w-9 h-9 text-xs', 'online')}
+                              {renderPersonAvatar(
+                                contact.displayName,
+                                mem,
+                                'w-9 h-9 text-xs',
+                                presence.tier,
+                                presence.label
+                              )}
                               <div className="min-w-0 flex-1">
                                 <p className="text-sm font-semibold text-stone-900 truncate">
                                   {contact.displayName}
                                 </p>
                                 <p className="text-[11px] text-stone-500 truncate">
+                                  <span className={presence.tier === 'online' ? 'text-emerald-700 font-medium' : ''}>
+                                    {presence.label}
+                                  </span>
+                                  {' · '}
                                   {contact.role4Tier === 'admin'
                                     ? 'Quản trị viên'
                                     : contact.role4Tier === 'manager'

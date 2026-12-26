@@ -26,7 +26,7 @@ import type {
 } from '../types/genealogy';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { clampString, sanitizeId } from '../utils/validation';
-import { sanitizeMessageText } from '../utils/v54Tools';
+import { sanitizeMessageText, type UserPresenceRecord } from '../utils/v54Tools';
 import { isUserAuthVerified } from '../utils/rbacTools';
 
 function toIsoString(ts: unknown): string {
@@ -527,3 +527,89 @@ export async function deleteScholarshipAwardFromFirestore(awardId: string): Prom
     handleV54Error(error, OperationType.DELETE, path);
   }
 }
+
+/* ============================================================================
+ * 5. USER PRESENCE (/presence/{uid}) — Real-time Online / Recently Offline
+ * ============================================================================ */
+
+const knownPresenceDocs = new Set<string>();
+
+export async function upsertUserPresenceToFirestore(
+  uid: string,
+  status: 'online' | 'offline',
+  memberId?: string
+): Promise<void> {
+  const cleanUid = uid.trim();
+  if (!cleanUid || !/^[a-zA-Z0-9_-]{1,128}$/.test(cleanUid)) return;
+  const cleanMemberId = memberId ? sanitizeId(memberId) : '';
+  const ref = doc(db, 'presence', cleanUid);
+
+  try {
+    if (knownPresenceDocs.has(cleanUid)) {
+      try {
+        await updateDoc(ref, {
+          memberId: cleanMemberId,
+          status,
+          lastSeenAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch {
+        knownPresenceDocs.delete(cleanUid);
+      }
+    }
+
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid: cleanUid,
+        memberId: cleanMemberId,
+        status,
+        visibility: 'public',
+        lastSeenAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        memberId: cleanMemberId,
+        status,
+        lastSeenAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    knownPresenceDocs.add(cleanUid);
+  } catch {
+    // Non-critical heartbeat — never interrupt user actions or flood errors
+  }
+}
+
+export function subscribeUserPresence(
+  onData: (records: UserPresenceRecord[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'presence'),
+    where('visibility', '==', 'public'),
+    limit(150)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const records: UserPresenceRecord[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          uid: typeof data.uid === 'string' ? data.uid : d.id,
+          memberId: typeof data.memberId === 'string' && data.memberId ? data.memberId : undefined,
+          status: data.status === 'online' ? 'online' : 'offline',
+          lastSeenAt: toIsoString(data.lastSeenAt ?? data.updatedAt),
+        };
+      });
+      onData(records);
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
+}
+

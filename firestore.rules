@@ -594,6 +594,22 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidUserPresence(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'status', 'visibility', 'lastSeenAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'memberId', 'status', 'visibility', 'lastSeenAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidUid(data.uid) &&
+        (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 64)) &&
+        data.status in ['online', 'offline'] &&
+        data.visibility == 'public' &&
+        data.lastSeenAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Collection: /members/{memberId}
     match /members/{memberId} {
       allow get: if isValidId(memberId) && (existing().visibility == 'public' || isManager());
@@ -1283,6 +1299,32 @@ service cloud.firestore {
         ]);
 
       allow delete: if isVerified() && isValidId(awardId) && isManager();
+    }
+
+    // Collection: /presence/{userId} (Lightweight real-time Online / Recently Offline status — zero PII)
+    match /presence/{userId} {
+      allow get: if isSignedIn() && isValidUid(userId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isSignedIn() &&
+        isValidUid(userId) &&
+        isOwner(userId) &&
+        isValidUserPresence(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().lastSeenAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidUid(userId) &&
+        isValidUserPresence(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().lastSeenAt == request.time &&
+        isOwner(userId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['memberId', 'status', 'lastSeenAt', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidUid(userId) && (isOwner(userId) || isAdmin());
     }
   }
 }

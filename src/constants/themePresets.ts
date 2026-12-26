@@ -1,0 +1,438 @@
+import type {
+  ChronicleAccentSwatch,
+  ChronicleBorderStyle,
+  ChronicleFontPreset,
+  ChronicleFontSize,
+  ChronicleLineHeight,
+  ChronicleOptionMeta,
+  ChroniclePageNumberStyle,
+  ChroniclePaginationMode,
+  ChroniclePaperSwatch,
+  ChronicleThemeConfig,
+  ChronicleThemePreset,
+  ChronicleTitleAlign,
+  ChronicleTitleScale,
+  ChronicleTocLayout,
+  ChronicleTocStyle,
+  ChronicleWatermarkType,
+} from '../types/chronicleTheme';
+
+export const CHRONICLE_THEME_STORAGE_KEY = 'dx_chronicle_theme_v1';
+
+/**
+ * 4 Curated Vietnamese Heritage & Archival Publishing Presets
+ */
+export const CHRONICLE_THEME_PRESETS: ChronicleThemePreset[] = [
+  {
+    id: 'hoang-trieu',
+    name: 'Truyền thống Cổ kính',
+    subtitle: 'Hoàng Triều',
+    description: 'Đỏ son, vàng kim, giấy vàng ngà kèm khung góc Rồng Phượng & chữ Thọ chìm.',
+    swatches: ['#FDF8EB', '#8B1E1E', '#D4AF37', '#2C1A11'],
+    config: {
+      backgroundColor: '#FDF8EB',
+      surfaceTint: '#F6ECCF',
+      textColor: '#2C1A11',
+      mutedTextColor: '#6E4E37',
+      primaryColor: '#8B1E1E',
+      accentColor: '#C99B27',
+      borderColor: '#C59B27',
+      chromeBg: '#5C1414',
+      chromeText: '#FDF6E3',
+      tocBg: '#F4E8C8',
+      backdropBg: '#EFE0BC',
+      paperTexture: true,
+      syncChromeWithTheme: true,
+      borderStyle: 'dragon-phoenix',
+      borderThickness: 1.05,
+      borderOpacity: 0.86,
+      watermarkType: 'tho-character',
+      watermarkOpacity: 0.09,
+      watermarkScale: 1.0,
+      fontPreset: 'calligraphy-charm',
+      fontSize: 'md',
+      lineHeight: 'normal',
+      titleAlign: 'center',
+      titleScale: 'grand',
+      showCoverBanner: true,
+      showSealMark: true,
+      showDropCap: true,
+      tocLayout: 'sidebar',
+      tocStyle: 'cards',
+      showTocChapterNumbers: true,
+      paginationMode: 'paged',
+      pageNumberStyle: 'traditional',
+      showPageFooterNumber: true,
+    },
+  },
+  {
+    id: 'di-san',
+    name: 'Trang nghiêm Cổ kính',
+    subtitle: 'Di Sản',
+    description: 'Đỏ son trầm, vàng đồng sậm, giấy dó cổ, khung triện hồi văn & Trống đồng Đông Sơn.',
+    swatches: ['#F6EFE2', '#6E1A1A', '#9A7B3E', '#4A3222'],
+    config: {
+      backgroundColor: '#F6EFE2',
+      surfaceTint: '#EDE1CA',
+      textColor: '#362216',
+      mutedTextColor: '#6A4E3A',
+      primaryColor: '#6E1A1A',
+      accentColor: '#9A7B3E',
+      borderColor: '#9A7B3E',
+      chromeBg: '#3D2618',
+      chromeText: '#FBF6EC',
+      tocBg: '#EFE5D1',
+      backdropBg: '#E9DEC8',
+      paperTexture: true,
+      syncChromeWithTheme: true,
+      borderStyle: 'meander-fret',
+      borderThickness: 1.0,
+      borderOpacity: 0.82,
+      watermarkType: 'dong-son-drum',
+      watermarkOpacity: 0.09,
+      watermarkScale: 1.05,
+      fontPreset: 'classic-serif',
+      fontSize: 'md',
+      lineHeight: 'relaxed',
+      titleAlign: 'center',
+      titleScale: 'large',
+      showCoverBanner: true,
+      showSealMark: true,
+      showDropCap: true,
+      tocLayout: 'sidebar',
+      tocStyle: 'classic-list',
+      showTocChapterNumbers: true,
+      paginationMode: 'paged',
+      pageNumberStyle: 'arabic',
+      showPageFooterNumber: true,
+    },
+  },
+  {
+    id: 'thanh-lich',
+    name: 'Tối giản Hiện đại',
+    subtitle: 'Thanh Lịch',
+    description: 'Nền trắng ngà dịu mắt, chữ đen than rõ nét, viền mảnh tinh giản chuẩn sách xuất bản.',
+    swatches: ['#FAFAFA', '#1F2937', '#B4975A', '#6B7280'],
+    config: {
+      backgroundColor: '#FAFAFA',
+      surfaceTint: '#F2F1ED',
+      textColor: '#1F2937',
+      mutedTextColor: '#6B7280',
+      primaryColor: '#1F2937',
+      accentColor: '#B4975A',
+      borderColor: '#CFC8B8',
+      chromeBg: '#1F2937',
+      chromeText: '#F9FAFB',
+      tocBg: '#F4F4F2',
+      backdropBg: '#ECECE8',
+      paperTexture: false,
+      syncChromeWithTheme: true,
+      borderStyle: 'simple-thin',
+      borderThickness: 1.0,
+      borderOpacity: 0.9,
+      watermarkType: 'none',
+      watermarkOpacity: 0.05,
+      watermarkScale: 0.95,
+      fontPreset: 'modern-sans',
+      fontSize: 'md',
+      lineHeight: 'normal',
+      titleAlign: 'left',
+      titleScale: 'normal',
+      showCoverBanner: true,
+      showSealMark: false,
+      showDropCap: false,
+      tocLayout: 'sidebar',
+      tocStyle: 'minimal',
+      showTocChapterNumbers: true,
+      paginationMode: 'paged',
+      pageNumberStyle: 'arabic',
+      showPageFooterNumber: true,
+    },
+  },
+  {
+    id: 'thuy-mac',
+    name: 'Thủy mặc / Giấy Dó',
+    subtitle: 'Mực Tàu',
+    description: 'Nền giấy dó xơ nhẹ, mực tàu cổ điển, triện đỏ son và nét cọ Trúc Mai thanh tao.',
+    swatches: ['#F4F1EA', '#1C1C1C', '#A62626', '#5C5C5C'],
+    config: {
+      backgroundColor: '#F4F1EA',
+      surfaceTint: '#EAE4D8',
+      textColor: '#1C1C1C',
+      mutedTextColor: '#5C5C5C',
+      primaryColor: '#A62626',
+      accentColor: '#3F3D39',
+      borderColor: '#4A4640',
+      chromeBg: '#232220',
+      chromeText: '#F4F1EA',
+      tocBg: '#ECE7DD',
+      backdropBg: '#E4DED2',
+      paperTexture: true,
+      syncChromeWithTheme: true,
+      borderStyle: 'ink-bamboo',
+      borderThickness: 1.05,
+      borderOpacity: 0.78,
+      watermarkType: 'landscape-ink',
+      watermarkOpacity: 0.11,
+      watermarkScale: 1.08,
+      fontPreset: 'calligraphy-brush',
+      fontSize: 'md',
+      lineHeight: 'relaxed',
+      titleAlign: 'center',
+      titleScale: 'grand',
+      showCoverBanner: true,
+      showSealMark: true,
+      showDropCap: true,
+      tocLayout: 'sidebar',
+      tocStyle: 'classic-list',
+      showTocChapterNumbers: true,
+      paginationMode: 'paged',
+      pageNumberStyle: 'roman',
+      showPageFooterNumber: true,
+    },
+  },
+];
+
+export const DEFAULT_CHRONICLE_PRESET_ID = 'di-san' as const;
+
+export function getPresetById(id: string): ChronicleThemePreset {
+  return (
+    CHRONICLE_THEME_PRESETS.find((preset) => preset.id === id) ??
+    CHRONICLE_THEME_PRESETS[1]
+  );
+}
+
+export const DEFAULT_CHRONICLE_THEME: ChronicleThemeConfig = {
+  presetId: DEFAULT_CHRONICLE_PRESET_ID,
+  ...getPresetById(DEFAULT_CHRONICLE_PRESET_ID).config,
+};
+
+/** Paper background options */
+export const CHRONICLE_PAPER_SWATCHES: ChroniclePaperSwatch[] = [
+  {
+    id: 'pure-white',
+    label: 'Trắng tinh',
+    backgroundColor: '#FFFFFF',
+    surfaceTint: '#F4F4F5',
+    textColor: '#1F2937',
+    mutedTextColor: '#57534E',
+    tocBg: '#F7F7F5',
+    backdropBg: '#EDEDEB',
+  },
+  {
+    id: 'ivory-paper',
+    label: 'Giấy ngà',
+    backgroundColor: '#FDF8EB',
+    surfaceTint: '#F6ECCF',
+    textColor: '#2C1A11',
+    mutedTextColor: '#6E4E37',
+    tocBg: '#F4E8C8',
+    backdropBg: '#EFE0BC',
+  },
+  {
+    id: 'antique-do',
+    label: 'Giấy dó cổ',
+    backgroundColor: '#F6EFE2',
+    surfaceTint: '#EDE1CA',
+    textColor: '#362216',
+    mutedTextColor: '#6A4E3A',
+    tocBg: '#EFE5D1',
+    backdropBg: '#E9DEC8',
+  },
+  {
+    id: 'warm-parchment',
+    label: 'Vàng nhạt',
+    backgroundColor: '#F4E8CD',
+    surfaceTint: '#E9D9B6',
+    textColor: '#2E1E12',
+    mutedTextColor: '#694F39',
+    tocBg: '#EBDCBC',
+    backdropBg: '#E3D1AB',
+  },
+];
+
+/** Curated heritage accent & border palettes */
+export const CHRONICLE_ACCENT_SWATCHES: ChronicleAccentSwatch[] = [
+  {
+    id: 'vermilion-gold',
+    label: 'Đỏ son · Vàng kim',
+    primaryColor: '#8B1E1E',
+    accentColor: '#C99B27',
+    borderColor: '#C59B27',
+    chromeBg: '#5C1414',
+    chromeText: '#FDF6E3',
+  },
+  {
+    id: 'heritage-bronze',
+    label: 'Son trầm · Vàng đồng',
+    primaryColor: '#6E1A1A',
+    accentColor: '#9A7B3E',
+    borderColor: '#9A7B3E',
+    chromeBg: '#3D2618',
+    chromeText: '#FBF6EC',
+  },
+  {
+    id: 'antique-wood',
+    label: 'Nâu gỗ · Đồng cổ',
+    primaryColor: '#4A3222',
+    accentColor: '#8B6834',
+    borderColor: '#8B6834',
+    chromeBg: '#332217',
+    chromeText: '#FBF5EA',
+  },
+  {
+    id: 'jade-modern',
+    label: 'Xanh ngọc · Vàng nhạt',
+    primaryColor: '#0F4C3A',
+    accentColor: '#B4975A',
+    borderColor: '#8E8264',
+    chromeBg: '#0E3A2D',
+    chromeText: '#F5FAF7',
+  },
+  {
+    id: 'charcoal-ink',
+    label: 'Mực tàu · Triện đỏ',
+    primaryColor: '#A62626',
+    accentColor: '#3F3D39',
+    borderColor: '#4A4640',
+    chromeBg: '#232220',
+    chromeText: '#F4F1EA',
+  },
+];
+
+export const CHRONICLE_BORDER_OPTIONS: ChronicleOptionMeta<ChronicleBorderStyle>[] = [
+  { id: 'none', label: 'Không khung', hint: 'Lề trắng tự do' },
+  { id: 'simple-thin', label: 'Viền đơn mảnh', hint: 'Viền mảnh có dấu kê in' },
+  { id: 'double-classic', label: 'Mộc bản góc khuyết', hint: 'Góc khuyết Hoa Thị & Ngọc Khánh' },
+  { id: 'meander-fret', label: 'Triện hồi văn', hint: 'Hồi văn 4 cạnh & Ngọc Khánh' },
+  { id: 'dragon-phoenix', label: 'Rồng Phượng & Châu', hint: 'Rồng trên, Phượng dưới & Minh Châu' },
+  { id: 'lotus-corners', label: 'Đài Sen Tứ Quý', hint: 'Hoa sen nở, lá sen & búp sen' },
+  { id: 'ink-bamboo', label: 'Thủy mặc Trúc Mai', hint: 'Đốt trúc rõ & hoa mai 5 cánh' },
+];
+
+export const CHRONICLE_WATERMARK_OPTIONS: ChronicleOptionMeta<ChronicleWatermarkType>[] = [
+  { id: 'none', label: 'Không có', hint: 'Nền giấy sạch hoàn toàn' },
+  { id: 'dong-son-drum', label: 'Trống đồng Đông Sơn', hint: 'Mặt trời 14 tia & 8 chim Lạc' },
+  { id: 'lotus', label: 'Đài Sen Việt Nam', hint: 'Hoa sen nở, lá sen & sóng nước' },
+  { id: 'crane', label: 'Song Hạc & Tùng', hint: 'Đôi hạc tiên, cành tùng & mây' },
+  { id: 'tho-character', label: 'Viên Thọ Ngũ Phúc', hint: 'Chữ Thọ tròn & 5 Dơi Ngũ Phúc' },
+  { id: 'five-clouds', label: 'Vân mây Đao Lửa', hint: 'Mây Lý–Trần & Ngọc Minh Châu' },
+  { id: 'bamboo-forest', label: 'Rừng Trúc Quân Tử', hint: 'Thân trúc đốt rõ & Thái Hồ thạch' },
+  { id: 'landscape-ink', label: 'Tranh Sơn thủy', hint: 'Núi thác, Đình mái đao & thuyền nan' },
+];
+
+export const CHRONICLE_FONT_PRESET_OPTIONS: ChronicleOptionMeta<ChronicleFontPreset>[] = [
+  {
+    id: 'classic-serif',
+    label: 'Cổ điển Sách xưa',
+    hint: 'Noto Serif & Lora trang nghiêm',
+  },
+  {
+    id: 'heritage-garamond',
+    label: 'Thư tịch Gia phả',
+    hint: 'Cormorant & EB Garamond thanh thoát',
+  },
+  {
+    id: 'calligraphy-charm',
+    label: 'Thư pháp Duyên dáng',
+    hint: 'Tiêu đề nét bút Charm cổ điển',
+  },
+  {
+    id: 'calligraphy-brush',
+    label: 'Thư pháp Bút lông',
+    hint: 'Tiêu đề nét cọ Dancing Script mềm mại',
+  },
+  {
+    id: 'calligraphy-imperial',
+    label: 'Thư pháp Hoa mỹ',
+    hint: 'Tiêu đề Charmonman uyển chuyển',
+  },
+  {
+    id: 'modern-sans',
+    label: 'Hiện đại Thanh lịch',
+    hint: 'Be Vietnam Pro sạch, dễ đọc',
+  },
+];
+
+export const CHRONICLE_FONT_SIZE_OPTIONS: ChronicleOptionMeta<ChronicleFontSize>[] = [
+  { id: 'sm', label: 'Nhỏ', hint: '14.5px' },
+  { id: 'md', label: 'Vừa', hint: '16.5px' },
+  { id: 'lg', label: 'Lớn', hint: '19.5px' },
+];
+
+export const CHRONICLE_LINE_HEIGHT_OPTIONS: ChronicleOptionMeta<ChronicleLineHeight>[] = [
+  { id: 'compact', label: 'Gọn', hint: '1.62' },
+  { id: 'normal', label: 'Chuẩn', hint: '1.84' },
+  { id: 'relaxed', label: 'Thoáng', hint: '2.08' },
+];
+
+export const CHRONICLE_TOC_LAYOUT_OPTIONS: ChronicleOptionMeta<ChronicleTocLayout>[] = [
+  { id: 'sidebar', label: 'Cột bên trái', hint: 'Hiển thị song song trên PC' },
+  { id: 'top-bar', label: 'Dải ngang gọn', hint: 'Mở rộng trang sách tối đa' },
+  { id: 'hidden', label: 'Ẩn mục lục', hint: 'Đọc tập trung toàn chiều rộng' },
+];
+
+export const CHRONICLE_TOC_STYLE_OPTIONS: ChronicleOptionMeta<ChronicleTocStyle>[] = [
+  { id: 'cards', label: 'Thẻ chương', hint: 'Tách ô rõ từng chương' },
+  { id: 'classic-list', label: 'Danh mục sách cổ', hint: 'Đường kẻ mảnh kiểu mục lục xưa' },
+  { id: 'minimal', label: 'Tối giản', hint: 'Gọn nhẹ, ít đường viền' },
+];
+
+export const CHRONICLE_TITLE_ALIGN_OPTIONS: ChronicleOptionMeta<ChronicleTitleAlign>[] = [
+  { id: 'center', label: 'Căn giữa', hint: 'Trang trọng kiểu sách cổ' },
+  { id: 'left', label: 'Căn trái', hint: 'Hiện đại, gọn mạch đọc' },
+];
+
+export const CHRONICLE_TITLE_SCALE_OPTIONS: ChronicleOptionMeta<ChronicleTitleScale>[] = [
+  { id: 'normal', label: 'Vừa', hint: 'Cân đối' },
+  { id: 'large', label: 'Lớn', hint: 'Nổi bật' },
+  { id: 'grand', label: 'Đại tự', hint: 'Hoành tráng' },
+];
+
+export const CHRONICLE_PAGINATION_MODE_OPTIONS: ChronicleOptionMeta<ChroniclePaginationMode>[] = [
+  { id: 'paged', label: 'Lật từng trang', hint: 'Chia trang 1, 2, 3 như sách giấy' },
+  { id: 'scroll', label: 'Đọc liền mạch', hint: 'Cuộn cả chương, mượt trên điện thoại' },
+];
+
+export const CHRONICLE_PAGE_NUMBER_STYLE_OPTIONS: ChronicleOptionMeta<ChroniclePageNumberStyle>[] = [
+  { id: 'arabic', label: 'Số 1, 2, 3', hint: 'Trang 1 / 3' },
+  { id: 'roman', label: 'La Mã I, II', hint: 'Trang I / III' },
+  { id: 'traditional', label: 'Tờ cổ điển', hint: 'Tờ 1 · Quyển Sử' },
+];
+
+/** CSS font stacks for each font preset (100% Vietnamese diacritic-safe Google Fonts) */
+export const CHRONICLE_FONT_STACKS: Record<
+  ChronicleFontPreset,
+  { heading: string; body: string; isCalligraphy: boolean }
+> = {
+  'classic-serif': {
+    heading: '"Noto Serif", "Playfair Display", Georgia, serif',
+    body: '"Lora", "Noto Serif", Georgia, serif',
+    isCalligraphy: false,
+  },
+  'heritage-garamond': {
+    heading: '"Cormorant Garamond", "Noto Serif", Georgia, serif',
+    body: '"EB Garamond", "Lora", Georgia, serif',
+    isCalligraphy: false,
+  },
+  'calligraphy-charm': {
+    heading: '"Charm", "Playfair Display", Georgia, serif',
+    body: '"Lora", "Noto Serif", Georgia, serif',
+    isCalligraphy: true,
+  },
+  'calligraphy-brush': {
+    heading: '"Dancing Script", "Charm", Georgia, cursive',
+    body: '"Noto Serif", "Lora", Georgia, serif',
+    isCalligraphy: true,
+  },
+  'calligraphy-imperial': {
+    heading: '"Charmonman", "Charm", Georgia, cursive',
+    body: '"EB Garamond", "Lora", Georgia, serif',
+    isCalligraphy: true,
+  },
+  'modern-sans': {
+    heading: '"Playfair Display", "Noto Serif", Georgia, serif',
+    body: '"Be Vietnam Pro", "Plus Jakarta Sans", system-ui, sans-serif',
+    isCalligraphy: false,
+  },
+};

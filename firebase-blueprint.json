@@ -483,6 +483,21 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "studentName", "year", "level", "achievement", "rewardAmount", "visibility", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "UserPresence": {
+      "title": "UserPresence",
+      "description": "Lightweight non-PII online/offline heartbeat record for registered accounts in Hộp thư.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["online", "offline"] },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "status", "visibility", "lastSeenAt", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -569,6 +584,10 @@
     "/scholarshipAwards/{awardId}": {
       "schema": { "$ref": "#/entities/ScholarshipAward" },
       "description": "Annual clan scholarship awards linked to descendant profiles."
+    },
+    "/presence/{userId}": {
+      "schema": { "$ref": "#/entities/UserPresence" },
+      "description": "Lightweight real-time presence heartbeats (online / recently offline / offline) without PII."
     }
   }
 }

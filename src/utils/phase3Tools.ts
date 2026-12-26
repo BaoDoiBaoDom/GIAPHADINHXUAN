@@ -470,16 +470,27 @@ export function runGenealogyHealthCheck(params: {
     detail: `Vòng lặp huyết thống: ${cycleCount} · Liên kết cha/mẹ chưa có hồ sơ: ${orphanParentRefs}`,
   });
 
-  // 3. Hôn nhân (HonNhan) & Liên kết hợp lệ
+  // 3. Hôn nhân (HonNhan) & Liên kết hợp lệ + kiểm tra năm cưới/ly hôn bất thường
+  const maxPlausibleYear = new Date().getFullYear() + 1;
   let orphanMarriages = 0;
+  let invalidMarriageYears = 0;
   for (const mr of marriages) {
     if (!memberIds.has(mr.husbandId) || !memberIds.has(mr.wifeId)) orphanMarriages++;
+    const badWedding =
+      mr.marriageYear !== undefined &&
+      (mr.marriageYear < 1700 || mr.marriageYear > maxPlausibleYear);
+    const badDivorce =
+      mr.divorceYear !== undefined &&
+      (mr.divorceYear < 1700 ||
+        mr.divorceYear > maxPlausibleYear ||
+        (mr.marriageYear !== undefined && mr.divorceYear < mr.marriageYear));
+    if (badWedding || badDivorce) invalidMarriageYears++;
   }
   checks.push({
     id: 3,
     title: '3. Quan hệ Hôn nhân (HonNhan) & Đa hôn nhân',
-    status: orphanMarriages === 0 ? 'PASS' : 'WARN',
-    detail: `${marriages.length} bản ghi hôn nhân · Bản ghi trỏ tới mã không tồn tại: ${orphanMarriages}`,
+    status: orphanMarriages === 0 && invalidMarriageYears === 0 ? 'PASS' : 'WARN',
+    detail: `${marriages.length} bản ghi hôn nhân · Trỏ mã không tồn tại: ${orphanMarriages} · Năm cưới/ly hôn bất thường: ${invalidMarriageYears}`,
   });
 
   // 4. Hệ thống Thẻ 2 trục (The & GanThe)
