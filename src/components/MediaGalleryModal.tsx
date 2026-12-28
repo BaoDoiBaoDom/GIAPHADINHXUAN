@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CloudCog,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -52,17 +53,19 @@ import {
   type FaceTagPin,
 } from '../utils/phase3Tools';
 import {
-  MEDIA_UPLOAD_ENDPOINT_SETTING_KEY,
-  R2_PUBLIC_BASE_SETTING_KEY,
+  downloadMediaFile,
   isAvatarMediaItem,
   planAlbumDeduplication,
+  planMediaDeduplication,
   planPrivatizeAvatarMedia,
   type MediaStorageConfig,
 } from '../utils/mediaTools';
 import { canViewMediaItem } from '../utils/rbacTools';
 import { formatRoleTierLabel } from '../utils/syncEngine';
 import { sanitizeExternalUrl } from '../utils/validation';
+import { MediaCardActionMenu } from './MediaCardActionMenu';
 import { MediaUploadModal } from './MediaUploadModal';
+import { R2StorageConfigPanel } from './R2StorageConfigPanel';
 
 interface MediaGalleryModalProps {
   albums: Album[];
@@ -91,6 +94,7 @@ interface MediaGalleryModalProps {
     photoUrl: string
   ) => Promise<void>;
   onDeduplicateAlbums?: () => Promise<{ removedAlbums: number; remappedMedia: number }>;
+  onDeduplicateMedia?: () => Promise<{ removedDuplicates: number; mergedGroups: number }>;
   onPrivatizeAvatars?: () => Promise<{ privatizedMedia: number; privatizedAlbums: number }>;
 }
 
@@ -131,13 +135,14 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
   onSaveSetting,
   onSetMemberPhoto,
   onDeduplicateAlbums,
+  onDeduplicateMedia,
   onPrivatizeAvatars,
 }) => {
   const [categoryFilter, setCategoryFilter] = useState<MediaCategoryFilter>('all');
   const [memberFilterId, setMemberFilterId] = useState<string>(initialMemberId ?? 'all');
   const [search, setSearch] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(24);
-  const [optimizingBusy, setOptimizingBusy] = useState<'dedup' | 'privatize' | null>(null);
+  const [optimizingBusy, setOptimizingBusy] = useState<'dedup' | 'dedupMedia' | 'privatize' | null>(null);
 
   // Lightbox, Slideshow (Liveshow) & Face-Tagging state
   const [lightboxId, setLightboxId] = useState<string | null>(null);
@@ -154,9 +159,6 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
   const [showStorageConfig, setShowStorageConfig] = useState(false);
-  const [draftR2Base, setDraftR2Base] = useState(storageConfig?.r2PublicBaseUrl ?? '');
-  const [draftUploadEp, setDraftUploadEp] = useState(storageConfig?.uploadEndpointUrl ?? '');
-  const [savingStorage, setSavingStorage] = useState(false);
 
   // Bulk Selection Mode (Manager / Admin)
   const [bulkMode, setBulkMode] = useState(false);
@@ -166,12 +168,6 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
   const [bulkBusy, setBulkBusy] = useState(false);
 
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [confirmDeleteMediaId, setConfirmDeleteMediaId] = useState<string | null>(null);
-
-  useEffect(() => {
-    setDraftR2Base(storageConfig?.r2PublicBaseUrl ?? '');
-    setDraftUploadEp(storageConfig?.uploadEndpointUrl ?? '');
-  }, [storageConfig?.r2PublicBaseUrl, storageConfig?.uploadEndpointUrl]);
 
   const effectiveRoleTier: UserRoleTier = roleTier ?? (canManage ? 'admin' : 'guest');
   const effectiveSignedIn = isSignedIn ?? canManage;
@@ -181,6 +177,11 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
   const albumDedupPlan = useMemo(
     () => planAlbumDeduplication(albums, media),
     [albums, media]
+  );
+
+  const mediaDedupPlan = useMemo(
+    () => planMediaDeduplication(media, members, albums, storageConfig?.r2PublicBaseUrl),
+    [media, members, albums, storageConfig?.r2PublicBaseUrl]
   );
 
   const avatarPrivatizePlan = useMemo(
@@ -357,28 +358,6 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
     return list.slice(0, 24);
   }, [members, pinMemberSearch]);
 
-  const handleSaveStorageConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onSaveSetting) return;
-    setSavingStorage(true);
-    try {
-      await onSaveSetting(
-        R2_PUBLIC_BASE_SETTING_KEY,
-        draftR2Base.trim(),
-        'Tên miền public Cloudflare R2 (tương thích bản GAS HienThiR2Url)'
-      );
-      await onSaveSetting(
-        MEDIA_UPLOAD_ENDPOINT_SETTING_KEY,
-        draftUploadEp.trim(),
-        'Điểm tải lên Cloudflare R2 Worker / GAS Bridge'
-      );
-      setShowStorageConfig(false);
-      setFeedback('Đã lưu cấu hình kho lưu trữ Cloudflare R2 / GAS Bridge.');
-    } finally {
-      setSavingStorage(false);
-    }
-  };
-
   const toggleBulkSelect = (id: string) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
@@ -434,6 +413,21 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
         res.removedAlbums > 0
           ? `Đã gộp ${res.removedAlbums} Album trùng lặp và chuyển ${res.remappedMedia} tư liệu về Album chuẩn.`
           : 'Không phát hiện Album nào bị trùng lặp.'
+      );
+    } finally {
+      setOptimizingBusy(null);
+    }
+  };
+
+  const handleRunDeduplicateMedia = async () => {
+    if (!onDeduplicateMedia) return;
+    setOptimizingBusy('dedupMedia');
+    try {
+      const res = await onDeduplicateMedia();
+      setFeedback(
+        res.removedDuplicates > 0
+          ? `Đã gộp ${res.removedDuplicates} ảnh trùng lặp (${res.mergedGroups} nhóm) và giữ lại đầy đủ nhãn gắn người.`
+          : 'Không phát hiện ảnh nào bị trùng lặp.'
       );
     } finally {
       setOptimizingBusy(null);
@@ -539,9 +533,9 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
         }
       >
         {/* Header */}
-        <div className="bg-white border-b border-[#EFECE4] px-4 sm:px-6 py-4 flex items-center justify-between gap-3">
+        <div className="bg-white border-b border-[#EFECE4] px-4 sm:px-6 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
           <div className="min-w-0">
-            <h2 className="font-serif text-xl sm:text-2xl font-semibold text-stone-900 truncate">
+            <h2 className="font-serif text-lg sm:text-2xl font-semibold text-stone-900 truncate">
               Thư viện Ảnh, Video &amp; Tư liệu Dòng họ
             </h2>
             <p className="text-xs text-stone-500 mt-0.5 tabular-nums truncate">
@@ -551,16 +545,17 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
               </span>
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {visibleMedia.length > 1 && (
               <button
                 type="button"
+                title="Trình chiếu Liveshow"
                 onClick={() => {
                   setLightboxId(visibleMedia[0].id);
                   setSlideshowPlaying(true);
                   setPinEditMode(false);
                 }}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-white cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
                 <span>Liveshow</span>
@@ -570,16 +565,22 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
               <button
                 type="button"
                 title="Cấu hình kho lưu trữ Cloudflare R2 / GAS Bridge"
-                aria-label="Cấu hình lưu trữ ảnh & video"
+                aria-label="Cấu hình lưu trữ Cloudflare R2"
                 onClick={() => setShowStorageConfig((prev) => !prev)}
-                className={`min-h-[36px] min-w-[36px] px-2.5 py-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
                   showStorageConfig
                     ? 'bg-emerald-950 border-emerald-950 text-white'
-                    : 'border-[#D8D1C4] bg-white text-stone-700 hover:bg-stone-50'
+                    : 'border-[#D8D1C4] bg-white text-stone-800 hover:bg-stone-50'
                 }`}
               >
-                <CloudCog className="w-4 h-4" aria-hidden="true" />
-                <span className="hidden md:inline">Kho R2</span>
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    storageConfig?.uploadEndpointUrl ? 'bg-emerald-500' : 'bg-amber-500'
+                  }`}
+                />
+                <CloudCog className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="sm:hidden">R2</span>
+                <span className="hidden sm:inline">Kho R2</span>
               </button>
             )}
             {canUploadOwnMedia && (
@@ -590,10 +591,13 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                   setEditingMedia(null);
                   setUploadModalOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer ml-auto sm:ml-0"
               >
                 <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{canManage ? 'Thêm ảnh / Video' : 'Đăng ảnh dòng họ'}</span>
+                <span className="sm:hidden">Thêm ảnh</span>
+                <span className="hidden sm:inline">
+                  {canManage ? 'Thêm ảnh / Video' : 'Đăng ảnh dòng họ'}
+                </span>
               </button>
             )}
             {!asPage && (
@@ -601,7 +605,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label="Đóng thư viện ảnh"
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-stone-600 hover:bg-stone-100 cursor-pointer"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-stone-600 hover:bg-stone-100 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -631,6 +635,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
           {/* Manager/Admin Optimization Banner */}
           {canManage &&
             (albumDedupPlan.removedAlbumIds.length > 0 ||
+              mediaDedupPlan.duplicateMediaIds.length > 0 ||
               avatarPrivatizePlan.changedItems.length > 0 ||
               avatarPrivatizePlan.avatarAlbumsToPrivatize.length > 0) && (
               <div className="rounded-xl border border-amber-900/25 bg-amber-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -640,9 +645,14 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                     <span>Gợi ý tối ưu Kho ảnh (chuẩn GAS)</span>
                   </p>
                   <p className="text-amber-900/90">
+                    {mediaDedupPlan.duplicateMediaIds.length > 0 && (
+                      <span>
+                        Phát hiện <strong>{mediaDedupPlan.duplicateMediaIds.length}</strong> ảnh trùng lặp ({mediaDedupPlan.duplicateGroupCount} nhóm).{' '}
+                      </span>
+                    )}
                     {albumDedupPlan.removedAlbumIds.length > 0 && (
                       <span>
-                        Phát hiện <strong>{albumDedupPlan.removedAlbumIds.length}</strong> Album trùng lặp.{' '}
+                        Phát hiện <strong>{albumDedupPlan.removedAlbumIds.length}</strong> Album trùng tên.{' '}
                       </span>
                     )}
                     {(avatarPrivatizePlan.changedItems.length > 0 ||
@@ -654,12 +664,27 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {mediaDedupPlan.duplicateMediaIds.length > 0 && onDeduplicateMedia && (
+                    <button
+                      type="button"
+                      disabled={optimizingBusy !== null}
+                      onClick={() => void handleRunDeduplicateMedia()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-900 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {optimizingBusy === 'dedupMedia'
+                          ? 'Đang gộp ảnh...'
+                          : `Gộp ${mediaDedupPlan.duplicateMediaIds.length} ảnh trùng`}
+                      </span>
+                    </button>
+                  )}
                   {albumDedupPlan.removedAlbumIds.length > 0 && onDeduplicateAlbums && (
                     <button
                       type="button"
                       disabled={optimizingBusy !== null}
                       onClick={() => void handleRunDeduplicateAlbums()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-900 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-60 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-900/35 bg-white text-amber-950 text-xs font-semibold hover:bg-amber-100/60 disabled:opacity-60 cursor-pointer"
                     >
                       <Layers className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>
@@ -682,7 +707,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                         <span>
                           {optimizingBusy === 'privatize'
                             ? 'Đang cập nhật...'
-                            : `Chuyển ${avatarPrivatizePlan.changedItems.length} ảnh đại diện sang Riêng tư`}
+                            : `Ẩn ${avatarPrivatizePlan.changedItems.length} ảnh đại diện`}
                         </span>
                       </button>
                     )}
@@ -692,61 +717,12 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
 
           {/* Storage Config Drawer */}
           {canManage && showStorageConfig && onSaveSetting && (
-            <form
-              onSubmit={handleSaveStorageConfig}
-              className="bg-white border border-emerald-900/25 rounded-xl p-4 sm:p-5 space-y-3"
-            >
-              <div>
-                <h3 className="font-serif text-base font-semibold text-stone-900">
-                  Cấu hình Lưu trữ Ảnh &amp; Video (Cloudflare R2 / GAS Bridge)
-                </h3>
-                <p className="text-xs text-stone-500 mt-0.5">
-                  Ảnh tải từ máy tính/điện thoại mặc định được nén WebP tối ưu. Khi gắn máy chủ R2, ảnh gốc &amp; video sẽ lưu thẳng lên R2.
-                </p>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-stone-700">
-                    Tên miền public Cloudflare R2 (HienThiR2Url)
-                  </span>
-                  <input
-                    type="url"
-                    value={draftR2Base}
-                    onChange={(e) => setDraftR2Base(e.target.value)}
-                    placeholder="https://pub-xxxx.r2.dev"
-                    className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-xs text-stone-900"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-stone-700">
-                    Endpoint tải lên (Worker / GAS Bridge)
-                  </span>
-                  <input
-                    type="url"
-                    value={draftUploadEp}
-                    onChange={(e) => setDraftUploadEp(e.target.value)}
-                    placeholder="https://upload.domain.com/upload"
-                    className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-xs text-stone-900"
-                  />
-                </label>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="submit"
-                  disabled={savingStorage}
-                  className="px-4 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
-                >
-                  {savingStorage ? 'Đang lưu...' : 'Lưu cấu hình'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowStorageConfig(false)}
-                  className="px-3 py-2 rounded-lg border border-[#D8D1C4] text-xs font-medium text-stone-700 cursor-pointer"
-                >
-                  Đóng
-                </button>
-              </div>
-            </form>
+            <R2StorageConfigPanel
+              storageConfig={storageConfig}
+              onSaveSetting={(key, value) => onSaveSetting(key, value)}
+              onClose={() => setShowStorageConfig(false)}
+              onSavedFeedback={(msg) => setFeedback(msg)}
+            />
           )}
 
           {/* Clean Global Gallery Filter Bar (No Albums here — Albums live inside each member's Kho ảnh) */}
@@ -1007,7 +983,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                   return (
                     <article
                       key={item.id}
-                      className={`bg-white border rounded-xl overflow-hidden flex flex-col transition-colors ${
+                      className={`bg-white border rounded-xl overflow-visible flex flex-col transition-colors ${
                         isBulkSelected
                           ? 'border-emerald-900 ring-2 ring-emerald-900/20'
                           : doc
@@ -1029,7 +1005,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                           setPinEditMode(false);
                           setPendingPinCoord(null);
                         }}
-                        className={`relative aspect-4/3 overflow-hidden text-left group cursor-pointer ${
+                        className={`relative aspect-4/3 rounded-t-xl overflow-hidden text-left group cursor-pointer ${
                           doc ? 'bg-[#FAF6ED]' : 'bg-stone-900'
                         }`}
                       >
@@ -1166,45 +1142,36 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                               )}
                             </div>
 
-                            {editable && (
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  aria-label={`Sửa ${item.title}`}
-                                  onClick={() => {
-                                    setEditingMedia(item);
-                                    setUploadModalOpen(true);
-                                  }}
-                                  className="p-1 rounded text-stone-500 hover:text-emerald-900 hover:bg-stone-100 cursor-pointer"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                                {onDeleteMedia && (
-                                  confirmDeleteMediaId === item.id ? (
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        await onDeleteMedia(item.id);
-                                        setConfirmDeleteMediaId(null);
-                                        setFeedback(`Đã xóa tư liệu "${item.title}".`);
-                                      }}
-                                      className="px-2 py-0.5 rounded bg-red-700 text-white text-[10px] font-medium cursor-pointer"
-                                    >
-                                      Xóa
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      aria-label={`Xóa ${item.title}`}
-                                      onClick={() => setConfirmDeleteMediaId(item.id)}
-                                      className="p-1 rounded text-stone-500 hover:text-red-700 hover:bg-red-50 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  )
-                                )}
-                              </div>
-                            )}
+                            <MediaCardActionMenu
+                              item={item}
+                              canEdit={editable}
+                              r2PublicBaseUrl={storageConfig?.r2PublicBaseUrl}
+                              onEdit={(it) => {
+                                setEditingMedia(it);
+                                setUploadModalOpen(true);
+                              }}
+                              onDelete={onDeleteMedia}
+                              onChangeVisibility={async (it, vis) => {
+                                await onSaveMedia({ ...it, visibility: vis });
+                              }}
+                              onSetAsAvatar={
+                                ownerMember && onSetMemberPhoto
+                                  ? async (it) => {
+                                      await onSetMemberPhoto(ownerMember.id, 'avatar', it.url);
+                                      setFeedback(`Đã đặt ảnh đại diện cho ${ownerMember.fullName}.`);
+                                    }
+                                  : undefined
+                              }
+                              onSetAsCover={
+                                ownerMember && onSetMemberPhoto
+                                  ? async (it) => {
+                                      await onSetMemberPhoto(ownerMember.id, 'familyCover', it.url);
+                                      setFeedback(`Đã đặt ảnh bìa gia đình cho ${ownerMember.fullName}.`);
+                                    }
+                                  : undefined
+                              }
+                              onFeedback={(msg) => setFeedback(msg)}
+                            />
                           </div>
 
                           <h3 className="font-serif text-base font-semibold text-stone-900 leading-snug">
@@ -1271,11 +1238,18 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
         <MediaUploadModal
           editingItem={editingMedia}
           showAlbumField={false}
+          albums={albums}
           allMedia={activeMediaList}
           members={members}
           storageConfig={storageConfig}
           canManage={canManage}
+          roleTier={effectiveRoleTier}
+          isSignedIn={effectiveSignedIn}
           verifiedMemberId={verifiedMemberId}
+          fiveGenScopeIds={fiveGenScopeIds}
+          onOpenStorageConfig={
+            canManage && onSaveSetting ? () => setShowStorageConfig(true) : undefined
+          }
           onSaveMedia={onSaveMedia}
           onClose={() => {
             setUploadModalOpen(false);
@@ -1372,6 +1346,21 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                     <span>{pinEditMode ? 'Xong gắn người' : 'Gắn người'}</span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void downloadMediaFile(lightboxItem, storageConfig?.r2PublicBaseUrl).then((res) =>
+                      setFeedback(res.message)
+                    );
+                  }}
+                  aria-label="Tải tư liệu về máy"
+                  title="Tải về máy"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                  <span className="hidden sm:inline">Tải về</span>
+                </button>
 
                 {canEditLightbox && (
                   <button

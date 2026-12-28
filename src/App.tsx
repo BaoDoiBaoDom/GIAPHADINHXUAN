@@ -236,6 +236,7 @@ import { buildAlertsBundle, type AlertScope } from './utils/alerts';
 import {
   getMediaStorageConfig,
   planAlbumDeduplication,
+  planMediaDeduplication,
   planPrivatizeAvatarMedia,
 } from './utils/mediaTools';
 import {
@@ -2571,7 +2572,13 @@ export default function App() {
     await handleSelfUpdateProfile(updated);
   };
 
-  const mediaStorageConfig = useMemo(() => getMediaStorageConfig(settings), [settings]);
+  const mediaStorageConfig = useMemo(() => {
+    const base = getMediaStorageConfig(settings);
+    return {
+      ...base,
+      getAuthToken: user ? () => user.getIdToken() : undefined,
+    };
+  }, [settings, user]);
 
   const handleQuickChangePhoto = async (
     memberId: string,
@@ -2634,6 +2641,46 @@ export default function App() {
     return {
       removedAlbums: plan.removedAlbumIds.length,
       remappedMedia: changedMediaItems.length,
+    };
+  };
+
+  const handleDeduplicateMedia = async () => {
+    const plan = planMediaDeduplication(
+      media,
+      activeMembers,
+      albums,
+      mediaStorageConfig.r2PublicBaseUrl
+    );
+    if (plan.duplicateMediaIds.length === 0) {
+      return { removedDuplicates: 0, mergedGroups: 0 };
+    }
+    setMedia(plan.mergedMedia);
+
+    const dupSet = new Set(plan.duplicateMediaIds);
+    const softDeletedDups = plan.mergedMedia.filter((m) => dupSet.has(m.id));
+    const itemsToPersist = [...plan.updatedPrimaryItems, ...softDeletedDups];
+
+    if (user && canManage) {
+      try {
+        if (itemsToPersist.length > 0) {
+          await batchSaveMediaItemsToFirestore(itemsToPersist, user.uid);
+        }
+        await bumpLocalAndCloudManifest(['media']);
+      } catch (err) {
+        reportCloudError('Gộp ảnh trùng lặp lên Firestore thất bại', err);
+        throw err;
+      }
+    }
+    await recordAudit({
+      action: 'CHINH_SUA',
+      table: 'KhoAnh',
+      targetId: 'DEDUP_MEDIA',
+      targetLabel: `Gộp ${plan.duplicateMediaIds.length} ảnh trùng lặp`,
+      note: `Đã gộp ${plan.duplicateGroupCount} nhóm ảnh trùng lặp, giữ trọn nhãn gắn người & ẩn ${plan.duplicateMediaIds.length} bản thừa`,
+    });
+    return {
+      removedDuplicates: plan.duplicateMediaIds.length,
+      mergedGroups: plan.duplicateGroupCount,
     };
   };
 
@@ -3622,6 +3669,7 @@ export default function App() {
           }
           isSignedIn={Boolean(user)}
           roleTier={roleTier}
+          fiveGenScopeIds={fiveGenScopeIds}
           privatePii={privatePiiMap[activeProfile.id] ?? null}
           myMemberId={effectiveVerifiedMemberId}
           viewCount={profileViews[activeProfile.id] ?? 1}
@@ -3630,6 +3678,11 @@ export default function App() {
           onDeleteMedia={handleDeleteMedia}
           onSaveAlbum={handleSaveAlbum}
           onDeleteAlbum={handleDeleteAlbum}
+          onDeduplicateAlbums={handleDeduplicateAlbums}
+          onDeduplicateMedia={handleDeduplicateMedia}
+          onSaveSetting={(key, value) =>
+            handleSaveSetting({ key, value, visibility: 'public' })
+          }
           onQuickChangePhoto={handleQuickChangePhoto}
           onSelfUpdateProfile={handleSelfUpdateProfile}
           onDeleteMember={handleDeleteMember}
@@ -3756,6 +3809,7 @@ export default function App() {
           }
           onSetMemberPhoto={handleSetMemberPhoto}
           onDeduplicateAlbums={handleDeduplicateAlbums}
+          onDeduplicateMedia={handleDeduplicateMedia}
           onPrivatizeAvatars={handlePrivatizeAvatars}
         />
       )}

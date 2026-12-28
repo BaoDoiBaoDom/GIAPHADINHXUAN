@@ -22,6 +22,7 @@ import {
   Sparkles,
   Tag as TagIcon,
   Trash2,
+  Upload,
   UserPlus,
   Users,
   X,
@@ -375,6 +376,11 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   const [photoUrl, setPhotoUrl] = useState(editingMember?.photoUrl ?? '');
   const [familyCoverUrl, setFamilyCoverUrl] = useState(editingMember?.familyCoverUrl ?? '');
   const [photoPickerTarget, setPhotoPickerTarget] = useState<'avatar' | 'cover' | null>(null);
+  const [photoPickerInitialTab, setPhotoPickerInitialTab] = useState<'upload' | 'library'>('upload');
+  const openPhotoPicker = (target: 'avatar' | 'cover', initialTab: 'upload' | 'library') => {
+    setPhotoPickerInitialTab(initialTab);
+    setPhotoPickerTarget(target);
+  };
 
   // Strictly isolated PII state (/members/{id}/private/pii)
   const [phone, setPhone] = useState(editingPrivatePii?.phone ?? '');
@@ -1790,17 +1796,20 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
               courtesyName.trim(),
               academicTitle.trim(),
               careerHistory.trim(),
+              biography.trim(),
             ].filter(Boolean).length;
             const geoBurialCount = [
               hometown.trim(),
               birthPlace.trim(),
               !isLiving ? burialPlace.trim() : '',
             ].filter(Boolean).length;
-            const mediaBioCount = [
+            const mediaPhotoCount = [
               photoUrl.trim(),
               familyCoverUrl.trim(),
-              biography.trim(),
             ].filter(Boolean).length;
+            const libraryPhotoCount = activeMedia.filter(
+              (item) => item.mediaType !== 'video' && item.mediaType !== 'document'
+            ).length;
             const privatePiiCount = [
               phone.trim(),
               (zaloSameAsPhone ? phone.trim() : zalo.trim()),
@@ -2659,7 +2668,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           <ChevronRight className="w-4 h-4 text-stone-500 shrink-0" />
                         )}
                         <span className="text-xs font-semibold text-stone-900 truncate">
-                          Con thứ, Tên tự / Pháp danh, Học vị &amp; Công tác
+                          Con thứ, Tên tự / Pháp danh, Học vị, Công tác &amp; Tiểu sử
                         </span>
                       </div>
                       <span className="text-[11px] font-medium text-stone-500 shrink-0">
@@ -2743,6 +2752,19 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                             className="w-full p-2.5 rounded-lg border border-[#D8D1C4] text-sm"
                           />
                         </div>
+                        <div className="sm:col-span-12 space-y-1">
+                          <label htmlFor="m-bio" className="block text-xs font-medium text-stone-700">
+                            Tiểu sử &amp; Ghi chú công khai
+                          </label>
+                          <textarea
+                            id="m-bio"
+                            rows={3}
+                            value={biography}
+                            onChange={(e) => setBiography(e.target.value)}
+                            placeholder="Tóm tắt tiểu sử, kỷ niệm, dấu ấn cuộc đời..."
+                            className="w-full p-2.5 rounded-lg border border-[#D8D1C4] text-sm"
+                          />
+                        </div>
                       </div>
                     )}
                   </div>
@@ -2822,7 +2844,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                     )}
                   </div>
 
-                  {/* Accordion C: Hình ảnh & Tiểu sử */}
+                  {/* Accordion C: Ảnh chân dung & Ảnh bìa (Tải ảnh / Chọn trong kho) */}
                   <div className="rounded-xl border border-[#E6E1D6] overflow-hidden bg-white">
                     <button
                       type="button"
@@ -2837,20 +2859,31 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           <ChevronRight className="w-4 h-4 text-stone-500 shrink-0" />
                         )}
                         <span className="text-xs font-semibold text-stone-900 truncate">
-                          Ảnh chân dung, Ảnh bìa &amp; Tiểu sử công khai
+                          Ảnh chân dung &amp; Ảnh bìa (Tải ảnh / Chọn trong kho)
                         </span>
                       </div>
                       <span className="text-[11px] font-medium text-stone-500 shrink-0">
-                        {mediaBioCount > 0 ? `${mediaBioCount} mục đã nhập` : 'Tùy chọn'}
+                        {mediaPhotoCount > 0 ? `${mediaPhotoCount}/2 ảnh đã chọn` : 'Tùy chọn'}
                       </span>
                     </button>
                     {openSections.mediaBio && (
-                      <div className="p-4 pt-2 border-t border-[#EFECE4] space-y-3.5">
+                      <div className="p-4 pt-3 border-t border-[#EFECE4] space-y-3">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                          <div className="space-y-1.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-3">
-                            <span className="block text-xs font-medium text-stone-700">
-                              Ảnh đại diện
-                            </span>
+                          <div className="space-y-2.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-3.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="block text-xs font-semibold text-stone-800">
+                                Ảnh đại diện
+                              </span>
+                              {photoUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPhotoUrl('')}
+                                  className="text-[11px] font-medium text-rose-700 hover:underline cursor-pointer"
+                                >
+                                  Gỡ ảnh
+                                </button>
+                              )}
+                            </div>
                             <div className="flex items-center gap-3">
                               {photoUrl ? (
                                 <img
@@ -2858,39 +2891,51 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                                     normalizeMediaLinkInput(photoUrl, 'image').url
                                   )}
                                   alt="Xem trước ảnh đại diện"
-                                  className="w-12 h-12 rounded-full object-cover border border-[#D8D1C4] shrink-0"
+                                  className="w-14 h-14 rounded-full object-cover border border-[#D8D1C4] shrink-0"
                                 />
                               ) : (
-                                <div className="w-12 h-12 rounded-full border border-dashed border-[#D8D1C4] bg-white flex items-center justify-center text-stone-400 shrink-0">
+                                <div className="w-14 h-14 rounded-full border border-dashed border-[#D8D1C4] bg-white flex items-center justify-center text-stone-400 shrink-0">
                                   <Camera className="w-5 h-5" aria-hidden="true" />
                                 </div>
                               )}
                               <div className="flex flex-wrap items-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => setPhotoPickerTarget('avatar')}
+                                  onClick={() => openPhotoPicker('avatar', 'upload')}
+                                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+                                >
+                                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Tải ảnh từ máy</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openPhotoPicker('avatar', 'library')}
                                   className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-emerald-900/25 bg-white text-xs font-medium text-emerald-950 hover:bg-emerald-50 cursor-pointer"
                                 >
-                                  <Camera className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                                  <span>{photoUrl ? 'Đổi ảnh' : 'Chọn / Tải ảnh'}</span>
+                                  <ImageIcon className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                                  <span>
+                                    Chọn trong kho{libraryPhotoCount > 0 ? ` (${libraryPhotoCount})` : ''}
+                                  </span>
                                 </button>
-                                {photoUrl && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setPhotoUrl('')}
-                                    className="min-h-[36px] px-2.5 rounded-lg text-xs text-rose-700 hover:bg-rose-50 cursor-pointer"
-                                  >
-                                    Gỡ ảnh
-                                  </button>
-                                )}
                               </div>
                             </div>
                           </div>
 
-                          <div className="space-y-1.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-3">
-                            <span className="block text-xs font-medium text-stone-700">
-                              Ảnh bìa tường hồ sơ
-                            </span>
+                          <div className="space-y-2.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-3.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="block text-xs font-semibold text-stone-800">
+                                Ảnh bìa tường hồ sơ
+                              </span>
+                              {familyCoverUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => setFamilyCoverUrl('')}
+                                  className="text-[11px] font-medium text-rose-700 hover:underline cursor-pointer"
+                                >
+                                  Gỡ bìa
+                                </button>
+                              )}
+                            </div>
                             <div className="flex items-center gap-3">
                               {familyCoverUrl ? (
                                 <img
@@ -2898,47 +2943,35 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                                     normalizeMediaLinkInput(familyCoverUrl, 'image').url
                                   )}
                                   alt="Xem trước ảnh bìa"
-                                  className="w-20 h-12 rounded-lg object-cover border border-[#D8D1C4] shrink-0"
+                                  className="w-20 h-14 rounded-lg object-cover border border-[#D8D1C4] shrink-0"
                                 />
                               ) : (
-                                <div className="w-20 h-12 rounded-lg border border-dashed border-[#D8D1C4] bg-white flex items-center justify-center text-stone-400 shrink-0">
+                                <div className="w-20 h-14 rounded-lg border border-dashed border-[#D8D1C4] bg-white flex items-center justify-center text-stone-400 shrink-0">
                                   <ImageIcon className="w-5 h-5" aria-hidden="true" />
                                 </div>
                               )}
                               <div className="flex flex-wrap items-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => setPhotoPickerTarget('cover')}
+                                  onClick={() => openPhotoPicker('cover', 'upload')}
+                                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+                                >
+                                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Tải ảnh từ máy</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openPhotoPicker('cover', 'library')}
                                   className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-emerald-900/25 bg-white text-xs font-medium text-emerald-950 hover:bg-emerald-50 cursor-pointer"
                                 >
                                   <ImageIcon className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                                  <span>{familyCoverUrl ? 'Đổi ảnh bìa' : 'Chọn / Tải ảnh'}</span>
+                                  <span>
+                                    Chọn trong kho{libraryPhotoCount > 0 ? ` (${libraryPhotoCount})` : ''}
+                                  </span>
                                 </button>
-                                {familyCoverUrl && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setFamilyCoverUrl('')}
-                                    className="min-h-[36px] px-2.5 rounded-lg text-xs text-rose-700 hover:bg-rose-50 cursor-pointer"
-                                  >
-                                    Gỡ bìa
-                                  </button>
-                                )}
                               </div>
                             </div>
                           </div>
-                        </div>
-
-                        <div className="space-y-1">
-                          <label htmlFor="m-bio" className="block text-xs font-medium text-stone-700">
-                            Tiểu sử &amp; Ghi chú công khai
-                          </label>
-                          <textarea
-                            id="m-bio"
-                            rows={3}
-                            value={biography}
-                            onChange={(e) => setBiography(e.target.value)}
-                            className="w-full p-2.5 rounded-lg border border-[#D8D1C4] text-sm"
-                          />
                         </div>
                       </div>
                     )}
@@ -3717,11 +3750,18 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
         <PhotoPickerModal
           open={Boolean(photoPickerTarget)}
           target={photoPickerTarget}
+          initialTab={photoPickerInitialTab}
           memberId={editingMember?.id}
           memberName={fullName || editingMember?.fullName}
           currentUrl={photoPickerTarget === 'avatar' ? photoUrl : familyCoverUrl}
           allMedia={activeMedia}
+          members={members}
+          albums={albums}
           storageConfig={storageConfig}
+          canManage={isAdmin || isManager}
+          roleTier={roleTier}
+          isSignedIn={Boolean(user)}
+          verifiedMemberId={verifiedMemberId}
           canSaveToGallery={false}
           onSelectUrl={(url) => {
             if (photoPickerTarget === 'avatar') {

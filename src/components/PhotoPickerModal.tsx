@@ -3,18 +3,21 @@ import {
   Camera,
   Check,
   Image as ImageIcon,
+  Lock,
   Search,
   Sparkles,
   Upload,
   X,
 } from 'lucide-react';
-import type { MediaItem } from '../types/genealogy';
+import type { Album, MediaItem, Member, UserRoleTier } from '../types/genealogy';
 import {
   getMediaThumbnailUrl,
   isDocumentMedia,
   isVideoMedia,
 } from '../utils/phase3Tools';
+import { canViewMediaItem } from '../utils/rbacTools';
 import {
+  isAvatarMediaItem,
   processAndUploadMediaFile,
   sanitizeImageOrMediaUrl,
   type MediaStorageConfig,
@@ -25,12 +28,20 @@ type PickerTab = 'upload' | 'library';
 interface PhotoPickerModalProps {
   open: boolean;
   target: 'avatar' | 'cover' | 'illustration';
+  initialTab?: PickerTab;
   memberId?: string;
   memberName?: string;
   currentUrl?: string;
   allMedia: MediaItem[];
+  members?: Member[];
+  albums?: Album[];
   storageConfig?: MediaStorageConfig;
   canSaveToGallery?: boolean;
+  canManage?: boolean;
+  roleTier?: UserRoleTier;
+  isSignedIn?: boolean;
+  verifiedMemberId?: string;
+  fiveGenScopeIds?: ReadonlySet<string>;
   /** Optional callback providing the picked MediaItem ID when selected from Kho ảnh */
   onSelectUrl: (url: string, alsoAddToGallery?: boolean, pickedMediaId?: string) => Promise<void> | void;
   onClose: () => void;
@@ -39,16 +50,24 @@ interface PhotoPickerModalProps {
 export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
   open,
   target,
+  initialTab = 'upload',
   memberId,
   memberName,
   currentUrl,
   allMedia,
+  members = [],
+  albums = [],
   storageConfig,
   canSaveToGallery = true,
+  canManage = false,
+  roleTier,
+  isSignedIn = true,
+  verifiedMemberId,
+  fiveGenScopeIds,
   onSelectUrl,
   onClose,
 }) => {
-  const [tab, setTab] = useState<PickerTab>('upload');
+  const [tab, setTab] = useState<PickerTab>(initialTab);
   const [selectedUrl, setSelectedUrl] = useState('');
   const [selectedMediaId, setSelectedMediaId] = useState<string | undefined>(undefined);
   const [statusNote, setStatusNote] = useState<string | null>(null);
@@ -61,13 +80,14 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
   // Library tab filter
   const [libraryScope, setLibraryScope] = useState<'member' | 'all'>('all');
   const [librarySearch, setLibrarySearch] = useState('');
+  const [showPrivateInAll, setShowPrivateInAll] = useState(false);
   const [previewBroken, setPreviewBroken] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    setTab('upload');
+    setTab(initialTab);
     setSelectedUrl(currentUrl ?? '');
     setSelectedMediaId(undefined);
     setStatusNote(null);
@@ -87,7 +107,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
         )
     );
     setLibraryScope(hasMemberPhotos ? 'member' : 'all');
-  }, [open, currentUrl, memberId, allMedia]);
+  }, [open, initialTab, currentUrl, memberId, allMedia]);
 
   useEffect(() => {
     if (!open) return;
@@ -98,22 +118,71 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  const libraryImages = useMemo(() => {
+  const effectiveRoleTier: UserRoleTier =
+    roleTier ?? (canManage ? 'admin' : verifiedMemberId ? 'verified_member' : 'guest');
+
+  const { libraryImages, hiddenPrivateCount } = useMemo(() => {
     const q = librarySearch.trim().toLowerCase();
-    return allMedia.filter((item) => {
+    const base = allMedia.filter((item) => {
       if (item.isDeleted || isVideoMedia(item) || isDocumentMedia(item)) return false;
+      if (!getMediaThumbnailUrl(item)) return false;
+      if (
+        !canViewMediaItem({
+          visibility: item.visibility,
+          itemMemberId: item.memberId,
+          itemTaggedMemberIds: item.taggedMemberIds,
+          roleTier: effectiveRoleTier,
+          isSignedIn,
+          verifiedMemberId: verifiedMemberId ?? memberId,
+          fiveGenScopeIds,
+        })
+      ) {
+        return false;
+      }
       if (libraryScope === 'member' && memberId) {
         const belongs =
           item.memberId === memberId || (item.taggedMemberIds ?? []).includes(memberId);
         if (!belongs) return false;
       }
-      if (q) {
-        const haystack = `${item.title} ${item.caption ?? ''} ${item.photoType ?? ''}`.toLowerCase();
-        if (!haystack.includes(q)) return false;
-      }
-      return Boolean(getMediaThumbnailUrl(item));
+      return true;
     });
-  }, [allMedia, libraryScope, librarySearch, memberId]);
+
+    const isOtherPrivateOrAvatar = (item: MediaItem) => {
+      if (libraryScope === 'member') return false;
+      const belongsToCurrent = Boolean(
+        memberId && (item.memberId === memberId || (item.taggedMemberIds ?? []).includes(memberId))
+      );
+      if (belongsToCurrent) return false;
+      return item.visibility === 'private' || isAvatarMediaItem(item, members, albums);
+    };
+
+    const hiddenCount = base.filter(isOtherPrivateOrAvatar).length;
+    const afterPrivacy =
+      showPrivateInAll && canManage
+        ? base
+        : base.filter((item) => !isOtherPrivateOrAvatar(item));
+
+    const filtered = afterPrivacy.filter((item) => {
+      if (!q) return true;
+      const haystack = `${item.title} ${item.caption ?? ''} ${item.photoType ?? ''}`.toLowerCase();
+      return haystack.includes(q);
+    });
+
+    return { libraryImages: filtered, hiddenPrivateCount: hiddenCount };
+  }, [
+    allMedia,
+    libraryScope,
+    librarySearch,
+    memberId,
+    effectiveRoleTier,
+    isSignedIn,
+    verifiedMemberId,
+    fiveGenScopeIds,
+    members,
+    albums,
+    showPrivateInAll,
+    canManage,
+  ]);
 
   if (!open) return null;
 
@@ -173,9 +242,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
     }
   };
 
-  const totalLibraryCount = allMedia.filter(
-    (m) => !m.isDeleted && !isVideoMedia(m) && !isDocumentMedia(m)
-  ).length;
+  const totalLibraryCount = libraryImages.length;
 
   return (
     <div
@@ -403,6 +470,18 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
                 </div>
               </div>
 
+              {canManage && libraryScope === 'all' && hiddenPrivateCount > 0 && (
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-stone-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showPrivateInAll}
+                    onChange={(e) => setShowPrivateInAll(e.target.checked)}
+                    className="accent-emerald-900 rounded"
+                  />
+                  <span>Hiện thêm ảnh đại diện / riêng tư của người khác ({hiddenPrivateCount})</span>
+                </label>
+              )}
+
               {libraryImages.length === 0 ? (
                 <div className="rounded-xl border border-[#E6E1D6] bg-white py-10 px-4 text-center space-y-2">
                   <ImageIcon className="w-8 h-8 text-stone-300 mx-auto" aria-hidden="true" />
@@ -440,13 +519,19 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
                             : 'border-[#E6E1D6] hover:border-emerald-900/50'
                         }`}
                       >
-                        <div className="aspect-[4/3] bg-stone-100 overflow-hidden">
+                        <div className="relative aspect-[4/3] bg-stone-100 overflow-hidden">
                           <img
                             src={thumb || undefined}
                             alt={item.title}
                             loading="lazy"
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                           />
+                          {item.visibility === 'private' && (
+                            <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-900/90 text-white text-[10px] font-medium">
+                              <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                              <span>Riêng tư</span>
+                            </span>
+                          )}
                         </div>
                         <div className="px-2 py-1.5">
                           <p className="text-[11px] font-medium text-stone-800 truncate">

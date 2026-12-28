@@ -1,0 +1,149 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Album, MediaItem, Member } from '../types/genealogy';
+import {
+  getCanonicalMediaFingerprint,
+  planMediaDeduplication,
+} from './mediaTools';
+
+const SAMPLE_MEMBERS: Member[] = [
+  {
+    id: 'DX0021',
+    fullName: 'Đinh Xuân Thái',
+    gender: 'male',
+    generation: 14,
+    branch: 'Đinh Xuân',
+    isLiving: true,
+    spouseIds: [],
+    visibility: 'public',
+    photoUrl: 'https://pub-demo.r2.dev/avatars/dx0021.webp',
+  },
+];
+
+const SAMPLE_ALBUMS: Album[] = [
+  { id: 'ALB001', memberId: 'DX0021', title: 'Gia đình', visibility: 'public' },
+  { id: 'ALB002', memberId: 'DX0021', title: 'Ảnh đại diện', visibility: 'private' },
+];
+
+describe('Media Deduplication & Canonical Fingerprinting (GAS Parity)', () => {
+  it('recognizes different Google Drive URL formats for the same file ID as identical', () => {
+    const fp1 = getCanonicalMediaFingerprint({
+      url: 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing',
+      mediaType: 'image',
+    });
+    const fp2 = getCanonicalMediaFingerprint({
+      url: 'https://drive.google.com/uc?export=view&id=1AbCdEfGhIjKlMnOpQrStUvWxYz',
+      mediaType: 'image',
+    });
+    assert.equal(fp1, fp2);
+    assert.equal(fp1, 'img:drive:1AbCdEfGhIjKlMnOpQrStUvWxYz');
+  });
+
+  it('merges duplicate Public + Private copies of the same family photo while preserving all tags and face pins', () => {
+    const media: MediaItem[] = [
+      {
+        id: 'MED001',
+        memberId: 'DX0021',
+        albumId: 'ALB001',
+        url: 'https://pub-demo.r2.dev/family/tet-2025.webp?v=1',
+        title: 'Ảnh gia đình Đinh Xuân Ngọ',
+        mediaType: 'image',
+        order: 1,
+        visibility: 'public',
+        taggedMemberIds: ['DX0001', 'DX0002', 'DX0021'],
+        faceTagsJson: JSON.stringify([
+          { id: 'DX0001', name: 'Đinh Xuân Ngọ', x: 50, y: 40 },
+          { id: 'DX0021', name: 'Đinh Xuân Thái', x: 65, y: 42 },
+        ]),
+        yearTaken: 2025,
+      },
+      {
+        id: 'MED002',
+        memberId: 'DX0021',
+        albumId: 'ALB001',
+        url: 'https://pub-demo.r2.dev/family/tet-2025.webp?t=999',
+        title: 'Ảnh đại gia đình',
+        caption: 'Mùng 1 Tết Ất Tỵ - 2025',
+        mediaType: 'image',
+        order: 2,
+        visibility: 'private',
+        taggedMemberIds: ['DX0021', 'DX0099'],
+        faceTagsJson: JSON.stringify([
+          { id: 'DX0099', name: 'Thành viên bổ sung', x: 20, y: 50 },
+        ]),
+      },
+      {
+        id: 'MED003',
+        memberId: 'DX0021',
+        albumId: 'ALB001',
+        url: 'https://pub-demo.r2.dev/family/other-photo.webp',
+        title: 'Ảnh riêng khác',
+        mediaType: 'image',
+        order: 3,
+        visibility: 'public',
+        taggedMemberIds: ['DX0021'],
+      },
+    ];
+
+    const plan = planMediaDeduplication(
+      media,
+      SAMPLE_MEMBERS,
+      SAMPLE_ALBUMS,
+      'https://pub-demo.r2.dev'
+    );
+
+    assert.equal(plan.duplicateGroupCount, 1);
+    assert.deepEqual(plan.duplicateMediaIds, ['MED002']);
+    assert.equal(plan.updatedPrimaryItems.length, 1);
+
+    const primary = plan.updatedPrimaryItems[0];
+    assert.equal(primary.id, 'MED001');
+    assert.equal(primary.visibility, 'public');
+    assert.equal(primary.caption, 'Mùng 1 Tết Ất Tỵ - 2025');
+    assert.ok(primary.taggedMemberIds.includes('DX0001'));
+    assert.ok(primary.taggedMemberIds.includes('DX0099'));
+    assert.equal(primary.taggedMemberIds.length, 4);
+
+    const parsedPins = JSON.parse(primary.faceTagsJson ?? '[]') as Array<{ id: string }>;
+    assert.equal(parsedPins.length, 3);
+
+    const dupInMerged = plan.mergedMedia.find((m) => m.id === 'MED002');
+    assert.equal(dupInMerged?.isDeleted, true);
+    const untouched = plan.mergedMedia.find((m) => m.id === 'MED003');
+    assert.equal(untouched?.isDeleted, undefined);
+  });
+
+  it('keeps private visibility when deduplicating two copies of a single-person avatar photo', () => {
+    const media: MediaItem[] = [
+      {
+        id: 'AVT1',
+        memberId: 'DX0021',
+        albumId: 'ALB002',
+        url: 'https://pub-demo.r2.dev/avatars/dx0021.webp',
+        title: 'Ảnh đại diện Đinh Xuân Thái',
+        mediaType: 'image',
+        order: 1,
+        photoType: 'DaiDien',
+        visibility: 'public',
+        taggedMemberIds: ['DX0021'],
+      },
+      {
+        id: 'AVT2',
+        memberId: 'DX0021',
+        albumId: 'ALB002',
+        url: 'https://pub-demo.r2.dev/avatars/dx0021.webp',
+        title: 'Ảnh đại diện Đinh Xuân Thái',
+        mediaType: 'image',
+        order: 2,
+        photoType: 'DaiDien',
+        visibility: 'private',
+        taggedMemberIds: ['DX0021'],
+      },
+    ];
+
+    const plan = planMediaDeduplication(media, SAMPLE_MEMBERS, SAMPLE_ALBUMS);
+    assert.equal(plan.duplicateGroupCount, 1);
+    assert.equal(plan.duplicateMediaIds.length, 1);
+    assert.equal(plan.updatedPrimaryItems[0].visibility, 'private');
+  });
+});

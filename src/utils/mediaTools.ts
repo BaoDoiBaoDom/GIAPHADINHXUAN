@@ -6,9 +6,20 @@ import type {
   MediaItem,
   MediaSource,
   MediaType,
+  MediaVisibility,
   Member,
 } from '../types/genealogy';
-import { extractGoogleDriveFileId, extractYouTubeVideoId, isDirectDocumentFileUrl, isDirectVideoFileUrl } from './phase3Tools';
+import {
+  extractGoogleDriveFileId,
+  extractYouTubeVideoId,
+  isDirectDocumentFileUrl,
+  isDirectVideoFileUrl,
+  isDocumentMedia,
+  isVideoMedia,
+  parseFaceTags,
+  serializeFaceTags,
+  type FaceTagPin,
+} from './phase3Tools';
 import { sanitizeExternalUrl } from './validation';
 import { normalizeTextVi } from './lineage';
 
@@ -26,7 +37,38 @@ export const MAX_VIDEO_DIRECT_UPLOAD_BYTES = 80 * 1024 * 1024; // 80 MB when R2/
 export interface MediaStorageConfig {
   r2PublicBaseUrl: string;
   uploadEndpointUrl: string;
+  /** Optional runtime callback to attach Firebase ID token as Bearer header (never stored in Firestore settings) */
+  getAuthToken?: () => Promise<string | null>;
 }
+
+export const CLOUDFLARE_R2_WORKER_SNIPPET = `// Cloudflare Worker mẫu cho Kho ảnh R2 (tương thích Đinh Xuân Tộc Phả)
+// Binding trong wrangler.toml: [[r2_buckets]] binding = "R2_BUCKET" bucket_name = "tocpha-media"
+// Biến môi trường: PUBLIC_BASE_URL = "https://pub-xxxx.r2.dev"
+export default {
+  async fetch(request, env) {
+    const cors = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+    if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
+    if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: cors });
+
+    const form = await request.formData();
+    const file = form.get('file');
+    const preset = String(form.get('preset') || 'gallery');
+    if (!(file instanceof File)) {
+      return Response.json({ error: 'Missing file' }, { status: 400, headers: cors });
+    }
+    const ext = (file.name.split('.').pop() || 'webp').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const key = \`\${preset}/\${Date.now()}-\${crypto.randomUUID().slice(0, 8)}.\${ext}\`;
+    await env.R2_BUCKET.put(key, file.stream(), {
+      httpMetadata: { contentType: file.type || 'application/octet-stream' },
+    });
+    const base = String(env.PUBLIC_BASE_URL || '').replace(/\\/+$/, '');
+    return Response.json({ url: \`\${base}/\${key}\`, key }, { headers: cors });
+  },
+};`;
 
 export function getMediaStorageConfig(settings: ClanSetting[]): MediaStorageConfig {
   const r2Raw = settings.find((s) => s.key === R2_PUBLIC_BASE_SETTING_KEY)?.value ?? '';
@@ -414,8 +456,18 @@ export async function processAndUploadMediaFile(
     const formData = new FormData();
     formData.append('file', file, file.name);
     formData.append('preset', preset);
+    const headers: Record<string, string> = {};
+    if (storageConfig.getAuthToken) {
+      try {
+        const token = await storageConfig.getAuthToken();
+        if (token) headers.Authorization = `Bearer ${token}`;
+      } catch {
+        // Ignore optional auth token failure; Worker may allow public/CORS upload
+      }
+    }
     const resp = await fetch(storageConfig.uploadEndpointUrl, {
       method: 'POST',
+      headers,
       body: formData,
     });
     if (!resp.ok) {
@@ -425,8 +477,14 @@ export async function processAndUploadMediaFile(
       url?: string;
       thumbUrl?: string;
       publicUrl?: string;
+      key?: string;
     };
-    const finalUrl = sanitizeExternalUrl(payload.url || payload.publicUrl || '');
+    const r2Base = (storageConfig.r2PublicBaseUrl || '').replace(/\/+$/, '');
+    const rawReturned =
+      payload.url ||
+      payload.publicUrl ||
+      (payload.key && r2Base ? `${r2Base}/${String(payload.key).replace(/^\/+/, '')}` : '');
+    const finalUrl = sanitizeExternalUrl(rawReturned);
     if (!finalUrl) {
       throw new Error('Máy chủ lưu trữ không trả về đường dẫn HTTPS hợp lệ.');
     }
@@ -434,7 +492,7 @@ export async function processAndUploadMediaFile(
     return {
       url: finalUrl,
       thumbUrl: safeThumb || undefined,
-      source: /\.r2\.dev\b/i.test(finalUrl) ? 'r2' : 'url',
+      source: /\.r2\.dev\b/i.test(finalUrl) || (r2Base && finalUrl.startsWith(r2Base)) ? 'r2' : 'url',
       mediaType: isVideo ? 'video' : 'image',
       sizeKB: Math.max(1, Math.round(file.size / 1024)),
       note: 'Đã tải trực tiếp lên kho lưu trữ Cloudflare R2 / GAS',
@@ -816,3 +874,317 @@ export function planPrivatizeAvatarMedia(
     avatarAlbumsToPrivatize,
   };
 }
+
+// ============================================================================
+// 8. Media Deduplication Plan (GAS Parity: Gộp ảnh trùng lặp giữa Riêng tư & Công khai)
+// ============================================================================
+
+function hashShortString(str: string): string {
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) {
+    h = ((h << 5) + h) ^ str.charCodeAt(i);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * Generates a canonical fingerprint for a MediaItem URL so duplicate uploads of the same
+ * Drive file, YouTube video, R2/HTTPS image, or Data URL can be accurately grouped & merged.
+ */
+export function getCanonicalMediaFingerprint(
+  item: Pick<MediaItem, 'url' | 'mediaType' | 'source' | 'docCategory' | 'fileFormat'>,
+  r2PublicBaseUrl?: string
+): string {
+  const raw = String(item.url || '').trim();
+  if (!raw) return '';
+
+  const kind = isDocumentMedia(item) ? 'doc' : isVideoMedia(item) ? 'vid' : 'img';
+
+  if (raw.startsWith('data:image/')) {
+    return `${kind}:data:${raw.length}:${hashShortString(raw.slice(0, 256))}:${hashShortString(raw.slice(-256))}:${hashShortString(raw)}`;
+  }
+
+  const driveId = extractGoogleDriveFileId(raw);
+  if (driveId) {
+    return `${kind}:drive:${driveId}`;
+  }
+
+  const ytId = extractYouTubeVideoId(raw);
+  if (ytId) {
+    return `${kind}:yt:${ytId}`;
+  }
+
+  // Resolve r2:// prefix if present
+  let resolved = raw;
+  if (/^r2:\/\//i.test(resolved) && r2PublicBaseUrl) {
+    resolved = `${r2PublicBaseUrl.replace(/\/+$/, '')}/${resolved.replace(/^r2:\/\//i, '').replace(/^\/+/, '')}`;
+  }
+
+  try {
+    const parsed = new URL(resolved, 'https://tocpha.local');
+    // Strip harmless cache-busting query params
+    for (const k of ['t', 'v', 'cb', 'cache', 'sz', 'export', 'usp']) {
+      parsed.searchParams.delete(k);
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    const cleanSearch = parsed.searchParams.toString();
+    return `${kind}:url:${parsed.host.toLowerCase()}${cleanPath}${cleanSearch ? `?${cleanSearch}` : ''}`;
+  } catch {
+    return `${kind}:raw:${resolved.toLowerCase()}`;
+  }
+}
+
+const VISIBILITY_RANK: Record<MediaVisibility, number> = {
+  private: 1,
+  members: 2,
+  public: 3,
+};
+
+export interface MediaDeduplicationPlan {
+  /** Surviving primary items that received merged metadata (tags, face pins, visibility, caption...) */
+  updatedPrimaryItems: MediaItem[];
+  /** Redundant duplicate media IDs to soft-delete */
+  duplicateMediaIds: string[];
+  /** Number of duplicate groups detected */
+  duplicateGroupCount: number;
+  /** Full updated media array with merged primaries and soft-deleted duplicates */
+  mergedMedia: MediaItem[];
+}
+
+/**
+ * Detects duplicate media items pointing to the exact same underlying image/video/document
+ * (e.g. same family photo uploaded once as Public with 12 tags and once as Private with 1 tag)
+ * and builds a non-destructive merge plan preserving all member tags, face pins, captions & albums.
+ */
+export function planMediaDeduplication(
+  media: MediaItem[],
+  members: Member[],
+  albums: Album[],
+  r2PublicBaseUrl?: string
+): MediaDeduplicationPlan {
+  const groups = new Map<string, MediaItem[]>();
+
+  for (const item of media) {
+    if (item.isDeleted) continue;
+    const fp = getCanonicalMediaFingerprint(item, r2PublicBaseUrl);
+    if (!fp) continue;
+    const bucket = groups.get(fp);
+    if (bucket) bucket.push(item);
+    else groups.set(fp, [item]);
+  }
+
+  const primaryById = new Map<string, MediaItem>();
+  const duplicateSet = new Set<string>();
+  let duplicateGroupCount = 0;
+
+  for (const group of groups.values()) {
+    if (group.length <= 1) continue;
+    duplicateGroupCount++;
+
+    // Score each candidate: richest tags/pins/metadata & broader visibility wins
+    const scoreItem = (it: MediaItem): number => {
+      const pins = parseFaceTags(it.faceTagsJson).length;
+      const tags = (it.taggedMemberIds ?? []).length;
+      const visScore = VISIBILITY_RANK[it.visibility ?? 'public'] ?? 1;
+      return (
+        pins * 5 +
+        tags * 4 +
+        visScore * 3 +
+        (it.caption?.trim() ? 2 : 0) +
+        (it.yearTaken ? 2 : 0) +
+        (it.albumId ? 1 : 0) +
+        (it.title?.trim() ? 1 : 0)
+      );
+    };
+
+    const sorted = [...group].sort((a, b) => {
+      const diff = scoreItem(b) - scoreItem(a);
+      if (diff !== 0) return diff;
+      return a.id.localeCompare(b.id);
+    });
+
+    const primary = sorted[0];
+    const mergedTags = new Set<string>(primary.taggedMemberIds ?? []);
+    const pinMap = new Map<string, FaceTagPin>();
+    for (const p of parseFaceTags(primary.faceTagsJson)) {
+      const key = p.id || normalizeTextVi(p.name);
+      pinMap.set(key, p);
+    }
+
+    let bestCaption = primary.caption;
+    let bestYear = primary.yearTaken;
+    let bestAlbumId = primary.albumId;
+    let bestMemberId = primary.memberId;
+    let bestThumb = primary.thumbUrl;
+    let bestPhotoType = primary.photoType;
+    let broadestVis: MediaVisibility = primary.visibility ?? 'public';
+
+    for (let i = 1; i < sorted.length; i++) {
+      const dup = sorted[i];
+      duplicateSet.add(dup.id);
+      for (const mid of dup.taggedMemberIds ?? []) {
+        if (mid) mergedTags.add(mid);
+      }
+      for (const p of parseFaceTags(dup.faceTagsJson)) {
+        const key = p.id || normalizeTextVi(p.name);
+        if (!pinMap.has(key)) pinMap.set(key, p);
+      }
+      if (!bestCaption?.trim() && dup.caption?.trim()) bestCaption = dup.caption;
+      if (!bestYear && dup.yearTaken) bestYear = dup.yearTaken;
+      if (!bestAlbumId && dup.albumId) bestAlbumId = dup.albumId;
+      if (!bestMemberId && dup.memberId) bestMemberId = dup.memberId;
+      if (!bestThumb && dup.thumbUrl) bestThumb = dup.thumbUrl;
+      if (!bestPhotoType && dup.photoType) bestPhotoType = dup.photoType;
+
+      const dupVis: MediaVisibility = dup.visibility ?? 'public';
+      if ((VISIBILITY_RANK[dupVis] ?? 1) > (VISIBILITY_RANK[broadestVis] ?? 1)) {
+        broadestVis = dupVis;
+      }
+    }
+
+    // If all items in group are dedicated single-person avatars, preserve 'private'
+    const allAvatar =
+      mergedTags.size <= 1 &&
+      group.every((it) => isAvatarMediaItem(it, members, albums));
+    const finalVisibility: MediaVisibility = allAvatar ? 'private' : broadestVis;
+
+    const mergedPins = Array.from(pinMap.values());
+    const mergedPrimary: MediaItem = {
+      ...primary,
+      taggedMemberIds: Array.from(mergedTags),
+      faceTagsJson: mergedPins.length > 0 ? serializeFaceTags(mergedPins) : primary.faceTagsJson,
+      caption: bestCaption,
+      yearTaken: bestYear,
+      albumId: bestAlbumId,
+      memberId: bestMemberId,
+      thumbUrl: bestThumb,
+      photoType: bestPhotoType,
+      visibility: finalVisibility,
+    };
+
+    primaryById.set(primary.id, mergedPrimary);
+  }
+
+  const updatedPrimaryItems = Array.from(primaryById.values());
+  const duplicateMediaIds = Array.from(duplicateSet);
+  const mergedMedia = media.map((item) => {
+    if (duplicateSet.has(item.id)) {
+      return { ...item, isDeleted: true };
+    }
+    return primaryById.get(item.id) ?? item;
+  });
+
+  return {
+    updatedPrimaryItems,
+    duplicateMediaIds,
+    duplicateGroupCount,
+    mergedMedia,
+  };
+}
+
+// ============================================================================
+// 9. Safe Media Download Helper (No window.open / iframe-safe)
+// ============================================================================
+
+function slugifyDownloadName(title: string): string {
+  const base = normalizeTextVi(title || 'tu-lieu-toc-pha')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return base || 'tu-lieu-toc-pha';
+}
+
+function inferDownloadExtension(url: string, item: MediaItem): string {
+  if (url.startsWith('data:image/webp')) return 'webp';
+  if (url.startsWith('data:image/png')) return 'png';
+  if (url.startsWith('data:image/gif')) return 'gif';
+  if (url.startsWith('data:image/jpeg') || url.startsWith('data:image/jpg')) return 'jpg';
+
+  const clean = url.split('?')[0].split('#')[0];
+  const m = clean.match(/\.([a-z0-9]{2,5})$/i);
+  if (m) return m[1].toLowerCase();
+
+  if (isDocumentMedia(item)) return (item.fileFormat || 'pdf').toLowerCase();
+  if (isVideoMedia(item)) return 'mp4';
+  return 'jpg';
+}
+
+function triggerAnchorDownload(href: string, filename: string, openInNewTabFallback = false): void {
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = filename;
+  if (openInNewTabFallback) {
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+  }
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+/**
+ * Downloads an image, video, or document from the gallery safely to the user's device.
+ * Handles Data URLs, Cloudflare R2 / HTTPS images (via Blob fetch when CORS permits),
+ * and Google Drive direct download links without using `window.open`.
+ */
+export async function downloadMediaFile(
+  item: MediaItem,
+  r2PublicBaseUrl?: string
+): Promise<{ ok: boolean; message: string }> {
+  const raw = String(item.url || '').trim();
+  if (!raw) {
+    return { ok: false, message: 'Tư liệu này không có đường dẫn tệp để tải xuống.' };
+  }
+
+  let resolvedUrl = raw;
+  if (/^r2:\/\//i.test(resolvedUrl) && r2PublicBaseUrl) {
+    resolvedUrl = `${r2PublicBaseUrl.replace(/\/+$/, '')}/${resolvedUrl.replace(/^r2:\/\//i, '').replace(/^\/+/, '')}`;
+  }
+
+  const ext = inferDownloadExtension(resolvedUrl, item);
+  const filename = `${slugifyDownloadName(item.title)}.${ext}`;
+
+  // 1. Inline base64 Data URL -> instant native download
+  if (resolvedUrl.startsWith('data:image/')) {
+    triggerAnchorDownload(resolvedUrl, filename, false);
+    return { ok: true, message: `Đang tải xuống "${filename}".` };
+  }
+
+  // 2. Google Drive -> direct export=download endpoint
+  const driveId = extractGoogleDriveFileId(resolvedUrl);
+  if (driveId) {
+    const driveDlUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}`;
+    triggerAnchorDownload(driveDlUrl, filename, true);
+    return { ok: true, message: `Đang mở liên kết tải tệp gốc "${item.title}" từ Google Drive.` };
+  }
+
+  // 3. YouTube video cannot be downloaded directly
+  if (extractYouTubeVideoId(resolvedUrl)) {
+    triggerAnchorDownload(resolvedUrl, filename, true);
+    return { ok: true, message: `Đã mở video YouTube "${item.title}" trong thẻ mới.` };
+  }
+
+  const safeUrl = sanitizeExternalUrl(resolvedUrl, { allowR2: true, allowLocalAsset: true });
+  if (!safeUrl) {
+    return { ok: false, message: 'Đường dẫn tệp không hợp lệ.' };
+  }
+
+  // 4. HTTPS / R2 / Local asset -> try blob fetch for true Save-As download, fallback to anchor
+  try {
+    const resp = await fetch(safeUrl, { mode: 'cors' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      triggerAnchorDownload(objUrl, filename, false);
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+    }
+    return { ok: true, message: `Đang tải xuống "${filename}".` };
+  } catch {
+    triggerAnchorDownload(safeUrl, filename, true);
+    return { ok: true, message: `Đang mở tệp "${item.title}" để tải về máy.` };
+  }
+}
+

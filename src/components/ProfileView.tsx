@@ -12,7 +12,9 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  CloudCog,
   Copy,
+  Download,
   Edit3,
   ExternalLink,
   Eye,
@@ -24,6 +26,7 @@ import {
   Globe,
   Heart,
   Image as ImageIcon,
+  Layers,
   Link2,
   Lock,
   Mail,
@@ -102,7 +105,10 @@ import {
   type FaceTagPin,
 } from '../utils/phase3Tools';
 import {
+  downloadMediaFile,
   isSafeDataImageUrl,
+  planAlbumDeduplication,
+  planMediaDeduplication,
   type MediaStorageConfig,
 } from '../utils/mediaTools';
 import {
@@ -110,9 +116,11 @@ import {
   type RelativeCreationRole,
 } from '../utils/relationshipEngine';
 import { sanitizeExternalUrl, sanitizeId, validateEditRequestNote } from '../utils/validation';
+import { MediaCardActionMenu } from './MediaCardActionMenu';
 import { MediaUploadModal } from './MediaUploadModal';
 import { MemberAvatar } from './MemberAvatar';
 import { PhotoPickerModal } from './PhotoPickerModal';
+import { R2StorageConfigPanel } from './R2StorageConfigPanel';
 import { SearchableMemberPicker } from './SearchableMemberPicker';
 
 type ProfileSectionId = 'about' | 'family' | 'media' | 'origin' | 'timeline';
@@ -138,6 +146,7 @@ interface ProfileViewProps {
   canViewPrivatePii?: boolean;
   isSignedIn?: boolean;
   roleTier?: UserRoleTier;
+  fiveGenScopeIds?: ReadonlySet<string>;
   privatePii: MemberPrivatePii | null;
   myMemberId?: string;
   viewCount?: number;
@@ -146,6 +155,9 @@ interface ProfileViewProps {
   onDeleteMedia?: (mediaId: string) => Promise<void>;
   onSaveAlbum?: (album: Album) => Promise<void>;
   onDeleteAlbum?: (albumId: string) => Promise<void>;
+  onDeduplicateAlbums?: () => Promise<{ removedAlbums: number; remappedMedia: number }>;
+  onDeduplicateMedia?: () => Promise<{ removedDuplicates: number; mergedGroups: number }>;
+  onSaveSetting?: (key: string, value: string) => Promise<void>;
   onQuickChangePhoto?: (
     memberId: string,
     target: 'avatar' | 'cover',
@@ -224,6 +236,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   canViewPrivatePii,
   isSignedIn = false,
   roleTier = 'guest',
+  fiveGenScopeIds,
   privatePii,
   myMemberId,
   viewCount,
@@ -232,6 +245,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onDeleteMedia,
   onSaveAlbum,
   onDeleteAlbum,
+  onDeduplicateAlbums,
+  onDeduplicateMedia,
+  onSaveSetting,
   onQuickChangePhoto,
   onSelfUpdateProfile,
   onDeleteMember,
@@ -382,8 +398,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [confirmDeleteAlbumId, setConfirmDeleteAlbumId] = useState<string | null>(null);
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
   const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
-  const [confirmDeleteMediaId, setConfirmDeleteMediaId] = useState<string | null>(null);
   const [mediaFeedback, setMediaFeedback] = useState<string | null>(null);
+  const [showStorageConfig, setShowStorageConfig] = useState(false);
+  const [optimizingMediaBusy, setOptimizingMediaBusy] = useState<'dedupAlbums' | 'dedupMedia' | null>(null);
 
   const [lightboxId, setLightboxId] = useState<string | null>(null);
   const [slideshowPlaying, setSlideshowPlaying] = useState(false);
@@ -686,6 +703,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     const referencedAlbumIds = new Set(memberMedia.map((m) => m.albumId).filter(Boolean));
     return albums.filter((alb) => alb.memberId === member.id || referencedAlbumIds.has(alb.id));
   }, [albums, member.id, memberMedia]);
+
+  const personalAlbumDedupPlan = useMemo(
+    () => planAlbumDeduplication(memberAlbums, memberMedia),
+    [memberAlbums, memberMedia]
+  );
+
+  const personalMediaDedupPlan = useMemo(
+    () => planMediaDeduplication(memberMedia, members, memberAlbums, storageConfig?.r2PublicBaseUrl),
+    [memberMedia, members, memberAlbums, storageConfig?.r2PublicBaseUrl]
+  );
 
   const filteredMemberMedia = useMemo(() => {
     return memberMedia
@@ -3301,27 +3328,29 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* ================================================================= */}
       <section
         id="profile-sec-media"
-        className="scroll-mt-20 bg-white border border-[#E6E1D6] rounded-2xl p-5 sm:p-6 space-y-5"
+        className="scroll-mt-20 bg-white border border-[#E6E1D6] rounded-2xl p-4 sm:p-6 space-y-3.5 sm:space-y-4"
       >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFECE4] pb-3.5">
-            <div>
-              <h2 className="font-serif text-xl font-semibold text-stone-900">
-                Kho ảnh, Video &amp; Tư liệu của {member.fullName}
+          {/* Compact 1-row Action Header (optimized for Mobile & Desktop) */}
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-b border-[#EFECE4] pb-3">
+            <div className="min-w-0">
+              <h2 className="font-serif text-lg sm:text-xl font-semibold text-stone-900 truncate">
+                Kho ảnh của {member.fullName}
               </h2>
-              <p className="text-xs text-stone-500 mt-0.5">
+              <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
                 {memberMedia.length} tư liệu · {memberAlbums.length} Album cá nhân
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2 no-print">
+            <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-print">
               {filteredMemberMedia.length > 1 && (
                 <button
                   type="button"
+                  title="Trình chiếu Liveshow"
                   onClick={() => {
                     setLightboxId(filteredMemberMedia[0].id);
                     setSlideshowPlaying(true);
                     setPinEditMode(false);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-white cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-white whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
                   <span>Liveshow</span>
@@ -3331,10 +3360,35 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowCreateAlbum((p) => !p)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                    showCreateAlbum
+                      ? 'border-emerald-900 bg-emerald-50 text-emerald-950'
+                      : 'border-[#D8D1C4] bg-white text-stone-800 hover:bg-stone-50'
+                  }`}
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                  <span>Tạo Album</span>
+                  <span className="sm:hidden">Album</span>
+                  <span className="hidden sm:inline">Tạo Album</span>
+                </button>
+              )}
+              {isManagerOrAdmin && onSaveSetting && (
+                <button
+                  type="button"
+                  title="Cấu hình kho lưu trữ Cloudflare R2 / GAS Bridge"
+                  onClick={() => setShowStorageConfig((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-2 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                    showStorageConfig
+                      ? 'bg-emerald-950 border-emerald-950 text-white'
+                      : 'border-[#D8D1C4] bg-white text-stone-800 hover:bg-stone-50'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      storageConfig?.uploadEndpointUrl ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                  <CloudCog className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>R2</span>
                 </button>
               )}
               {canSelfManage && onQuickAttachMedia && (
@@ -3344,10 +3398,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     setEditingMedia(null);
                     setMediaModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 whitespace-nowrap shrink-0 ml-auto sm:ml-0 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Thêm ảnh / Video</span>
+                  <span className="sm:hidden">Thêm ảnh</span>
+                  <span className="hidden sm:inline">Thêm ảnh / Video</span>
                 </button>
               )}
             </div>
@@ -3356,24 +3411,117 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           {mediaFeedback && (
             <div
               role="status"
-              className="rounded-xl border border-emerald-900/25 bg-emerald-50/80 px-4 py-2 text-xs font-medium text-emerald-950 flex items-center justify-between gap-2"
+              className="rounded-xl border border-emerald-900/25 bg-emerald-50/80 px-3.5 py-2 text-xs font-medium text-emerald-950 flex items-center justify-between gap-2"
             >
               <span>{mediaFeedback}</span>
               <button
                 type="button"
                 onClick={() => setMediaFeedback(null)}
-                className="underline cursor-pointer"
+                className="underline shrink-0 cursor-pointer"
               >
                 Đóng
               </button>
             </div>
           )}
 
+          {/* GAS-Parity Optimization Banner for duplicate photos / duplicate albums in this profile */}
+          {isManagerOrAdmin &&
+            (personalMediaDedupPlan.duplicateMediaIds.length > 0 ||
+              personalAlbumDedupPlan.removedAlbumIds.length > 0) && (
+              <div className="rounded-xl border border-amber-900/25 bg-amber-50/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 no-print">
+                <div className="space-y-0.5 text-xs text-amber-950">
+                  <p className="font-semibold flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-800 shrink-0" aria-hidden="true" />
+                    <span>Phát hiện dữ liệu trùng lặp trong Kho ảnh</span>
+                  </p>
+                  <p className="text-amber-900/90">
+                    {personalMediaDedupPlan.duplicateMediaIds.length > 0 && (
+                      <span>
+                        Có <strong>{personalMediaDedupPlan.duplicateMediaIds.length}</strong> bản ảnh trùng (cùng ảnh ở Riêng tư &amp; Công khai).{' '}
+                      </span>
+                    )}
+                    {personalAlbumDedupPlan.removedAlbumIds.length > 0 && (
+                      <span>
+                        Có <strong>{personalAlbumDedupPlan.removedAlbumIds.length}</strong> Album trùng tên.
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {personalMediaDedupPlan.duplicateMediaIds.length > 0 && onDeduplicateMedia && (
+                    <button
+                      type="button"
+                      disabled={optimizingMediaBusy !== null}
+                      onClick={async () => {
+                        setOptimizingMediaBusy('dedupMedia');
+                        try {
+                          const res = await onDeduplicateMedia();
+                          setMediaFeedback(
+                            res.removedDuplicates > 0
+                              ? `Đã gộp ${res.removedDuplicates} ảnh trùng và giữ đầy đủ nhãn gắn người.`
+                              : 'Không còn ảnh trùng lặp.'
+                          );
+                        } finally {
+                          setOptimizingMediaBusy(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-900 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {optimizingMediaBusy === 'dedupMedia'
+                          ? 'Đang gộp...'
+                          : `Gộp ${personalMediaDedupPlan.duplicateMediaIds.length} ảnh trùng`}
+                      </span>
+                    </button>
+                  )}
+                  {personalAlbumDedupPlan.removedAlbumIds.length > 0 && onDeduplicateAlbums && (
+                    <button
+                      type="button"
+                      disabled={optimizingMediaBusy !== null}
+                      onClick={async () => {
+                        setOptimizingMediaBusy('dedupAlbums');
+                        try {
+                          const res = await onDeduplicateAlbums();
+                          setSelectedAlbumId('all');
+                          setMediaFeedback(
+                            res.removedAlbums > 0
+                              ? `Đã gộp ${res.removedAlbums} Album trùng tên và chuyển ${res.remappedMedia} tư liệu về Album chuẩn.`
+                              : 'Không còn Album trùng tên.'
+                          );
+                        } finally {
+                          setOptimizingMediaBusy(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-900/35 bg-white text-amber-950 text-xs font-semibold hover:bg-amber-100/60 disabled:opacity-60 cursor-pointer"
+                    >
+                      <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {optimizingMediaBusy === 'dedupAlbums'
+                          ? 'Đang gộp...'
+                          : `Gộp ${personalAlbumDedupPlan.removedAlbumIds.length} Album trùng`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+          {/* Inline R2 Storage Config Panel (Admin/Manager) */}
+          {isManagerOrAdmin && showStorageConfig && onSaveSetting && (
+            <R2StorageConfigPanel
+              storageConfig={storageConfig}
+              onSaveSetting={onSaveSetting}
+              onClose={() => setShowStorageConfig(false)}
+              onSavedFeedback={(msg) => setMediaFeedback(msg)}
+            />
+          )}
+
           {/* Create Personal Album Form */}
           {canSelfManage && showCreateAlbum && onSaveAlbum && (
             <form
               onSubmit={handleCreatePersonalAlbum}
-              className="rounded-xl border border-emerald-900/25 bg-[#FAF8F4] p-4 flex flex-wrap items-end gap-3"
+              className="rounded-xl border border-emerald-900/25 bg-[#FAF8F4] p-3.5 sm:p-4 flex flex-wrap items-end gap-3"
             >
               <div className="flex-1 min-w-[200px] space-y-1">
                 <label htmlFor="personal-album-title" className="block text-xs font-medium text-stone-700">
@@ -3423,9 +3571,41 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </form>
           )}
 
-          {/* Personal Album Strip + Media Type Filter */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {/* Compact Filter Strip: 2-col Selects on Mobile (zero clipped pills!), Chips + Segmented on Desktop */}
+          <div className="grid grid-cols-2 gap-2 sm:hidden no-print">
+            <select
+              aria-label="Lọc theo Album cá nhân"
+              value={selectedAlbumId}
+              onChange={(e) => setSelectedAlbumId(e.target.value)}
+              className="min-h-[36px] px-2.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 truncate"
+            >
+              <option value="all">Album: Tất cả ({memberMedia.length})</option>
+              {memberAlbums.map((alb) => {
+                const cnt = memberMedia.filter((m) => m.albumId === alb.id).length;
+                return (
+                  <option key={alb.id} value={alb.id}>
+                    {alb.title} ({cnt})
+                  </option>
+                );
+              })}
+            </select>
+            <select
+              aria-label="Lọc theo loại tư liệu"
+              value={mediaFilterType}
+              onChange={(e) =>
+                setMediaFilterType(e.target.value as 'all' | 'image' | 'video' | 'document')
+              }
+              className="min-h-[36px] px-2.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800"
+            >
+              <option value="all">Loại: Tất cả</option>
+              <option value="image">Chỉ xem Ảnh</option>
+              <option value="video">Chỉ xem Video</option>
+              <option value="document">Chỉ xem Tài liệu</option>
+            </select>
+          </div>
+
+          <div className="hidden sm:flex flex-wrap items-center justify-between gap-2.5 no-print">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 max-w-full">
               <button
                 type="button"
                 onClick={() => setSelectedAlbumId('all')}
@@ -3486,7 +3666,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               })}
             </div>
 
-            <div className="inline-flex rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] p-0.5 text-xs font-medium">
+            <div className="inline-flex rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] p-0.5 text-xs font-medium shrink-0">
               {(
                 [
                   { id: 'all', label: 'Tất cả' },
@@ -3511,7 +3691,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           {/* Personal Media Grid */}
           {filteredMemberMedia.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#DFD8CA] bg-[#FAF8F4] p-10 text-center space-y-2">
+            <div className="rounded-xl border border-dashed border-[#DFD8CA] bg-[#FAF8F4] p-8 sm:p-10 text-center space-y-2">
               <ImageIcon className="w-8 h-8 text-stone-400 mx-auto" aria-hidden="true" />
               <p className="text-sm font-medium text-stone-700">
                 Chưa có tư liệu nào trong mục này.
@@ -3542,7 +3722,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 return (
                   <article
                     key={item.id}
-                    className="bg-white border border-[#E6E1D6] rounded-xl overflow-hidden flex flex-col hover:border-emerald-900/50 transition-colors"
+                    className="bg-white border border-[#E6E1D6] rounded-xl overflow-visible flex flex-col hover:border-emerald-900/50 transition-colors"
                   >
                     <button
                       type="button"
@@ -3552,7 +3732,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         setPinEditMode(false);
                         setPendingPinCoord(null);
                       }}
-                      className="relative aspect-4/3 bg-stone-900 overflow-hidden group cursor-pointer"
+                      className="relative aspect-4/3 rounded-t-xl bg-stone-900 overflow-hidden group cursor-pointer"
                     >
                       {doc ? (
                         <div className="w-full h-full flex flex-col items-center justify-center p-4 bg-[#FAF6ED] text-amber-900">
@@ -3625,47 +3805,44 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             )}
                           </div>
 
-                          {canSelfManage && (
-                            <div className="flex items-center gap-1 shrink-0 no-print">
-                              {onQuickAttachMedia && (
-                                <button
-                                  type="button"
-                                  aria-label={`Sửa ${item.title}`}
-                                  onClick={() => {
-                                    setEditingMedia(item);
+                          <MediaCardActionMenu
+                            item={item}
+                            canEdit={canSelfManage}
+                            r2PublicBaseUrl={storageConfig?.r2PublicBaseUrl}
+                            onEdit={
+                              onQuickAttachMedia
+                                ? (it) => {
+                                    setEditingMedia(it);
                                     setMediaModalOpen(true);
-                                  }}
-                                  className="p-1 rounded text-stone-500 hover:text-emerald-900 hover:bg-stone-100 cursor-pointer"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                              {onDeleteMedia && (
-                                confirmDeleteMediaId === item.id ? (
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      await onDeleteMedia(item.id);
-                                      setConfirmDeleteMediaId(null);
-                                      setMediaFeedback(`Đã xóa "${item.title}".`);
-                                    }}
-                                    className="px-2 py-0.5 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer"
-                                  >
-                                    Xóa
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    aria-label={`Xóa ${item.title}`}
-                                    onClick={() => setConfirmDeleteMediaId(item.id)}
-                                    className="p-1 rounded text-stone-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                )
-                              )}
-                            </div>
-                          )}
+                                  }
+                                : undefined
+                            }
+                            onDelete={onDeleteMedia}
+                            onChangeVisibility={
+                              onQuickAttachMedia
+                                ? async (it, vis) => {
+                                    await onQuickAttachMedia({ ...it, visibility: vis });
+                                  }
+                                : undefined
+                            }
+                            onSetAsAvatar={
+                              onQuickChangePhoto
+                                ? async (it) => {
+                                    await onQuickChangePhoto(member.id, 'avatar', it.url, false);
+                                    setMediaFeedback(`Đã đặt "${it.title}" làm ảnh đại diện.`);
+                                  }
+                                : undefined
+                            }
+                            onSetAsCover={
+                              onQuickChangePhoto
+                                ? async (it) => {
+                                    await onQuickChangePhoto(member.id, 'cover', it.url, false);
+                                    setMediaFeedback(`Đã đặt "${it.title}" làm ảnh bìa hồ sơ.`);
+                                  }
+                                : undefined
+                            }
+                            onFeedback={(msg) => setMediaFeedback(msg)}
+                          />
                         </div>
                         <p className="font-serif text-sm font-semibold text-stone-900 line-clamp-1">
                           {item.title}
@@ -4305,8 +4482,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           allMedia={allMedia ?? memberMedia}
           members={members}
           storageConfig={storageConfig}
-          canManage={canEditDirectly}
+          canManage={isManagerOrAdmin}
+          roleTier={roleTier}
+          isSignedIn={isSignedIn}
           verifiedMemberId={myMemberId}
+          fiveGenScopeIds={fiveGenScopeIds}
+          onOpenStorageConfig={
+            isManagerOrAdmin && onSaveSetting ? () => setShowStorageConfig(true) : undefined
+          }
           onSaveMedia={onQuickAttachMedia}
           onClose={() => {
             setMediaModalOpen(false);
@@ -4388,6 +4571,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <span>{pinEditMode ? 'Xong' : 'Gắn người'}</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void downloadMediaFile(lightboxItem, storageConfig?.r2PublicBaseUrl).then((res) =>
+                      setMediaFeedback(res.message)
+                    );
+                  }}
+                  aria-label="Tải tư liệu về máy"
+                  title="Tải về máy"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                  <span className="hidden sm:inline">Tải về</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -4691,7 +4888,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             photoPickerState.target === 'avatar' ? member.photoUrl : member.familyCoverUrl
           }
           allMedia={allMedia ?? memberMedia}
+          members={members}
+          albums={albums}
           storageConfig={storageConfig}
+          canManage={isManagerOrAdmin}
+          roleTier={roleTier}
+          isSignedIn={isSignedIn}
+          verifiedMemberId={myMemberId}
+          fiveGenScopeIds={fiveGenScopeIds}
           onSelectUrl={handlePhotoSelectedFromPicker}
           onClose={() => setPhotoPickerState((prev) => ({ ...prev, open: false }))}
         />

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  CloudCog,
   FileText,
   Film,
   Globe,
@@ -20,9 +21,11 @@ import type {
   MediaType,
   MediaVisibility,
   Member,
+  UserRoleTier,
 } from '../types/genealogy';
 import { normalizeVietnamese } from '../utils/genealogy';
 import {
+  isAvatarMediaItem,
   normalizeMediaLinkInput,
   processAndUploadMediaFile,
   sanitizeImageOrMediaUrl,
@@ -38,6 +41,7 @@ import {
   isVideoMedia,
   parseVideoPlayback,
 } from '../utils/phase3Tools';
+import { canViewMediaItem } from '../utils/rbacTools';
 import { sanitizeId } from '../utils/validation';
 
 export interface MediaUploadModalProps {
@@ -53,7 +57,11 @@ export interface MediaUploadModalProps {
   members: Member[];
   storageConfig?: MediaStorageConfig;
   canManage: boolean;
+  roleTier?: UserRoleTier;
+  isSignedIn?: boolean;
   verifiedMemberId?: string;
+  fiveGenScopeIds?: ReadonlySet<string>;
+  onOpenStorageConfig?: () => void;
   onSaveMedia: (item: MediaItem) => Promise<void>;
   onClose: () => void;
   onSavedFeedback?: (message: string) => void;
@@ -71,7 +79,11 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
   members,
   storageConfig,
   canManage,
+  roleTier,
+  isSignedIn = true,
   verifiedMemberId,
+  fiveGenScopeIds,
+  onOpenStorageConfig,
   onSaveMedia,
   onClose,
   onSavedFeedback,
@@ -121,21 +133,73 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
 
   // Helper search/status states
   const [librarySearch, setLibrarySearch] = useState('');
+  const [showPrivateOrAvatars, setShowPrivateOrAvatars] = useState(false);
   const [tagSearch, setTagSearch] = useState('');
   const [busy, setBusy] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const libraryImages = useMemo(() => {
+  const effectiveRoleTier: UserRoleTier =
+    roleTier ?? (canManage ? 'admin' : verifiedMemberId ? 'verified_member' : 'guest');
+
+  const canInspectPrivateLibrary =
+    canManage ||
+    effectiveRoleTier === 'admin' ||
+    effectiveRoleTier === 'manager' ||
+    Boolean(ownerMemberId && verifiedMemberId && ownerMemberId === verifiedMemberId);
+
+  const { libraryImages, hiddenPrivateCount } = useMemo(() => {
     const q = normalizeVietnamese(librarySearch.trim());
-    return allMedia
-      .filter((item) => !item.isDeleted && !isVideoMedia(item) && !isDocumentMedia(item))
-      .filter((item) => {
-        if (!q) return true;
-        return normalizeVietnamese(`${item.title} ${item.caption ?? ''} ${item.yearTaken ?? ''}`).includes(q);
-      })
-      .slice(0, 60);
-  }, [allMedia, librarySearch]);
+    const permitted = allMedia.filter((item) => {
+      if (item.isDeleted || isVideoMedia(item) || isDocumentMedia(item)) return false;
+      if (
+        !canViewMediaItem({
+          visibility: item.visibility,
+          itemMemberId: item.memberId,
+          itemTaggedMemberIds: item.taggedMemberIds,
+          roleTier: effectiveRoleTier,
+          isSignedIn,
+          verifiedMemberId,
+          fiveGenScopeIds,
+        })
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const isPrivateOrAvatar = (item: MediaItem) =>
+      item.visibility === 'private' || isAvatarMediaItem(item, members, albums);
+
+    const hiddenCount = permitted.filter(isPrivateOrAvatar).length;
+    const filteredByPrivacy =
+      showPrivateOrAvatars && canInspectPrivateLibrary
+        ? permitted
+        : permitted.filter((item) => !isPrivateOrAvatar(item));
+
+    const filteredByQuery = filteredByPrivacy.filter((item) => {
+      if (!q) return true;
+      return normalizeVietnamese(
+        `${item.title} ${item.caption ?? ''} ${item.yearTaken ?? ''}`
+      ).includes(q);
+    });
+
+    return {
+      libraryImages: filteredByQuery.slice(0, 60),
+      hiddenPrivateCount: hiddenCount,
+    };
+  }, [
+    allMedia,
+    librarySearch,
+    effectiveRoleTier,
+    isSignedIn,
+    verifiedMemberId,
+    fiveGenScopeIds,
+    members,
+    albums,
+    showPrivateOrAvatars,
+    canInspectPrivateLibrary,
+  ]);
 
   const filteredTagMembers = useMemo(() => {
     const q = normalizeVietnamese(tagSearch.trim());
@@ -463,6 +527,41 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                     </p>
                   </label>
 
+                  {/* Cloudflare R2 Upload Status Bar */}
+                  <div className="rounded-xl border border-[#E6E1D6] bg-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          storageConfig?.uploadEndpointUrl ? 'bg-emerald-600' : 'bg-amber-500'
+                        }`}
+                      />
+                      <span className="text-stone-700 truncate">
+                        {storageConfig?.uploadEndpointUrl ? (
+                          <>
+                            <strong className="text-emerald-900">Cloudflare R2:</strong> Đang tải trực tiếp lên kho lưu trữ R2.
+                          </>
+                        ) : (
+                          <>
+                            <strong className="text-stone-800">Lưu trữ mặc định:</strong> Tự động nén WebP gọn nhẹ (chưa gắn Endpoint R2).
+                          </>
+                        )}
+                      </span>
+                    </div>
+                    {canManage && onOpenStorageConfig && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenStorageConfig();
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-900/30 bg-emerald-50 text-emerald-950 font-semibold hover:bg-emerald-100 cursor-pointer shrink-0"
+                      >
+                        <CloudCog className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Cấu hình tải R2</span>
+                      </button>
+                    )}
+                  </div>
+
                   {/* Default visibility selector for quick batch uploads */}
                   <div className="rounded-xl border border-[#EFECE4] bg-[#FAF8F4] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="text-stone-600 font-medium">
@@ -484,28 +583,51 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
 
               {step1Tab === 'library' && (
                 <div className="space-y-3">
-                  <div className="relative">
-                    <Search
-                      className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="search"
-                      value={librarySearch}
-                      onChange={(e) => setLibrarySearch(e.target.value)}
-                      placeholder="Tìm ảnh trong kho theo tiêu đề, chú thích, năm..."
-                      className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs text-stone-900 focus:outline-none focus:border-emerald-900"
-                    />
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search
+                        className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={librarySearch}
+                        onChange={(e) => setLibrarySearch(e.target.value)}
+                        placeholder="Tìm ảnh trong kho theo tiêu đề, chú thích, năm..."
+                        className="w-full min-h-[38px] pl-9 pr-3 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs text-stone-900 focus:outline-none focus:border-emerald-900"
+                      />
+                    </div>
+                    {canInspectPrivateLibrary && hiddenPrivateCount > 0 && (
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E6E1D6] bg-[#FAF8F4] text-[11px] font-medium text-stone-700 cursor-pointer shrink-0 select-none">
+                        <input
+                          type="checkbox"
+                          checked={showPrivateOrAvatars}
+                          onChange={(e) => setShowPrivateOrAvatars(e.target.checked)}
+                          className="accent-emerald-900 rounded"
+                        />
+                        <span>Hiện ảnh đại diện / riêng tư ({hiddenPrivateCount})</span>
+                      </label>
+                    )}
                   </div>
 
                   {libraryImages.length === 0 ? (
-                    <div className="rounded-xl border border-[#EFECE4] bg-[#FAF8F4] p-8 text-center text-xs text-stone-500">
-                      Chưa có ảnh nào trong kho khớp từ khóa.
+                    <div className="rounded-xl border border-[#EFECE4] bg-[#FAF8F4] p-8 text-center space-y-2 text-xs text-stone-500">
+                      <p>Chưa có ảnh công khai nào trong kho khớp từ khóa.</p>
+                      {canInspectPrivateLibrary && hiddenPrivateCount > 0 && !showPrivateOrAvatars && (
+                        <button
+                          type="button"
+                          onClick={() => setShowPrivateOrAvatars(true)}
+                          className="text-emerald-900 font-semibold hover:underline cursor-pointer"
+                        >
+                          Bật xem {hiddenPrivateCount} ảnh đại diện / riêng tư
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[360px] overflow-y-auto pr-1">
                       {libraryImages.map((item) => {
                         const thumb = getMediaThumbnailUrl(item) || item.url;
+                        const isPriv = item.visibility === 'private';
                         return (
                           <button
                             key={item.id}
@@ -513,13 +635,19 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                             onClick={() => handlePickFromLibrary(item)}
                             className="group text-left rounded-xl border border-[#E6E1D6] overflow-hidden bg-white hover:border-emerald-900 transition-colors cursor-pointer"
                           >
-                            <div className="aspect-4/3 bg-stone-100 overflow-hidden">
+                            <div className="relative aspect-4/3 bg-stone-100 overflow-hidden">
                               <img
                                 src={thumb}
                                 alt={item.title}
                                 loading="lazy"
                                 className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                               />
+                              {isPriv && (
+                                <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-900/90 text-white text-[10px] font-medium">
+                                  <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                                  <span>Riêng tư</span>
+                                </span>
+                              )}
                             </div>
                             <p className="px-2.5 py-1.5 text-[11px] font-medium text-stone-800 truncate">
                               {item.title}
