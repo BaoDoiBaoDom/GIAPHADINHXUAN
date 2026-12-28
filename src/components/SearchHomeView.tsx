@@ -5,27 +5,18 @@ import {
   Bell,
   BookOpen,
   Calendar,
-  Camera,
-  Check,
   Clock,
-  CloudUpload,
   CornerDownLeft,
-  EyeOff,
-  Frame,
   GitBranch,
   History,
   Image as ImageIcon,
   Mail,
   MapPin,
   Megaphone,
-  Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
-  Trash2,
-  Type,
   Users,
   X,
 } from 'lucide-react';
@@ -35,7 +26,6 @@ import type {
   ClanEvent,
   ClanStatsSummary,
   HomeCustomizationConfig,
-  HomeEventPreset,
   LineageInfo,
   Marriage,
   MediaItem,
@@ -43,12 +33,7 @@ import type {
   MemberPrivatePii,
 } from '../types/genealogy';
 import type { ChronicleCalligraphyFontId } from '../types/chronicleTheme';
-import {
-  CHRONICLE_BORDER_OPTIONS,
-  CHRONICLE_CALLIGRAPHY_FONT_OPTIONS,
-  CHRONICLE_CALLIGRAPHY_FONT_STACKS,
-  CHRONICLE_WATERMARK_OPTIONS,
-} from '../constants/themePresets';
+import { CHRONICLE_CALLIGRAPHY_FONT_STACKS } from '../constants/themePresets';
 import { formatLunarShort, type AlertItem } from '../utils/alerts';
 import { getMemberById, normalizeVietnamese } from '../utils/genealogy';
 import { analyzeKinshipV6 } from '../utils/kinship';
@@ -66,24 +51,11 @@ import {
   saveRecentSearch,
 } from '../utils/smartSearch';
 import type { MediaStorageConfig } from '../utils/mediaTools';
-import {
-  buildChronicleQuotePool,
-  HOME_BACKGROUND_PRESETS,
-  HOME_EVENT_PRESETS,
-  sanitizeSafeImageUrl,
-} from '../utils/rbacTools';
+import { buildChronicleQuotePool, sanitizeSafeImageUrl } from '../utils/rbacTools';
 import { ClanEmblem } from './ClanEmblem';
 import { ChroniclePaperTexture } from './ChronicleDecorations';
-import {
-  BorderCornerPreview,
-  ChronicleBorderOverlay,
-  computeBorderSafePadding,
-} from './decorations/ChronicleBorderOverlay';
-import {
-  ChronicleWatermarkLayer,
-  WatermarkMedallionArt,
-} from './decorations/ChronicleWatermarkLayer';
 import { HighlightedText } from './HighlightedText';
+import { HomeStudioDrawer } from './HomeStudioDrawer';
 import { MemberAvatar } from './MemberAvatar';
 import { PhotoPickerModal } from './PhotoPickerModal';
 
@@ -95,6 +67,45 @@ function formatMemberYears(member: Member): string {
   }
   return member.isLiving ? 'Còn sống' : 'Tiên tổ';
 }
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '').trim();
+  const clamped = Math.max(0, Math.min(1, alpha));
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return `rgba(${r}, ${g}, ${b}, ${clamped})`;
+    }
+  } else if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return `rgba(${r}, ${g}, ${b}, ${clamped})`;
+    }
+  }
+  return `rgba(207, 200, 185, ${clamped})`;
+}
+
+function getLocalTodayIso(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+const FESTIVE_PARTICLES = [
+  { left: '7%', delay: '0s', duration: '15s', size: 11, alt: false },
+  { left: '19%', delay: '3.2s', duration: '18s', size: 14, alt: true },
+  { left: '33%', delay: '6.5s', duration: '16s', size: 10, alt: false },
+  { left: '48%', delay: '1.8s', duration: '20s', size: 13, alt: true },
+  { left: '62%', delay: '8.4s', duration: '17s', size: 11, alt: false },
+  { left: '76%', delay: '4.1s', duration: '19s', size: 14, alt: true },
+  { left: '89%', delay: '10.2s', duration: '16s', size: 10, alt: false },
+];
 
 interface SearchHomeViewProps {
   members: Member[];
@@ -126,30 +137,6 @@ interface SearchHomeViewProps {
 }
 
 type SearchQuickFilter = 'all' | 'living' | 'deceased' | 'dinhxuan';
-type StudioTab = 'event' | 'background' | 'art' | 'banner' | 'features';
-
-const HOME_BORDER_COLORS: Array<{ hex: string; label: string }> = [
-  { hex: '#9A7B3E', label: 'Vàng đồng cổ' },
-  { hex: '#8B1E1E', label: 'Đỏ son lễ hội' },
-  { hex: '#0F4C3A', label: 'Xanh ngọc gia tộc' },
-  { hex: '#4A3222', label: 'Nâu gỗ trầm' },
-  { hex: '#3F3D39', label: 'Mực tàu cổ điển' },
-];
-
-const TOGGLEABLE_FEATURES: Array<{ id: ActiveTab; label: string }> = [
-  { id: 'directory', label: 'Danh bạ toàn họ' },
-  { id: 'tree', label: 'Cây gia phả' },
-  { id: 'relationship', label: 'Tra cứu xưng hô' },
-  { id: 'stats', label: 'Thống kê & Biên niên' },
-  { id: 'events', label: 'Lịch giỗ & Mộ phần' },
-  { id: 'gallery', label: 'Thư viện Ảnh & Video' },
-  { id: 'chronicle', label: 'Lịch sử & Sử tộc' },
-  { id: 'timeline', label: 'Dòng thời gian & Lịch năm' },
-  { id: 'community', label: 'Giao lưu & Hộp thư BQT' },
-  { id: 'funds', label: 'Quỹ & Khuyến học' },
-  { id: 'map', label: 'Bản đồ & Mộ phần' },
-  { id: 'studio', label: 'Thiệp QR, Sách PDF & AI' },
-];
 
 export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
   members,
@@ -186,7 +173,6 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
   const [recentSearches, setRecentSearches] = useState<string[]>(() => getRecentSearches());
   const [quickFilter, setQuickFilter] = useState<SearchQuickFilter>('all');
   const [customizeOpen, setCustomizeOpen] = useState(false);
-  const [studioTab, setStudioTab] = useState<StudioTab>('event');
   const [draftClanName, setDraftClanName] = useState(clanName);
   const [draftMotto, setDraftMotto] = useState(motto);
   const [studioPickerTarget, setStudioPickerTarget] = useState<
@@ -194,18 +180,6 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
   >(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [savingCloud, setSavingCloud] = useState(false);
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 640 : false
-  );
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(max-width: 639px)');
-    const sync = () => setIsMobileViewport(mq.matches);
-    sync();
-    mq.addEventListener('change', sync);
-    return () => mq.removeEventListener('change', sync);
-  }, []);
 
   // Build rotating chronicle quote pool and pick a fresh quote on every Home mount
   const quotePool = useMemo(
@@ -414,70 +388,6 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
       ? 'py-5 sm:py-7 space-y-5'
       : 'py-7 sm:py-10 space-y-6';
 
-  const handleSelectLayoutPreset = (mode: HomeCustomizationConfig['layoutMode']) => {
-    if (mode === 'dashboard') {
-      onChangeHomeConfig({
-        ...homeConfig,
-        layoutMode: 'dashboard',
-        showHeroBanner: true,
-        showQuickStats: true,
-        showUpcomingAlerts: true,
-        showShortcuts: true,
-        showChronicleQuote: true,
-      });
-    } else {
-      onChangeHomeConfig({
-        ...homeConfig,
-        layoutMode: 'minimal',
-        showHeroBanner: false,
-        showQuickStats: false,
-        showUpcomingAlerts: true,
-        showShortcuts: true,
-        showChronicleQuote: false,
-      });
-    }
-  };
-
-  const handleApplyEventPreset = (presetId: HomeEventPreset) => {
-    const preset = HOME_EVENT_PRESETS[presetId];
-    if (!preset) return;
-    onChangeHomeConfig({
-      ...homeConfig,
-      eventPreset: preset.id,
-      eventDoodleUrl: preset.doodleUrl,
-      eventDoodleTitle: preset.doodleTitle,
-      bannerText: preset.bannerText,
-      bannerSubtext: preset.bannerSubtext,
-      bannerTone: preset.bannerTone,
-    });
-    setSaveNotice(`Đã áp dụng chủ đề sự kiện "${preset.label}".`);
-  };
-
-  const handleToggleBlock = (
-    key:
-      | 'showHeroBanner'
-      | 'showQuickStats'
-      | 'showUpcomingAlerts'
-      | 'showShortcuts'
-      | 'showChronicleQuote'
-      | 'showFeaturedGallery'
-  ) => {
-    onChangeHomeConfig({
-      ...homeConfig,
-      [key]: !homeConfig[key],
-    });
-  };
-
-  const handleToggleHiddenFeature = (tabId: ActiveTab) => {
-    const current = new Set(homeConfig.hiddenFeatures ?? []);
-    if (current.has(tabId)) current.delete(tabId);
-    else current.add(tabId);
-    onChangeHomeConfig({
-      ...homeConfig,
-      hiddenFeatures: [...current],
-    });
-  };
-
   const handleApplyPickedStudioImage = (url: string) => {
     const safe = sanitizeSafeImageUrl(url);
     if (!safe) {
@@ -490,7 +400,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
         eventPreset: 'custom',
         eventDoodleUrl: safe,
       });
-      setSaveNotice('Đã cập nhật ảnh sự kiện Doodle cho Trang chủ.');
+      setSaveNotice('Đã cập nhật ảnh đầu trang cho Trang chủ.');
     } else if (studioPickerTarget === 'background') {
       onChangeHomeConfig({
         ...homeConfig,
@@ -508,13 +418,6 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
         setSaveNotice('Đã thêm ảnh vào dải ảnh nổi bật Trang chủ.');
       }
     }
-  };
-
-  const handleRemoveFeaturedImage = (url: string) => {
-    onChangeHomeConfig({
-      ...homeConfig,
-      featuredImages: (homeConfig.featuredImages ?? []).filter((item) => item.url !== url),
-    });
   };
 
   const handleSaveCloudDefaults = async () => {
@@ -542,18 +445,40 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
     }
   };
 
+  // Live preview of Clan Name & Motto while editing in Studio
+  const displayClanName = (customizeOpen ? draftClanName : clanName).trim() || clanName;
+  const displayMotto = (customizeOpen ? draftMotto : motto).trim() || motto;
+
+  // Background & Surface parameters
   const safeBgUrl = sanitizeSafeImageUrl(homeConfig.backgroundImageUrl);
-  const bgOpacity = Math.max(0, Math.min(65, homeConfig.backgroundOpacity ?? 18));
-  const safeDoodleUrl = sanitizeSafeImageUrl(homeConfig.eventDoodleUrl);
-  const homeBorderStyle = homeConfig.borderStyle ?? 'none';
-  const homeBorderColor = homeConfig.borderColor ?? '#9A7B3E';
-  const homeBorderOpacity = Math.max(15, Math.min(100, homeConfig.borderOpacity ?? 75));
-  const homeBorderThickness = Math.max(75, Math.min(140, homeConfig.borderThickness ?? 95));
-  const homeWatermarkType = homeConfig.watermarkType ?? 'none';
-  const homeWatermarkOpacity = Math.max(2, Math.min(30, homeConfig.watermarkOpacity ?? 8));
-  const homeWatermarkScale = Math.max(55, Math.min(140, homeConfig.watermarkScale ?? 95));
+  const bgOpacity = Math.max(0, Math.min(80, homeConfig.backgroundOpacity ?? 18));
+  const bgScrim = Math.max(0, Math.min(90, homeConfig.backgroundScrim ?? 55));
+  const bgBlur = Math.max(0, Math.min(12, homeConfig.backgroundBlur ?? 0));
+  const bgPositionClass =
+    homeConfig.backgroundPosition === 'top'
+      ? 'bg-top'
+      : homeConfig.backgroundPosition === 'bottom'
+        ? 'bg-bottom'
+        : 'bg-center';
   const homePaperTexture = Boolean(homeConfig.paperTexture);
 
+  // Event expiry & Doodle parameters
+  const isEventExpired = Boolean(
+    homeConfig.eventEndDate &&
+      /^\d{4}-\d{2}-\d{2}$/.test(homeConfig.eventEndDate) &&
+      getLocalTodayIso() > homeConfig.eventEndDate
+  );
+  const showActiveEventContent = !isEventExpired || customizeOpen;
+  const safeDoodleUrl = showActiveEventContent
+    ? sanitizeSafeImageUrl(homeConfig.eventDoodleUrl)
+    : '';
+  const doodleFit = homeConfig.doodleFit ?? 'cover';
+  const doodleAspect = homeConfig.doodleAspect ?? '16/9';
+  const doodleFocalY = Math.max(0, Math.min(100, homeConfig.doodleFocalY ?? 50));
+  const doodleFrameStyle = homeConfig.doodleFrameStyle ?? 'soft';
+  const festiveEffect = showActiveEventContent ? (homeConfig.festiveEffect ?? 'none') : 'none';
+
+  // Typography parameters
   const resolveCalligraphyStack = (fontId?: ChronicleCalligraphyFontId) => {
     if (!fontId || fontId === 'inherit') return null;
     return CHRONICLE_CALLIGRAPHY_FONT_STACKS[fontId] ?? null;
@@ -562,64 +487,223 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
   const mottoFontResolved = resolveCalligraphyStack(homeConfig.mottoFont);
   const bannerFontResolved = resolveCalligraphyStack(homeConfig.bannerFont);
 
-  const homeBorderSafePadding = useMemo(
-    () => computeBorderSafePadding(homeBorderStyle, homeBorderThickness, isMobileViewport),
-    [homeBorderStyle, homeBorderThickness, isMobileViewport]
+  const titleScale = homeConfig.titleScale ?? 'md';
+  const titleFontSizeCss = titleFontResolved?.isCalligraphy
+    ? titleScale === 'sm'
+      ? 'clamp(1.75rem, 5vw, 2.75rem)'
+      : titleScale === 'lg'
+        ? 'clamp(2.4rem, 7vw, 4.35rem)'
+        : 'clamp(2.05rem, 6vw, 3.55rem)'
+    : titleScale === 'sm'
+      ? 'clamp(1.5rem, 4.2vw, 2.35rem)'
+      : titleScale === 'lg'
+        ? 'clamp(2.15rem, 5.8vw, 3.65rem)'
+        : 'clamp(1.85rem, 4.9vw, 3rem)';
+
+  const textHalo = homeConfig.textHalo ?? 'soft';
+  const textHaloShadow =
+    textHalo === 'strong'
+      ? '0 2px 18px rgba(var(--home-scrim-rgb, 250, 248, 244), 1), 0 0 6px rgba(var(--home-scrim-rgb, 250, 248, 244), 1), 0 0 2px rgba(var(--home-scrim-rgb, 250, 248, 244), 1)'
+      : textHalo === 'soft'
+        ? '0 1px 12px rgba(var(--home-scrim-rgb, 250, 248, 244), 0.92), 0 0 2px rgba(var(--home-scrim-rgb, 250, 248, 244), 0.95)'
+        : undefined;
+
+  // Granular Card / Frame Opacity & Border Studio styles
+  const cardOpacity = Math.max(0, Math.min(100, homeConfig.cardOpacity ?? 88));
+  const cardBlur = homeConfig.cardBlur ?? 'sm';
+  const cardBlurClass =
+    cardBlur === 'md' ? 'backdrop-blur-md' : cardBlur === 'sm' ? 'backdrop-blur-xs' : '';
+  const cardBorderStyle = homeConfig.cardBorderStyle ?? 'hairline';
+  const cardBorderColor = homeConfig.cardBorderColor ?? '#CFC8B9';
+  const cardBorderAlpha = Math.max(0, Math.min(100, homeConfig.cardBorderOpacity ?? 75)) / 100;
+
+  const cardSurfaceStyle: React.CSSProperties = useMemo(() => {
+    const base: React.CSSProperties = {
+      backgroundColor: `rgba(var(--home-card-rgb, 255, 255, 255), ${cardOpacity / 100})`,
+    };
+    if (cardBorderStyle === 'none') {
+      base.border = '1px solid transparent';
+    } else if (cardBorderStyle === 'double') {
+      base.border = `3px double ${hexToRgba(cardBorderColor, Math.min(1, cardBorderAlpha * 1.1))}`;
+    } else if (cardBorderStyle === 'gold') {
+      base.border = `1px solid ${hexToRgba('#9A7B3E', cardBorderAlpha)}`;
+      base.boxShadow = `inset 0 0 0 1px ${hexToRgba('#D4AF37', cardBorderAlpha * 0.42)}`;
+    } else {
+      base.border = `1px solid ${hexToRgba(cardBorderColor, cardBorderAlpha)}`;
+    }
+    return base;
+  }, [cardOpacity, cardBorderStyle, cardBorderColor, cardBorderAlpha]);
+
+  const searchBoxOpacity = Math.max(25, Math.min(100, homeConfig.searchBoxOpacity ?? 92));
+  const searchInputStyle: React.CSSProperties = useMemo(
+    () => ({
+      backgroundColor: `rgba(var(--home-card-rgb, 255, 255, 255), ${searchBoxOpacity / 100})`,
+      borderColor:
+        cardBorderStyle === 'none'
+          ? 'rgba(184, 176, 162, 0.55)'
+          : hexToRgba(cardBorderColor, Math.max(0.35, cardBorderAlpha)),
+    }),
+    [searchBoxOpacity, cardBorderStyle, cardBorderColor, cardBorderAlpha]
   );
 
-  const bannerToneCls =
-    homeConfig.bannerTone === 'crimson'
-      ? 'bg-rose-950 text-amber-50 border-rose-900'
-      : homeConfig.bannerTone === 'amber'
-        ? 'bg-amber-900/10 text-amber-950 border-amber-900/25'
-        : homeConfig.bannerTone === 'stone'
-          ? 'bg-[#F3EFE6] text-stone-900 border-[#DCD6CA]'
-          : 'bg-emerald-950 text-emerald-50 border-emerald-900';
+  const titleBoxMode = homeConfig.titleBoxMode ?? 'floating';
+  const titleBoxOpacity = Math.max(0, Math.min(95, homeConfig.titleBoxOpacity ?? 0));
+  const titleBoxStyle: React.CSSProperties | undefined = useMemo(() => {
+    if (titleBoxMode === 'floating') return undefined;
+    if (titleBoxMode === 'framed') {
+      return {
+        backgroundColor: `rgba(var(--home-card-rgb, 255, 255, 255), ${titleBoxOpacity / 100})`,
+        border: `3px double ${hexToRgba(cardBorderColor, Math.max(0.35, cardBorderAlpha))}`,
+      };
+    }
+    return {
+      backgroundColor: `rgba(var(--home-card-rgb, 255, 255, 255), ${titleBoxOpacity / 100})`,
+      border: `1px solid ${hexToRgba(cardBorderColor, Math.max(0.2, cardBorderAlpha * 0.65))}`,
+    };
+  }, [titleBoxMode, titleBoxOpacity, cardBorderColor, cardBorderAlpha]);
 
-  const watercolorBgPresets = HOME_BACKGROUND_PRESETS.filter((b) => b.category !== 'heritage');
-  const heritagePhotoBgPresets = HOME_BACKGROUND_PRESETS.filter((b) => b.category === 'heritage');
+  const bannerOpacity = Math.max(20, Math.min(100, homeConfig.bannerOpacity ?? 94));
+  const bannerTone = homeConfig.bannerTone ?? 'emerald';
+  const bannerPresentation = useMemo((): { className: string; style: React.CSSProperties } => {
+    const alpha = bannerOpacity / 100;
+    if (bannerTone === 'glass') {
+      return {
+        className: 'text-stone-950 backdrop-blur-md shadow-2xs',
+        style: {
+          backgroundColor: `rgba(var(--home-card-rgb, 255, 255, 255), ${Math.min(0.88, alpha * 0.82)})`,
+          borderColor: hexToRgba(cardBorderColor, Math.max(0.3, cardBorderAlpha)),
+        },
+      };
+    }
+    if (bannerTone === 'crimson') {
+      return {
+        className: 'text-amber-50 backdrop-blur-xs',
+        style: {
+          backgroundColor: `rgba(116, 20, 26, ${alpha})`,
+          borderColor: `rgba(153, 27, 27, ${Math.min(1, alpha)})`,
+        },
+      };
+    }
+    if (bannerTone === 'amber') {
+      return {
+        className: 'text-amber-950 backdrop-blur-xs',
+        style: {
+          backgroundColor: `rgba(251, 241, 215, ${alpha})`,
+          borderColor: `rgba(180, 128, 38, ${Math.min(1, alpha * 0.5)})`,
+        },
+      };
+    }
+    if (bannerTone === 'stone') {
+      return {
+        className: 'text-stone-900 backdrop-blur-xs',
+        style: {
+          backgroundColor: `rgba(243, 239, 230, ${alpha})`,
+          borderColor: `rgba(210, 202, 188, ${Math.min(1, alpha)})`,
+        },
+      };
+    }
+    return {
+      className: 'text-emerald-50 backdrop-blur-xs',
+      style: {
+        backgroundColor: `rgba(6, 60, 45, ${alpha})`,
+        borderColor: `rgba(6, 78, 59, ${Math.min(1, alpha)})`,
+      },
+    };
+  }, [bannerTone, bannerOpacity, cardBorderColor, cardBorderAlpha]);
+
+  const doodleAspectClass =
+    doodleAspect === '21/9'
+      ? 'aspect-[21/9]'
+      : doodleAspect === '4/3'
+        ? 'aspect-[4/3]'
+        : doodleAspect === 'auto'
+          ? ''
+          : 'aspect-video';
+
+  const doodleFrameClass =
+    doodleFrameStyle === 'gold'
+      ? 'rounded-2xl border-2 border-[#B89242]/75 ring-1 ring-[#D4AF37]/30 shadow-md overflow-hidden'
+      : doodleFrameStyle === 'fade'
+        ? 'rounded-2xl overflow-hidden'
+        : doodleFrameStyle === 'none'
+          ? 'rounded-xl overflow-hidden'
+          : 'rounded-2xl border border-[#E6E1D6]/90 shadow-xs overflow-hidden';
+
+  const featuredLayout = homeConfig.featuredLayout ?? 'carousel';
 
   return (
     <div className="relative w-full">
-      {/* Optional Custom Background Image Canvas (Fine-art Lotus Watercolor / Heritage) */}
+      {/* Optional Custom Background Image Canvas (4-Category Fine-Art & Heritage) */}
       {safeBgUrl && (
         <>
           <div
             aria-hidden="true"
             data-testid="home-custom-background"
-            className="pointer-events-none fixed inset-0 z-0 bg-bottom sm:bg-center bg-cover transition-opacity duration-300"
+            className={`pointer-events-none fixed inset-0 z-0 ${bgPositionClass} bg-cover transition-all duration-300`}
             style={{
               backgroundImage: `url("${safeBgUrl}")`,
               opacity: bgOpacity / 100,
+              filter: bgBlur > 0 ? `blur(${bgBlur}px)` : undefined,
+              transform: bgBlur > 0 ? 'scale(1.03)' : undefined,
             }}
           />
-          {bgOpacity > 0 && (
+          {bgOpacity > 0 && bgScrim > 0 && (
             <div
               aria-hidden="true"
               className="pointer-events-none fixed inset-0 z-0"
               style={{
-                background:
-                  'radial-gradient(ellipse 78% 72% at 50% 44%, rgba(var(--home-scrim-rgb, 250, 248, 244), 0.78) 0%, rgba(var(--home-scrim-rgb, 250, 248, 244), 0.36) 58%, rgba(var(--home-scrim-rgb, 250, 248, 244), 0.06) 100%)',
+                background: `radial-gradient(ellipse 78% 72% at 50% 44%, rgba(var(--home-scrim-rgb, 250, 248, 244), ${(bgScrim / 100).toFixed(2)}) 0%, rgba(var(--home-scrim-rgb, 250, 248, 244), ${((bgScrim * 0.45) / 100).toFixed(2)}) 58%, rgba(var(--home-scrim-rgb, 250, 248, 244), ${((bgScrim * 0.08) / 100).toFixed(2)}) 100%)`,
               }}
             />
           )}
         </>
       )}
 
-      {/* Optional Inherited Archival Paper Grain & Center Watermark Medallion */}
+      {/* Optional Subtle Archival Paper Grain */}
       {homePaperTexture && (
         <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
           <ChroniclePaperTexture enabled />
         </div>
       )}
-      {homeWatermarkType !== 'none' && (
-        <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
-          <ChronicleWatermarkLayer
-            styleId={homeWatermarkType}
-            opacity={homeWatermarkOpacity}
-            scale={homeWatermarkScale}
-            color={homeBorderColor}
-          />
+
+      {/* Optional Reduced-Motion-Safe Subtle Festive Ambiance */}
+      {!isSearching && festiveEffect !== 'none' && (
+        <div
+          aria-hidden="true"
+          className="home-festive-layer pointer-events-none fixed inset-0 z-[1] overflow-hidden"
+        >
+          {FESTIVE_PARTICLES.map((p, idx) =>
+            festiveEffect === 'petals' ? (
+              <span
+                key={`petal-${idx}`}
+                className="home-festive-petal absolute -top-6 rounded-tl-full rounded-br-full"
+                style={{
+                  left: p.left,
+                  width: `${p.size}px`,
+                  height: `${Math.round(p.size * 0.72)}px`,
+                  animationDelay: p.delay,
+                  animationDuration: p.duration,
+                  background: p.alt
+                    ? 'linear-gradient(135deg, #FDE68A, #F59E0B)'
+                    : 'linear-gradient(135deg, #FBCFE8, #F43F5E)',
+                }}
+              />
+            ) : (
+              <span
+                key={`lantern-${idx}`}
+                className="home-festive-lantern absolute -bottom-8 rounded-full"
+                style={{
+                  left: p.left,
+                  width: `${p.size + 4}px`,
+                  height: `${p.size + 8}px`,
+                  animationDelay: p.delay,
+                  animationDuration: p.duration,
+                  background:
+                    'radial-gradient(circle at 50% 42%, rgba(254, 240, 138, 0.9), rgba(217, 119, 6, 0.55) 62%, rgba(180, 83, 9, 0) 100%)',
+                }}
+              />
+            )
+          )}
         </div>
       )}
 
@@ -630,32 +714,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             : showExtendedBlocks
             ? `max-w-5xl mx-auto px-1 ${densityPadding}`
             : 'min-h-[calc(100vh-11rem)] max-w-2xl mx-auto flex flex-col items-center justify-center py-5 sm:py-8 px-1'
-        } ${
-          !isSearching && homeBorderStyle !== 'none'
-            ? 'rounded-2xl bg-[#FAF8F4]/72 backdrop-blur-[1px] shadow-[0_8px_30px_rgba(44,26,17,0.06)] my-1 sm:my-2'
-            : ''
         }`}
-        style={
-          !isSearching && homeBorderStyle !== 'none'
-            ? {
-                paddingLeft: `${homeBorderSafePadding.paddingX}px`,
-                paddingRight: `${homeBorderSafePadding.paddingX}px`,
-                paddingTop: `${Math.max(20, homeBorderSafePadding.paddingY - 4)}px`,
-                paddingBottom: `${Math.max(24, homeBorderSafePadding.paddingY)}px`,
-              }
-            : undefined
-        }
       >
-        {/* Optional Inherited Heritage SVG Page Border around Home Canvas */}
-        {!isSearching && homeBorderStyle !== 'none' && (
-          <ChronicleBorderOverlay
-            styleId={homeBorderStyle}
-            cornerScale={homeBorderThickness}
-            opacity={homeBorderOpacity}
-            color={homeBorderColor}
-          />
-        )}
-
         {/* Top Utility Row: Home Customization Studio Trigger (Manager / Admin ONLY) */}
         {canSaveGlobal && (
           <div className="relative z-20 w-full flex items-center justify-end gap-2 mb-2">
@@ -664,10 +724,11 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               data-testid="home-customize-btn"
               onClick={() => setCustomizeOpen((prev) => !prev)}
               aria-expanded={customizeOpen}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+              style={customizeOpen ? undefined : cardSurfaceStyle}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                 customizeOpen
-                  ? 'bg-emerald-950 text-white border-emerald-950'
-                  : 'bg-white/95 border-[#E7E2D8] text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950'
+                  ? 'bg-emerald-950 text-white border border-emerald-950'
+                  : `${cardBlurClass} text-stone-700 hover:text-emerald-950`
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
@@ -676,952 +737,74 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
           </div>
         )}
 
-        {/* RICH HOME CUSTOMIZATION STUDIO (Manager / Admin ONLY) */}
-        {canSaveGlobal && customizeOpen && (
-          <section
-            data-testid="home-customize-panel"
-            aria-label="Studio Tùy chỉnh Trang chủ"
-            className="relative z-20 w-full bg-white/98 backdrop-blur-xs border border-[#DCD6CA] rounded-2xl p-4 sm:p-5 shadow-md mb-5 space-y-4 text-left"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
-              <div>
-                <h2 className="font-serif text-lg font-semibold text-stone-900">
-                  Studio Tùy chỉnh Trang chủ
-                </h2>
-                <p className="text-xs text-stone-500 mt-0.5">
-                  Chọn tranh thủy mặc hoa sen, sự kiện Doodle, khung viền di sản, nền chìm, thư pháp và ẩn/hiện chức năng.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onResetHomeConfig();
-                    setSaveNotice('Đã khôi phục bố cục mặc định.');
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E7E2D8] text-xs font-medium text-stone-600 hover:bg-stone-50 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Mặc định</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCustomizeOpen(false)}
-                  aria-label="Đóng bảng tùy chỉnh"
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-stone-500 hover:bg-stone-100 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+        {/* 4-TAB LIVE-PREVIEW HOME CUSTOMIZATION DRAWER (Desktop Slide-Over / Mobile Bottom Sheet) */}
+        {canSaveGlobal && (
+          <HomeStudioDrawer
+            open={customizeOpen}
+            onClose={() => setCustomizeOpen(false)}
+            homeConfig={homeConfig}
+            onChangeHomeConfig={onChangeHomeConfig}
+            onResetHomeConfig={onResetHomeConfig}
+            draftClanName={draftClanName}
+            draftMotto={draftMotto}
+            onChangeDraftClanName={setDraftClanName}
+            onChangeDraftMotto={setDraftMotto}
+            onOpenPhotoPicker={(target) => setStudioPickerTarget(target)}
+            onSaveCloudDefaults={handleSaveCloudDefaults}
+            savingCloud={savingCloud}
+            saveNotice={saveNotice}
+            onNotify={(msg) => setSaveNotice(msg)}
+          />
+        )}
 
-            {/* Studio Sub-Tabs */}
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-[#EFECE4] pb-3">
-              {(
-                [
-                  { id: 'event' as StudioTab, label: 'Sự kiện & Doodle', icon: Sparkles },
-                  { id: 'background' as StudioTab, label: 'Tranh nền & Ảnh nổi bật', icon: ImageIcon },
-                  { id: 'art' as StudioTab, label: 'Khung, Nền chìm & Thư pháp', icon: Frame },
-                  { id: 'banner' as StudioTab, label: 'Banner chữ & Bố cục', icon: Megaphone },
-                  { id: 'features' as StudioTab, label: 'Ẩn / Hiện chức năng', icon: EyeOff },
-                ]
-              ).map((t) => {
-                const Icon = t.icon;
-                const active = studioTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    data-testid={`studio-tab-${t.id}`}
-                    onClick={() => setStudioTab(t.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                      active
-                        ? 'bg-emerald-900 text-white'
-                        : 'bg-[#FAF8F4] text-stone-700 hover:bg-stone-100'
+        {/* Optional Announcement Text Banner (Honors opacity, glass tone, auto-expiry & countdown) */}
+        {!isSearching &&
+          showActiveEventContent &&
+          homeConfig.bannerText &&
+          homeConfig.bannerText.trim() && (
+            <div
+              data-testid="home-announcement-banner"
+              style={bannerPresentation.style}
+              className={`relative z-20 w-full rounded-2xl border px-4 sm:px-5 py-3 mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${bannerPresentation.className}`}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Megaphone className="w-4 h-4 shrink-0 mt-0.5 opacity-90" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p
+                    className={`${
+                      bannerFontResolved?.isCalligraphy
+                        ? 'text-lg sm:text-xl font-normal leading-snug'
+                        : 'text-xs sm:text-sm font-semibold leading-snug'
                     }`}
+                    style={
+                      bannerFontResolved
+                        ? { fontFamily: bannerFontResolved.fontFamily }
+                        : undefined
+                    }
                   >
-                    <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{t.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* STUDIO TAB 1: GOOGLE DOODLE EVENT PRESETS */}
-            {studioTab === 'event' && (
-              <div className="space-y-4">
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                  {Object.values(HOME_EVENT_PRESETS).map((preset) => {
-                    const active = (homeConfig.eventPreset ?? 'default') === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        data-testid={`event-preset-${preset.id}`}
-                        onClick={() => handleApplyEventPreset(preset.id)}
-                        className={`p-3 rounded-xl border text-left transition-colors cursor-pointer space-y-1 ${
-                          active
-                            ? 'border-emerald-900 bg-emerald-950/[0.06] text-emerald-950'
-                            : 'border-[#E7E2D8] bg-[#FAF8F4] text-stone-800 hover:bg-white'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-semibold truncate">{preset.label}</span>
-                          {active && <Check className="w-3.5 h-3.5 text-emerald-900 shrink-0" />}
-                        </div>
-                        <p className="text-[11px] text-stone-500 line-clamp-2">
-                          {preset.bannerSubtext || preset.doodleTitle || 'Giao diện chuẩn gọn nhẹ'}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#EFECE4] items-end">
-                  <div className="space-y-1.5">
-                    <span className="text-xs font-medium text-stone-700 block">
-                      Ảnh sự kiện Doodle tùy chọn
-                    </span>
-                    <div className="flex items-center gap-2.5">
-                      {safeDoodleUrl ? (
-                        <img
-                          src={safeDoodleUrl}
-                          alt="Xem trước ảnh sự kiện"
-                          className="w-16 h-10 rounded-lg object-cover border border-[#DCD6CA] shrink-0"
-                        />
-                      ) : (
-                        <div className="w-16 h-10 rounded-lg border border-dashed border-[#DCD6CA] bg-[#FAF8F4] flex items-center justify-center text-[10px] text-stone-400 shrink-0">
-                          Huy hiệu
-                        </div>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setStudioPickerTarget('doodle')}
-                        className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
-                      >
-                        <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Chọn kho / Tải ảnh</span>
-                      </button>
-                      {safeDoodleUrl && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onChangeHomeConfig({
-                              ...homeConfig,
-                              eventPreset: 'custom',
-                              eventDoodleUrl: '',
-                            })
-                          }
-                          className="px-2.5 min-h-[36px] rounded-lg border border-[#DCD6CA] text-xs text-stone-600 hover:text-rose-700 cursor-pointer"
-                        >
-                          Gỡ ảnh
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium text-stone-700">
-                      Chú thích bên dưới ảnh sự kiện
-                    </span>
-                    <input
-                      type="text"
-                      value={homeConfig.eventDoodleTitle ?? ''}
-                      onChange={(e) =>
-                        onChangeHomeConfig({
-                          ...homeConfig,
-                          eventDoodleTitle: e.target.value,
-                        })
-                      }
-                      placeholder="vd: Kính chúc Xuân An Khang · Đại lễ Giỗ Tổ"
-                      className="w-full min-h-[36px] px-3 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs text-stone-900"
-                    />
-                  </label>
-                </div>
-              </div>
-            )}
-
-            {/* STUDIO TAB 2: FINE-ART WATERCOLOR BACKGROUNDS & FEATURED PHOTO STRIP */}
-            {studioTab === 'background' && (
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-900">
-                      Tranh nền Thủy mặc &amp; Hoa sen nghệ thuật (Ưu tiên thanh thoát)
-                    </p>
-                    <span className="text-[10.5px] text-stone-500">
-                      Tự cân sáng giữa trang cho chữ rõ nét
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-                    {watercolorBgPresets.map((bg) => {
-                      const active = (homeConfig.backgroundImageUrl ?? '') === bg.url;
-                      return (
-                        <button
-                          key={bg.id}
-                          type="button"
-                          data-testid={`bg-preset-${bg.id}`}
-                          onClick={() =>
-                            onChangeHomeConfig({
-                              ...homeConfig,
-                              backgroundImageUrl: bg.url,
-                              backgroundOpacity:
-                                bg.url && bg.recommendedOpacity
-                                  ? bg.recommendedOpacity
-                                  : homeConfig.backgroundOpacity ?? 18,
-                            })
-                          }
-                          className={`p-1.5 rounded-xl border text-left transition-all cursor-pointer space-y-1.5 ${
-                            active
-                              ? 'border-emerald-900 bg-emerald-950/[0.06] ring-1 ring-emerald-900/20'
-                              : 'border-[#E7E2D8] bg-[#FAF8F4] hover:bg-white'
-                          }`}
-                        >
-                          <div className="h-14 rounded-lg overflow-hidden bg-[#EFECE4] border border-[#E6E1D6] flex items-center justify-center">
-                            {bg.url ? (
-                              <img src={bg.url} alt={bg.label} className="w-full h-full object-cover" />
-                            ) : (
-                              <span className="text-[10px] text-stone-400">Giấy trơn</span>
-                            )}
-                          </div>
-                          <p className="text-[10.5px] font-medium text-stone-800 leading-tight line-clamp-2">
-                            {bg.label}
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="space-y-2 pt-1">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-                    Ảnh di sản Từ đường &amp; Gia phả
+                    {homeConfig.bannerText}
                   </p>
-                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                    {heritagePhotoBgPresets.map((bg) => {
-                      const active = (homeConfig.backgroundImageUrl ?? '') === bg.url;
-                      return (
-                        <button
-                          key={bg.id}
-                          type="button"
-                          data-testid={`bg-preset-${bg.id}`}
-                          onClick={() =>
-                            onChangeHomeConfig({
-                              ...homeConfig,
-                              backgroundImageUrl: bg.url,
-                              backgroundOpacity: bg.recommendedOpacity ?? 18,
-                            })
-                          }
-                          className={`p-1.5 rounded-xl border text-left transition-colors cursor-pointer space-y-1.5 ${
-                            active
-                              ? 'border-emerald-900 bg-emerald-950/[0.06]'
-                              : 'border-[#E7E2D8] bg-[#FAF8F4] hover:bg-white'
-                          }`}
-                        >
-                          <div className="h-12 rounded-lg overflow-hidden bg-[#EFECE4] border border-[#E6E1D6] flex items-center justify-center">
-                            <img src={bg.url} alt={bg.label} className="w-full h-full object-cover" />
-                          </div>
-                          <p className="text-[10.5px] font-medium text-stone-800 truncate">{bg.label}</p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center pt-1">
-                  <div className="sm:col-span-7 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setStudioPickerTarget('background')}
-                      className="inline-flex items-center gap-1.5 px-3.5 min-h-[36px] rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
-                    >
-                      <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Tải ảnh nền từ máy / Kho ảnh</span>
-                    </button>
-                    {safeBgUrl && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onChangeHomeConfig({
-                            ...homeConfig,
-                            backgroundImageUrl: '',
-                          })
-                        }
-                        className="px-3 min-h-[36px] rounded-lg border border-[#DCD6CA] text-xs text-stone-600 hover:text-rose-700 cursor-pointer"
-                      >
-                        Dùng nền giấy trơn
-                      </button>
-                    )}
-                  </div>
-                  <label className="sm:col-span-5 block space-y-1">
-                    <span className="text-xs font-medium text-stone-700">
-                      Độ hiện rõ tranh nền: {bgOpacity}%
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={65}
-                      value={bgOpacity}
-                      onChange={(e) =>
-                        onChangeHomeConfig({
-                          ...homeConfig,
-                          backgroundOpacity: Number(e.target.value),
-                        })
-                      }
-                      className="w-full accent-emerald-900"
-                    />
-                  </label>
-                </div>
-
-                {/* Featured Images Strip Manager */}
-                <div className="pt-3 border-t border-[#EFECE4] space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-stone-800">
-                      Dải ảnh nổi bật trên Trang chủ (tối đa 6 ảnh)
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={(homeConfig.featuredImages?.length ?? 0) >= 6}
-                        onClick={() => setStudioPickerTarget('featured')}
-                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Chọn từ kho / Tải ảnh</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleBlock('showFeaturedGallery')}
-                        className={`px-2.5 py-1 rounded-full border text-[11px] font-medium cursor-pointer ${
-                          homeConfig.showFeaturedGallery
-                            ? 'bg-emerald-900 text-white border-emerald-900'
-                            : 'bg-white text-stone-600 border-[#DCD6CA]'
-                        }`}
-                      >
-                        {homeConfig.showFeaturedGallery ? 'Đang hiển thị' : 'Đang ẩn'}
-                      </button>
-                    </div>
-                  </div>
-                  {(homeConfig.featuredImages?.length ?? 0) > 0 && (
-                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                      {(homeConfig.featuredImages ?? []).map((img) => (
-                        <div
-                          key={img.url}
-                          className="relative aspect-[4/3] rounded-lg overflow-hidden border border-[#E6E1D6] group"
-                        >
-                          <img
-                            src={img.url}
-                            alt={img.caption || 'Ảnh nổi bật'}
-                            className="w-full h-full object-cover"
-                          />
-                          <button
-                            type="button"
-                            aria-label="Xóa ảnh nổi bật"
-                            onClick={() => handleRemoveFeaturedImage(img.url)}
-                            className="absolute top-1 right-1 w-6 h-6 rounded-full bg-stone-950/75 text-white flex items-center justify-center opacity-90 hover:bg-rose-700 cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
+                  {homeConfig.bannerSubtext && (
+                    <p className="text-[11px] sm:text-xs opacity-85 mt-0.5 leading-snug">
+                      {homeConfig.bannerSubtext}
+                    </p>
                   )}
                 </div>
               </div>
-            )}
-
-            {/* STUDIO TAB 3 (INHERITED FROM CHRONICLE): BORDERS, WATERMARK & CALLIGRAPHY */}
-            {studioTab === 'art' && (
-              <div className="space-y-4">
-                {/* 1-click Curated Heritage Combos */}
-                <div className="space-y-2">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-900">
-                    Bộ phong cách đồng bộ nhanh (Kế thừa từ Sách Sử tộc)
-                  </p>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {(
-                      [
-                        {
-                          id: 'lotus-serenity',
-                          label: 'Sen Thủy mặc',
-                          desc: 'Tranh hoa sen + Viền Đài Sen',
-                          patch: {
-                            backgroundImageUrl: '/images/bg_lotus_pink_watercolor.jpg',
-                            backgroundOpacity: 44,
-                            borderStyle: 'lotus-four-seasons' as const,
-                            borderColor: '#9A7B3E',
-                            borderOpacity: 74,
-                            borderThickness: 92,
-                            watermarkType: 'none' as const,
-                            paperTexture: true,
-                            titleFont: 'utm-thuphap-thien-an' as const,
-                          },
-                        },
-                        {
-                          id: 'heritage-drum',
-                          label: 'Di Sản Trống đồng',
-                          desc: 'Khung Triện + Trống đồng chìm',
-                          patch: {
-                            backgroundImageUrl: '/images/bg_truc_mai_do_paper.jpg',
-                            backgroundOpacity: 32,
-                            borderStyle: 'meander-seal' as const,
-                            borderColor: '#9A7B3E',
-                            borderOpacity: 80,
-                            borderThickness: 92,
-                            watermarkType: 'dong-son-drum' as const,
-                            watermarkOpacity: 7,
-                            watermarkScale: 100,
-                            paperTexture: true,
-                            titleFont: 'utm-ong-do-gia' as const,
-                          },
-                        },
-                        {
-                          id: 'imperial-cranes',
-                          label: 'Hoàng Triều Song Hạc',
-                          desc: 'Sơn thủy + Rồng Phượng & Châu',
-                          patch: {
-                            backgroundImageUrl: '/images/bg_son_thuy_cranes.jpg',
-                            backgroundOpacity: 40,
-                            borderStyle: 'dragon-phoenix' as const,
-                            borderColor: '#8B1E1E',
-                            borderOpacity: 76,
-                            borderThickness: 95,
-                            watermarkType: 'longevity-five-bats' as const,
-                            watermarkOpacity: 6,
-                            paperTexture: true,
-                            titleFont: 'charm' as const,
-                          },
-                        },
-                        {
-                          id: 'clean-minimal',
-                          label: 'Tối giản Thanh lịch',
-                          desc: 'Không khung, chữ chuẩn gọn nhẹ',
-                          patch: {
-                            borderStyle: 'none' as const,
-                            watermarkType: 'none' as const,
-                            paperTexture: false,
-                            titleFont: 'inherit' as const,
-                            mottoFont: 'inherit' as const,
-                            bannerFont: 'inherit' as const,
-                          },
-                        },
-                      ] as const
-                    ).map((combo) => (
-                      <button
-                        key={combo.id}
-                        type="button"
-                        onClick={() => {
-                          onChangeHomeConfig({ ...homeConfig, ...combo.patch });
-                          setSaveNotice(`Đã áp dụng bộ giao diện "${combo.label}" cho Trang chủ.`);
-                        }}
-                        className="p-2.5 rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] hover:bg-white hover:border-emerald-900/50 text-left transition-colors cursor-pointer"
-                      >
-                        <p className="text-xs font-semibold text-stone-900">{combo.label}</p>
-                        <p className="text-[10.5px] text-stone-500 mt-0.5 line-clamp-1">{combo.desc}</p>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Border Picker */}
-                <div className="space-y-2.5 pt-2 border-t border-[#EFECE4]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-600">
-                      Khung họa tiết Trang chủ (7 mẫu chi tiết)
-                    </p>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] text-stone-500">Màu khung:</span>
-                      {HOME_BORDER_COLORS.map((c) => {
-                        const active = homeBorderColor.toLowerCase() === c.hex.toLowerCase();
-                        return (
-                          <button
-                            key={c.hex}
-                            type="button"
-                            title={c.label}
-                            onClick={() => onChangeHomeConfig({ ...homeConfig, borderColor: c.hex })}
-                            className={`w-5 h-5 rounded-full border-2 cursor-pointer transition-transform ${
-                              active ? 'border-stone-900 scale-110' : 'border-white shadow-xs'
-                            }`}
-                            style={{ backgroundColor: c.hex }}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-                    {CHRONICLE_BORDER_OPTIONS.map((opt) => {
-                      const active = homeBorderStyle === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          data-testid={`home-border-${opt.id}`}
-                          onClick={() => onChangeHomeConfig({ ...homeConfig, borderStyle: opt.id })}
-                          className={`p-2 rounded-xl border text-left transition-colors cursor-pointer flex flex-col items-center gap-1.5 ${
-                            active
-                              ? 'border-emerald-900 bg-emerald-950/[0.06] text-emerald-950'
-                              : 'border-[#E7E2D8] bg-[#FAF8F4] text-stone-700 hover:bg-white'
-                          }`}
-                        >
-                          <div
-                            className="w-11 h-11 rounded-lg bg-white border border-[#EAE4D8] flex items-center justify-center p-1"
-                            style={{ color: homeBorderColor }}
-                          >
-                            {opt.id === 'none' ? (
-                              <span className="text-[10px] text-stone-400">Trống</span>
-                            ) : (
-                              <BorderCornerPreview styleId={opt.id} className="w-full h-full" />
-                            )}
-                          </div>
-                          <span className="text-[10.5px] font-medium text-center leading-tight line-clamp-2">
-                            {opt.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {homeBorderStyle !== 'none' && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                      <label className="block space-y-1">
-                        <span className="text-xs text-stone-700">
-                          Cỡ hoa văn góc khung: {homeBorderThickness}%
-                        </span>
-                        <input
-                          type="range"
-                          min={75}
-                          max={135}
-                          value={homeBorderThickness}
-                          onChange={(e) =>
-                            onChangeHomeConfig({
-                              ...homeConfig,
-                              borderThickness: Number(e.target.value),
-                            })
-                          }
-                          className="w-full accent-emerald-900"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-xs text-stone-700">
-                          Độ đậm nhạt khung: {homeBorderOpacity}%
-                        </span>
-                        <input
-                          type="range"
-                          min={20}
-                          max={100}
-                          value={homeBorderOpacity}
-                          onChange={(e) =>
-                            onChangeHomeConfig({
-                              ...homeConfig,
-                              borderOpacity: Number(e.target.value),
-                            })
-                          }
-                          className="w-full accent-emerald-900"
-                        />
-                      </label>
-                    </div>
-                  )}
-                </div>
-
-                {/* Watermark Picker */}
-                <div className="space-y-2.5 pt-2 border-t border-[#EFECE4]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-600">
-                      Họa tiết nền chìm giữa Trang chủ (8 mẫu)
-                    </p>
-                    <label className="inline-flex items-center gap-1.5 text-xs text-stone-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={homePaperTexture}
-                        onChange={(e) =>
-                          onChangeHomeConfig({ ...homeConfig, paperTexture: e.target.checked })
-                        }
-                        className="accent-emerald-900"
-                      />
-                      <span>Vân giấy dó cổ</span>
-                    </label>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
-                    {CHRONICLE_WATERMARK_OPTIONS.map((opt) => {
-                      const active = homeWatermarkType === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          data-testid={`home-watermark-${opt.id}`}
-                          onClick={() => onChangeHomeConfig({ ...homeConfig, watermarkType: opt.id })}
-                          className={`p-1.5 rounded-xl border text-left transition-colors cursor-pointer flex flex-col items-center gap-1.5 ${
-                            active
-                              ? 'border-emerald-900 bg-emerald-950/[0.06] text-emerald-950'
-                              : 'border-[#E7E2D8] bg-[#FAF8F4] text-stone-700 hover:bg-white'
-                          }`}
-                        >
-                          <div
-                            className="w-10 h-10 rounded-full bg-white border border-[#EAE4D8] flex items-center justify-center p-1"
-                            style={{ color: homeBorderColor }}
-                          >
-                            {opt.id === 'none' ? (
-                              <span className="text-[10px] text-stone-400">Không</span>
-                            ) : (
-                              <WatermarkMedallionArt styleId={opt.id} className="w-full h-full" />
-                            )}
-                          </div>
-                          <span className="text-[10px] font-medium text-center leading-tight line-clamp-2">
-                            {opt.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {homeWatermarkType !== 'none' && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                      <label className="block space-y-1">
-                        <span className="text-xs text-stone-700">
-                          Độ mờ nền chìm: {homeWatermarkOpacity}%
-                        </span>
-                        <input
-                          type="range"
-                          min={2}
-                          max={25}
-                          value={homeWatermarkOpacity}
-                          onChange={(e) =>
-                            onChangeHomeConfig({
-                              ...homeConfig,
-                              watermarkOpacity: Number(e.target.value),
-                            })
-                          }
-                          className="w-full accent-emerald-900"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-xs text-stone-700">
-                          Kích thước họa tiết: {homeWatermarkScale}%
-                        </span>
-                        <input
-                          type="range"
-                          min={55}
-                          max={135}
-                          value={homeWatermarkScale}
-                          onChange={(e) =>
-                            onChangeHomeConfig({
-                              ...homeConfig,
-                              watermarkScale: Number(e.target.value),
-                            })
-                          }
-                          className="w-full accent-emerald-900"
-                        />
-                      </label>
-                    </div>
-                  )}
-                </div>
-
-                {/* Calligraphy Fonts for Home Title, Motto & Banner */}
-                <div className="space-y-2.5 pt-2 border-t border-[#EFECE4]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-stone-600">
-                      <Type className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                      <span>Kiểu chữ Thư pháp Trang chủ</span>
-                    </span>
-                    {homeConfig.titleFont && homeConfig.titleFont !== 'inherit' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onChangeHomeConfig({
-                            ...homeConfig,
-                            mottoFont: homeConfig.titleFont,
-                            bannerFont: homeConfig.titleFont,
-                          })
-                        }
-                        className="text-[11px] font-medium text-emerald-900 hover:underline cursor-pointer"
-                      >
-                        Áp kiểu tên dòng họ cho cả 3 mục
-                      </button>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    {(
-                      [
-                        { field: 'titleFont' as const, label: 'Tên Dòng họ (Tiêu đề lớn)' },
-                        { field: 'mottoFont' as const, label: 'Khẩu hiệu / Gia huấn' },
-                        { field: 'bannerFont' as const, label: 'Chữ Banner thông báo' },
-                      ]
-                    ).map(({ field, label }) => {
-                      const val = (homeConfig[field] ?? 'inherit') as ChronicleCalligraphyFontId;
-                      return (
-                        <label key={field} className="block space-y-1">
-                          <span className="text-xs font-medium text-stone-700">{label}</span>
-                          <select
-                            data-testid={`home-font-${field}`}
-                            value={val}
-                            onChange={(e) =>
-                              onChangeHomeConfig({
-                                ...homeConfig,
-                                [field]: e.target.value as ChronicleCalligraphyFontId,
-                              })
-                            }
-                            className="w-full min-h-[36px] px-2.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs text-stone-900 focus:bg-white focus:border-emerald-900 focus:outline-none"
-                          >
-                            {CHRONICLE_CALLIGRAPHY_FONT_OPTIONS.map((opt) => (
-                              <option key={opt.id} value={opt.id}>
-                                {opt.id === 'inherit' ? 'Mặc định hệ thống (Serif chuẩn)' : opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* STUDIO TAB 4: BANNER TEXT & LAYOUT */}
-            {studioTab === 'banner' && (
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium text-stone-700">
-                      Nội dung Banner chữ thông báo (để trống để ẩn)
-                    </span>
-                    <input
-                      type="text"
-                      data-testid="home-banner-text-input"
-                      value={homeConfig.bannerText ?? ''}
-                      onChange={(e) =>
-                        onChangeHomeConfig({ ...homeConfig, bannerText: e.target.value })
-                      }
-                      placeholder="vd: Thông báo Họp họ & Lễ Giỗ Tổ ngày 14/2 Âm lịch"
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs text-stone-900"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium text-stone-700">Dòng phụ Banner</span>
-                    <input
-                      type="text"
-                      value={homeConfig.bannerSubtext ?? ''}
-                      onChange={(e) =>
-                        onChangeHomeConfig({ ...homeConfig, bannerSubtext: e.target.value })
-                      }
-                      placeholder="vd: Địa điểm: Nhà thờ họ Đinh Xuân · Đón tiếp từ 07:30"
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs text-stone-900"
-                    />
-                  </label>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-medium text-stone-600">Tông màu Banner:</span>
-                  {(
-                    [
-                      { id: 'emerald', label: 'Xanh Gia tộc' },
-                      { id: 'amber', label: 'Vàng Truyền thống' },
-                      { id: 'crimson', label: 'Son Lễ hội / Tết' },
-                      { id: 'stone', label: 'Giấy Dó Trang nhã' },
-                    ] as const
-                  ).map((tone) => (
-                    <button
-                      key={tone.id}
-                      type="button"
-                      onClick={() => onChangeHomeConfig({ ...homeConfig, bannerTone: tone.id })}
-                      className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
-                        (homeConfig.bannerTone ?? 'emerald') === tone.id
-                          ? 'bg-emerald-900 text-white border-emerald-900'
-                          : 'bg-[#FAF8F4] text-stone-700 border-[#E7E2D8]'
-                      }`}
-                    >
-                      {tone.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-[#EFECE4]">
-                  <div className="space-y-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-                      Chế độ bố cục
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        data-testid="home-layout-minimal"
-                        onClick={() => handleSelectLayoutPreset('minimal')}
-                        className={`px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                          homeConfig.layoutMode === 'minimal'
-                            ? 'bg-emerald-950/[0.06] border-emerald-900 text-emerald-950'
-                            : 'bg-[#FAF8F4] border-[#E7E2D8] text-stone-700 hover:bg-white'
-                        }`}
-                      >
-                        <p className="text-xs font-semibold">Tối giản tra cứu</p>
-                        <p className="text-[11px] text-stone-500 mt-0.5">
-                          Gọn nhẹ như trang chủ Google
-                        </p>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="home-layout-dashboard"
-                        onClick={() => handleSelectLayoutPreset('dashboard')}
-                        className={`px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                          homeConfig.layoutMode === 'dashboard'
-                            ? 'bg-emerald-950/[0.06] border-emerald-900 text-emerald-950'
-                            : 'bg-[#FAF8F4] border-[#E7E2D8] text-stone-700 hover:bg-white'
-                        }`}
-                      >
-                        <p className="text-xs font-semibold">Tổng quan đầy đủ</p>
-                        <p className="text-[11px] text-stone-500 mt-0.5">
-                          Ảnh từ đường, thống kê &amp; lịch giỗ
-                        </p>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-                      Mật độ &amp; Các khối nội dung
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {(
-                        [
-                          { key: 'showHeroBanner', label: 'Ảnh bìa Từ đường' },
-                          { key: 'showQuickStats', label: 'Thẻ thống kê nhanh' },
-                          { key: 'showUpcomingAlerts', label: 'Lịch giỗ & Mừng thọ' },
-                          { key: 'showShortcuts', label: 'Lối tắt nghiệp vụ' },
-                          { key: 'showChronicleQuote', label: 'Trích dẫn Gia huấn' },
-                        ] as const
-                      ).map((item) => {
-                        const active = homeConfig[item.key];
-                        return (
-                          <button
-                            key={item.key}
-                            type="button"
-                            data-testid={`home-toggle-${item.key}`}
-                            onClick={() => handleToggleBlock(item.key)}
-                            aria-pressed={active}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium cursor-pointer ${
-                              active
-                                ? 'bg-emerald-950/[0.08] border-emerald-900/50 text-emerald-950'
-                                : 'bg-white border-[#E7E2D8] text-stone-500'
-                            }`}
-                          >
-                            {active && <Check className="w-3 h-3 text-emerald-900" />}
-                            <span>{item.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* STUDIO TAB 4: HIDE / SHOW APP FEATURES */}
-            {studioTab === 'features' && (
-              <div className="space-y-3">
-                <p className="text-xs text-stone-600">
-                  Chọn bật hoặc ẩn các mục chức năng trên thanh điều hướng bên trái và thanh lối tắt Trang chủ cho gọn gàng theo nhu cầu sử dụng.
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {TOGGLEABLE_FEATURES.map((feat) => {
-                    const isVisible = !hiddenSet.has(feat.id);
-                    return (
-                      <button
-                        key={feat.id}
-                        type="button"
-                        data-testid={`feature-toggle-${feat.id}`}
-                        onClick={() => handleToggleHiddenFeature(feat.id)}
-                        className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs font-medium cursor-pointer transition-colors ${
-                          isVisible
-                            ? 'border-emerald-900/35 bg-emerald-950/[0.05] text-emerald-950'
-                            : 'border-[#E7E2D8] bg-[#FAF8F4] text-stone-400 line-through'
-                        }`}
-                      >
-                        <span>{feat.label}</span>
-                        <span className="text-[10px] font-semibold no-underline">
-                          {isVisible ? 'Đang hiện' : 'Đã ẩn'}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Global Defaults Save (Manager / Admin) */}
-            {canSaveGlobal && (
-              <div className="pt-3 border-t border-[#EFECE4] space-y-3">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-900">
-                  Thiết lập mặc định toàn dòng họ (Quản lý / Quản trị viên)
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium text-stone-700">Tên hiển thị dòng họ</span>
-                    <input
-                      type="text"
-                      value={draftClanName}
-                      onChange={(e) => setDraftClanName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-sm text-stone-900 focus:bg-white focus:border-emerald-900 focus:outline-none"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium text-stone-700">Khẩu hiệu / Gia huấn</span>
-                    <input
-                      type="text"
-                      value={draftMotto}
-                      onChange={(e) => setDraftMotto(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-sm text-stone-900 focus:bg-white focus:border-emerald-900 focus:outline-none"
-                    />
-                  </label>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-stone-500">
-                    Mọi tùy chỉnh cá nhân tự lưu trên máy bạn. Nhấn nút bên phải để áp dụng chung cho toàn dòng họ.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={savingCloud}
-                    onClick={handleSaveCloudDefaults}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
-                  >
-                    <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{savingCloud ? 'Đang lưu...' : 'Lưu làm mặc định toàn họ'}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {saveNotice && (
-              <p className="text-xs text-emerald-900 bg-emerald-950/[0.05] border border-emerald-900/15 rounded-lg px-3 py-2">
-                {saveNotice}
-              </p>
-            )}
-          </section>
-        )}
-
-        {/* Optional Announcement Text Banner */}
-        {!isSearching && homeConfig.bannerText && homeConfig.bannerText.trim() && (
-          <div
-            data-testid="home-announcement-banner"
-            className={`relative z-20 w-full rounded-2xl border px-4 sm:px-5 py-3 mb-4 flex items-center justify-between gap-3 ${bannerToneCls}`}
-          >
-            <div className="flex items-start gap-2.5 min-w-0">
-              <Megaphone className="w-4 h-4 shrink-0 mt-0.5 opacity-90" aria-hidden="true" />
-              <div className="min-w-0">
-                <p
-                  className={`${
-                    bannerFontResolved?.isCalligraphy
-                      ? 'text-base sm:text-lg font-normal leading-snug'
-                      : 'text-xs sm:text-sm font-semibold leading-snug'
-                  }`}
-                  style={
-                    bannerFontResolved ? { fontFamily: bannerFontResolved.fontFamily } : undefined
-                  }
+              {homeConfig.showEventCountdown && nextAlert && (
+                <button
+                  type="button"
+                  onClick={onOpenAlerts}
+                  className="self-start sm:self-center shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/10 hover:bg-black/15 text-[11px] font-semibold transition-colors cursor-pointer max-w-full"
                 >
-                  {homeConfig.bannerText}
-                </p>
-                {homeConfig.bannerSubtext && (
-                  <p className="text-[11px] sm:text-xs opacity-85 mt-0.5 leading-snug">
-                    {homeConfig.bannerSubtext}
-                  </p>
-                )}
-              </div>
+                  <Bell className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {nextAlert.badge} · {nextAlert.title}
+                  </span>
+                </button>
+              )}
             </div>
-          </div>
-        )}
+          )}
 
         {/* Optional Ancestral Hall Hero Banner */}
         {!isSearching && homeConfig.showHeroBanner && (
@@ -1644,14 +827,15 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                   <h1
                     className={`font-serif tracking-tight text-white ${
                       titleFontResolved?.isCalligraphy
-                        ? 'text-3xl sm:text-5xl font-normal leading-[1.2]'
-                        : 'text-2xl sm:text-4xl font-semibold'
+                        ? 'font-normal leading-[1.28]'
+                        : 'font-semibold leading-tight'
                     }`}
-                    style={
-                      titleFontResolved ? { fontFamily: titleFontResolved.fontFamily } : undefined
-                    }
+                    style={{
+                      fontFamily: titleFontResolved?.fontFamily,
+                      fontSize: titleFontSizeCss,
+                    }}
                   >
-                    {clanName}
+                    {displayClanName}
                   </h1>
                   <p
                     className={`${
@@ -1663,7 +847,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                       mottoFontResolved ? { fontFamily: mottoFontResolved.fontFamily } : undefined
                     }
                   >
-                    {motto}
+                    {displayMotto}
                   </p>
                 </div>
                 <div className="hidden sm:flex items-center gap-4 text-xs text-stone-200 tabular-nums">
@@ -1686,21 +870,45 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
           </div>
         )}
 
-        {/* Google-Doodle Event Showcase OR Calm Heritage Wordmark */}
+        {/* Google-Doodle Event Showcase OR Calm Heritage Wordmark (with Floating/Glass/Framed Title Box & Family Photo Framing) */}
         {!isSearching && !homeConfig.showHeroBanner && (
-          <div className="relative z-20 text-center space-y-3 mb-6 sm:mb-7 w-full">
+          <div className="relative z-20 text-center space-y-3 mb-5 sm:mb-7 w-full">
             {safeDoodleUrl ? (
               <div
                 data-testid="home-event-doodle"
-                className="mx-auto max-w-lg rounded-2xl overflow-hidden border border-[#E6E1D6] bg-white shadow-xs"
+                style={
+                  doodleFrameStyle === 'fade'
+                    ? {
+                        maskImage:
+                          'radial-gradient(ellipse 92% 88% at 50% 50%, #000 72%, transparent 100%)',
+                        WebkitMaskImage:
+                          'radial-gradient(ellipse 92% 88% at 50% 50%, #000 72%, transparent 100%)',
+                      }
+                    : undefined
+                }
+                className={`mx-auto max-w-lg ${doodleFrameClass}`}
               >
-                <img
-                  src={safeDoodleUrl}
-                  alt={homeConfig.eventDoodleTitle || clanName}
-                  className="w-full h-36 sm:h-44 object-cover"
-                />
-                {homeConfig.eventDoodleTitle && (
-                  <p className="px-4 py-2 text-xs font-medium text-emerald-950 bg-[#FAF8F4] border-t border-[#EFECE4]">
+                <div className={`w-full ${doodleAspectClass} overflow-hidden bg-stone-950/[0.03]`}>
+                  <img
+                    src={safeDoodleUrl}
+                    alt={homeConfig.eventDoodleTitle || displayClanName}
+                    className={`w-full ${
+                      doodleAspect === 'auto' ? 'max-h-72 mx-auto' : 'h-full'
+                    } ${doodleFit === 'contain' ? 'object-contain' : 'object-cover'}`}
+                    style={
+                      doodleFit === 'cover'
+                        ? { objectPosition: `50% ${doodleFocalY}%` }
+                        : undefined
+                    }
+                  />
+                </div>
+                {homeConfig.eventDoodleTitle && doodleFrameStyle !== 'fade' && (
+                  <p
+                    style={{
+                      backgroundColor: `rgba(var(--home-card-rgb, 255, 255, 255), ${Math.max(0.75, cardOpacity / 100)})`,
+                    }}
+                    className="px-4 py-2 text-xs font-medium text-emerald-950 border-t border-[#EFECE4]/80"
+                  >
                     {homeConfig.eventDoodleTitle}
                   </p>
                 )}
@@ -1710,26 +918,51 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <ClanEmblem size="lg" className="shadow-md" />
               </div>
             )}
-            <h1
-              className={`font-serif tracking-tight text-stone-950 ${
-                titleFontResolved?.isCalligraphy
-                  ? 'text-[34px] sm:text-[54px] font-normal leading-[1.22]'
-                  : 'text-3xl sm:text-5xl font-semibold'
+
+            <div
+              style={titleBoxStyle}
+              className={`mx-auto max-w-2xl transition-all ${
+                titleBoxMode !== 'floating'
+                  ? `rounded-2xl px-4 sm:px-8 py-3.5 sm:py-5 ${
+                      titleBoxMode === 'glass' ? 'backdrop-blur-md' : 'backdrop-blur-xs shadow-xs'
+                    }`
+                  : 'px-1'
               }`}
-              style={titleFontResolved ? { fontFamily: titleFontResolved.fontFamily } : undefined}
             >
-              {clanName}
-            </h1>
-            <p
-              className={`max-w-md mx-auto font-medium ${
-                mottoFontResolved?.isCalligraphy
-                  ? 'text-lg sm:text-[22px] text-stone-900 leading-snug'
-                  : 'text-sm sm:text-[15.5px] text-stone-800 leading-relaxed'
-              }`}
-              style={mottoFontResolved ? { fontFamily: mottoFontResolved.fontFamily } : undefined}
-            >
-              {motto}
-            </p>
+              <h1
+                className={`font-serif tracking-tight break-words ${
+                  homeConfig.titleColor ? '' : 'text-stone-950'
+                } ${
+                  titleFontResolved?.isCalligraphy
+                    ? 'font-normal leading-[1.3] py-[0.08em]'
+                    : 'font-semibold leading-[1.2]'
+                }`}
+                style={{
+                  fontFamily: titleFontResolved?.fontFamily,
+                  fontSize: titleFontSizeCss,
+                  color: homeConfig.titleColor || undefined,
+                  textShadow: textHaloShadow,
+                }}
+              >
+                {displayClanName}
+              </h1>
+              <p
+                className={`max-w-lg mx-auto font-medium mt-1.5 ${
+                  homeConfig.mottoColor ? '' : 'text-stone-800'
+                } ${
+                  mottoFontResolved?.isCalligraphy
+                    ? 'text-lg sm:text-[22px] leading-relaxed'
+                    : 'text-sm sm:text-[15.5px] leading-relaxed'
+                }`}
+                style={{
+                  fontFamily: mottoFontResolved?.fontFamily,
+                  color: homeConfig.mottoColor || undefined,
+                  textShadow: textHaloShadow,
+                }}
+              >
+                {displayMotto}
+              </p>
+            </div>
           </div>
         )}
 
@@ -1764,7 +997,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                   ? 'Tìm tên, viết tắt, SĐT, Gmail, "đời 5", "vợ...", "giỗ 15/8"...'
                   : 'Tìm tên, viết tắt, năm sinh, "đời 5", "con ông...", "giỗ 15/8"...'
               }
-              className="w-full h-13 sm:h-14 pl-12 sm:pl-13 pr-11 sm:pr-24 rounded-full bg-white/98 border border-[#B8B0A2] text-sm sm:text-[15.5px] font-medium text-stone-950 placeholder:text-stone-600 shadow-[0_3px_14px_rgba(28,25,23,0.08)] hover:border-stone-600 focus:border-emerald-900 focus:shadow-[0_4px_20px_rgba(6,78,59,0.12)] focus:outline-none transition-all"
+              style={searchInputStyle}
+              className={`w-full h-13 sm:h-14 pl-12 sm:pl-13 pr-11 sm:pr-24 rounded-full border text-sm sm:text-[15.5px] font-medium text-stone-950 placeholder:text-stone-600 shadow-[0_3px_14px_rgba(28,25,23,0.08)] hover:border-stone-600 focus:border-emerald-900 focus:shadow-[0_4px_20px_rgba(6,78,59,0.12)] focus:outline-none transition-all ${cardBlurClass}`}
             />
             <div className="absolute right-3.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
               {query && (
@@ -1895,14 +1129,15 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             </div>
           )}
 
-          {/* Shortcut Bar (respects hiddenFeatures; symmetrical 2-col grid on mobile, inline pills on desktop) */}
+          {/* Shortcut Bar (respects hiddenFeatures & granular card opacity/border) */}
           {!isSearching && homeConfig.showShortcuts && (
             <div className="pt-2 grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-center gap-2 sm:gap-2.5">
               {!hiddenSet.has('directory') && (
                 <button
                   type="button"
                   onClick={() => onNavigateTab('directory')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  style={cardSurfaceStyle}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer ${cardBlurClass}`}
                 >
                   <Users className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Danh bạ ({members.length})</span>
@@ -1912,7 +1147,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('tree')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  style={cardSurfaceStyle}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer ${cardBlurClass}`}
                 >
                   <GitBranch className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Cây gia phả</span>
@@ -1922,7 +1158,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('relationship')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  style={cardSurfaceStyle}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer ${cardBlurClass}`}
                 >
                   <Users className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Tra xưng hô</span>
@@ -1932,7 +1169,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('events')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  style={cardSurfaceStyle}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer ${cardBlurClass}`}
                 >
                   <Calendar className="w-3.5 h-3.5 text-amber-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Lịch giỗ &amp; Mộ phần</span>
@@ -1942,7 +1180,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('gallery')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  style={cardSurfaceStyle}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer ${cardBlurClass}`}
                 >
                   <ImageIcon className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Thư viện ảnh</span>
@@ -1952,7 +1191,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('stats')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  style={cardSurfaceStyle}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer ${cardBlurClass}`}
                 >
                   <BarChart3 className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Thống kê</span>
@@ -1967,7 +1207,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenAlerts}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/95 border border-amber-900/35 shadow-2xs text-xs font-medium text-amber-950 hover:bg-amber-50 transition-colors max-w-full min-w-0 cursor-pointer"
+                style={cardSurfaceStyle}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full shadow-2xs text-xs font-medium text-amber-950 transition-colors max-w-full min-w-0 cursor-pointer ${cardBlurClass}`}
               >
                 <Bell className="w-3.5 h-3.5 text-amber-800 shrink-0" aria-hidden="true" />
                 <span className="truncate min-w-0">
@@ -1979,7 +1220,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
           )}
         </div>
 
-        {/* Optional Featured Photo Strip */}
+        {/* Optional Featured Photo Strip (Mobile-smooth Carousel OR Grid + per-image caption) */}
         {!isSearching &&
           homeConfig.showFeaturedGallery &&
           (homeConfig.featuredImages?.length ?? 0) > 0 && (
@@ -1988,18 +1229,34 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               aria-label="Ảnh nổi bật dòng họ"
               className="w-full pt-3"
             >
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div
+                className={
+                  featuredLayout === 'carousel'
+                    ? 'flex overflow-x-auto snap-x snap-mandatory gap-3 pb-1 -mx-1 px-1 no-scrollbar sm:grid sm:grid-cols-3 sm:overflow-visible sm:mx-0 sm:px-0'
+                    : 'grid grid-cols-2 sm:grid-cols-3 gap-3'
+                }
+              >
                 {(homeConfig.featuredImages ?? []).map((img, idx) => (
-                  <div
+                  <figure
                     key={`${img.url}-${idx}`}
-                    className="aspect-[16/10] rounded-xl overflow-hidden border border-[#E6E1D6] bg-white shadow-xs"
+                    style={cardSurfaceStyle}
+                    className={`rounded-xl overflow-hidden shadow-xs flex flex-col ${cardBlurClass} ${
+                      featuredLayout === 'carousel' ? 'min-w-[76%] sm:min-w-0 snap-center' : ''
+                    }`}
                   >
-                    <img
-                      src={img.url}
-                      alt={img.caption || `Ảnh nổi bật dòng họ ${idx + 1}`}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
+                    <div className="aspect-[16/10] w-full overflow-hidden">
+                      <img
+                        src={img.url}
+                        alt={img.caption || `Ảnh nổi bật dòng họ ${idx + 1}`}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    {img.caption && (
+                      <figcaption className="px-3 py-1.5 text-[11.5px] font-medium text-stone-800 truncate">
+                        {img.caption}
+                      </figcaption>
+                    )}
+                  </figure>
                 ))}
               </div>
             </section>
@@ -2015,7 +1272,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('directory')}
-              className="text-left bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-xl p-4 hover:border-emerald-900/50 transition-colors cursor-pointer"
+              style={cardSurfaceStyle}
+              className={`text-left shadow-2xs rounded-xl p-4 transition-colors cursor-pointer ${cardBlurClass}`}
             >
               <p className="text-[11px] font-bold uppercase tracking-wider text-stone-700">
                 Tổng hồ sơ
@@ -2028,7 +1286,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('directory')}
-              className="text-left bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-xl p-4 hover:border-emerald-900/50 transition-colors cursor-pointer"
+              style={cardSurfaceStyle}
+              className={`text-left shadow-2xs rounded-xl p-4 transition-colors cursor-pointer ${cardBlurClass}`}
             >
               <p className="text-[11px] font-bold uppercase tracking-wider text-stone-700">
                 Chính tộc hiện tại
@@ -2041,7 +1300,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('tree')}
-              className="text-left bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-xl p-4 hover:border-emerald-900/50 transition-colors cursor-pointer"
+              style={cardSurfaceStyle}
+              className={`text-left shadow-2xs rounded-xl p-4 transition-colors cursor-pointer ${cardBlurClass}`}
             >
               <p className="text-[11px] font-bold uppercase tracking-wider text-stone-700">
                 Số đời ghi nhận
@@ -2054,7 +1314,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('stats')}
-              className="text-left bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-xl p-4 hover:border-emerald-900/50 transition-colors cursor-pointer"
+              style={cardSurfaceStyle}
+              className={`text-left shadow-2xs rounded-xl p-4 transition-colors cursor-pointer ${cardBlurClass}`}
             >
               <p className="text-[11px] font-bold uppercase tracking-wider text-stone-700">
                 Dâu &amp; Rể
@@ -2074,9 +1335,10 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
           upcomingAlerts.length > 0 && (
             <section
               aria-label="Lịch giỗ sắp tới và mừng thọ"
-              className="w-full bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-2xl overflow-hidden"
+              style={cardSurfaceStyle}
+              className={`w-full shadow-2xs rounded-2xl overflow-hidden ${cardBlurClass}`}
             >
-              <div className="px-4 sm:px-5 py-3.5 border-b border-[#E6E1D6] flex items-center justify-between gap-2">
+              <div className="px-4 sm:px-5 py-3.5 border-b border-[#E6E1D6]/70 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Bell className="w-4 h-4 text-amber-800" aria-hidden="true" />
                   <h2 className="font-serif text-base font-bold text-stone-950">
@@ -2092,7 +1354,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E6E1D6]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E6E1D6]/70">
                 {upcomingAlerts.slice(0, 4).map((alert) => (
                   <button
                     key={alert.id}
@@ -2100,7 +1362,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                     onClick={() =>
                       alert.memberId ? onQuickViewProfile(alert.memberId) : onOpenAlerts()
                     }
-                    className="text-left px-4 sm:px-5 py-3 hover:bg-[#FAF8F4] transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                    className="text-left px-4 sm:px-5 py-3 hover:bg-black/[0.03] transition-colors flex items-center justify-between gap-3 cursor-pointer"
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-stone-950 truncate">{alert.title}</p>
@@ -2121,7 +1383,8 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
         {!isSearching && homeConfig.showChronicleQuote && (
           <section
             aria-label="Trích dẫn Gia huấn và Sử tộc"
-            className="w-full bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
+            style={cardSurfaceStyle}
+            className={`w-full shadow-2xs rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 ${cardBlurClass}`}
           >
             <div className="space-y-1 min-w-0 flex-1">
               <div className="flex items-center gap-2">
@@ -2134,7 +1397,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                     onClick={() => setQuoteIdx((prev) => (prev + 1) % quotePool.length)}
                     title="Đổi trích dẫn Sử tộc khác"
                     aria-label="Đổi trích dẫn Sử tộc khác"
-                    className="p-1 rounded-full text-stone-600 hover:text-emerald-900 hover:bg-stone-100 transition-colors cursor-pointer"
+                    className="p-1 rounded-full text-stone-600 hover:text-emerald-900 hover:bg-stone-100/70 transition-colors cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -2148,7 +1411,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               type="button"
               data-testid="home-read-chronicle-btn"
               onClick={() => onNavigateTab('chronicle')}
-              className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#FAF8F4] border border-[#CFC8B9] text-xs font-semibold text-emerald-950 hover:border-emerald-900/50 hover:bg-emerald-950/[0.06] cursor-pointer"
+              className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#FAF8F4]/90 border border-[#CFC8B9] text-xs font-semibold text-emerald-950 hover:border-emerald-900/50 hover:bg-emerald-950/[0.06] cursor-pointer"
             >
               <BookOpen className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
               <span>Đọc Sử tộc</span>

@@ -426,11 +426,21 @@ export type HomeEventPreset =
   | 'tet'
   | 'gio_to'
   | 'mung_tho'
+  | 'thanh_minh'
   | 'vu_lan'
   | 'trung_thu'
+  | 'hop_ho'
   | 'custom';
 
-export type HomeBannerTone = 'emerald' | 'amber' | 'crimson' | 'stone';
+export type HomeBannerTone = 'emerald' | 'amber' | 'crimson' | 'stone' | 'glass';
+export type HomeCardBorderStyle = 'none' | 'hairline' | 'double' | 'gold';
+export type HomeCardBlur = 'none' | 'sm' | 'md';
+export type HomeTitleBoxMode = 'floating' | 'glass' | 'framed';
+export type HomeTextHalo = 'none' | 'soft' | 'strong';
+export type HomeDoodleFit = 'cover' | 'contain';
+export type HomeDoodleAspect = '21/9' | '16/9' | '4/3' | 'auto';
+export type HomeDoodleFrameStyle = 'soft' | 'gold' | 'fade' | 'none';
+export type HomeFestiveEffect = 'none' | 'petals' | 'lanterns';
 
 export interface HomeFeaturedImage {
   url: string;
@@ -450,14 +460,14 @@ export interface HomeCustomizationConfig {
   eventDoodleUrl?: string;
   eventDoodleTitle?: string;
   backgroundImageUrl?: string;
-  backgroundOpacity?: number; // 0 to 65 (%)
+  backgroundOpacity?: number; // 0 to 80 (%)
   bannerText?: string;
   bannerSubtext?: string;
   bannerTone?: HomeBannerTone;
   showFeaturedGallery?: boolean;
   featuredImages?: HomeFeaturedImage[];
   hiddenFeatures?: ActiveTab[];
-  // v5.2 Inherited Chronicle heritage border, watermark, paper grain & calligraphy fonts
+  // Legacy Chronicle fields kept for backward compatibility
   borderStyle?: BorderStyleId;
   borderColor?: string;
   borderOpacity?: number; // 15 to 100 (%)
@@ -466,9 +476,37 @@ export interface HomeCustomizationConfig {
   watermarkOpacity?: number; // 2 to 30 (%)
   watermarkScale?: number; // 55 to 140 (%)
   paperTexture?: boolean;
+  // Typography & Calligraphy
   titleFont?: ChronicleCalligraphyFontId;
   mottoFont?: ChronicleCalligraphyFontId;
   bannerFont?: ChronicleCalligraphyFontId;
+  titleColor?: string;
+  mottoColor?: string;
+  titleScale?: 'sm' | 'md' | 'lg';
+  textHalo?: HomeTextHalo;
+  bannerOpacity?: number; // 20 to 100 (%)
+  showEventCountdown?: boolean;
+  // v5.5 Background fine-tuning
+  backgroundScrim?: number; // 0 to 90 (%)
+  backgroundBlur?: number; // 0 to 12 (px)
+  backgroundPosition?: 'top' | 'center' | 'bottom';
+  // v5.5 Granular Card / Frame / Opacity controls
+  cardOpacity?: number; // 0 to 100 (%)
+  cardBlur?: HomeCardBlur;
+  cardBorderStyle?: HomeCardBorderStyle;
+  cardBorderColor?: string;
+  cardBorderOpacity?: number; // 0 to 100 (%)
+  titleBoxMode?: HomeTitleBoxMode;
+  titleBoxOpacity?: number; // 0 to 100 (%)
+  searchBoxOpacity?: number; // 25 to 100 (%)
+  featuredLayout?: 'grid' | 'carousel';
+  // v5.5 Doodle & Event framing controls
+  doodleFit?: HomeDoodleFit;
+  doodleAspect?: HomeDoodleAspect;
+  doodleFocalY?: number; // 0 to 100 (%)
+  doodleFrameStyle?: HomeDoodleFrameStyle;
+  eventEndDate?: string; // YYYY-MM-DD optional auto-expiry
+  festiveEffect?: HomeFestiveEffect;
 }
 
 export type AppUiVersion = 'v5';

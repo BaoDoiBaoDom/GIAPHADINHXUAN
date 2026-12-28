@@ -283,3 +283,94 @@ test('4-tier RBAC media visibility matrix (public / members / private)', () => {
   assert.equal(canViewMediaItem({ visibility: 'private', itemMemberId: 'DX-03-001', roleTier: 'manager', isSignedIn: true }), true);
   assert.equal(canViewMediaItem({ visibility: 'private', itemMemberId: 'DX-03-001', roleTier: 'admin', isSignedIn: true }), true);
 });
+
+test('Home Studio v5.5: 27 calligraphy fonts, 4-category art backgrounds, 8+ event presets & granular frame opacity', () => {
+  // All seasonal & clan event presets have distinct artwork (zero duplicate doodleUrls among non-empty presets)
+  const nonEmptyDoodles = Object.values(HOME_EVENT_PRESETS)
+    .map((p) => p.doodleUrl)
+    .filter(Boolean);
+  assert.equal(nonEmptyDoodles.length, 7);
+  assert.equal(new Set(nonEmptyDoodles).size, 7);
+  assert.equal(HOME_EVENT_PRESETS.thanh_minh.doodleUrl, '/images/doodle_thanh_minh_spring.jpg');
+  assert.equal(HOME_EVENT_PRESETS.vu_lan.doodleUrl, '/images/doodle_vu_lan_lotus.jpg');
+  assert.equal(HOME_EVENT_PRESETS.hop_ho.doodleUrl, '/images/courtyard_gathering_1797943274450.jpg');
+
+  // 4-category background gallery includes heritage_art & seasonal fine-art works
+  const categories = new Set(HOME_BACKGROUND_PRESETS.map((b) => b.category));
+  assert.ok(categories.has('watercolor'));
+  assert.ok(categories.has('heritage_art'));
+  assert.ok(categories.has('seasonal'));
+  assert.ok(categories.has('heritage'));
+  assert.ok(HOME_BACKGROUND_PRESETS.some((b) => b.url === '/images/bg_dong_son_bronze.jpg'));
+  assert.ok(HOME_BACKGROUND_PRESETS.some((b) => b.url === '/images/bg_village_banyan_ink.jpg'));
+
+  // Parse new v5.5 fields, HY-Thu Phap fonts, glass banner tone, framing & clamping
+  const parsed = parseHomeCustomization(
+    JSON.stringify({
+      eventPreset: 'thanh_minh',
+      titleFont: 'hy-thuphap-6',
+      mottoFont: 'kolker-brush',
+      bannerFont: 'petemoss',
+      titleColor: '#7C1D1D',
+      mottoColor: 'not-a-hex',
+      titleScale: 'lg',
+      textHalo: 'strong',
+      bannerTone: 'glass',
+      bannerOpacity: 15, // clamps to 20
+      showEventCountdown: true,
+      backgroundScrim: 120, // clamps to 90
+      backgroundBlur: 25, // clamps to 12
+      backgroundPosition: 'bottom',
+      cardOpacity: 0, // allows full transparency
+      cardBlur: 'md',
+      cardBorderStyle: 'gold',
+      cardBorderColor: '#9A7B3E',
+      cardBorderOpacity: 60,
+      titleBoxMode: 'glass',
+      titleBoxOpacity: 50,
+      searchBoxOpacity: 10, // clamps to 25
+      featuredLayout: 'grid',
+      doodleFit: 'contain',
+      doodleAspect: '4/3',
+      doodleFocalY: 18,
+      doodleFrameStyle: 'fade',
+      eventEndDate: '2026-04-15',
+      festiveEffect: 'petals',
+    })
+  );
+
+  assert.equal(parsed.eventPreset, 'thanh_minh');
+  assert.equal(parsed.titleFont, 'hy-thuphap-6');
+  assert.equal(parsed.mottoFont, 'kolker-brush');
+  assert.equal(parsed.bannerFont, 'petemoss');
+  assert.equal(parsed.titleColor, '#7C1D1D');
+  assert.equal(parsed.mottoColor, '');
+  assert.equal(parsed.titleScale, 'lg');
+  assert.equal(parsed.textHalo, 'strong');
+  assert.equal(parsed.bannerTone, 'glass');
+  assert.equal(parsed.bannerOpacity, 20);
+  assert.equal(parsed.showEventCountdown, true);
+  assert.equal(parsed.backgroundScrim, 90);
+  assert.equal(parsed.backgroundBlur, 12);
+  assert.equal(parsed.backgroundPosition, 'bottom');
+  assert.equal(parsed.cardOpacity, 0);
+  assert.equal(parsed.cardBlur, 'md');
+  assert.equal(parsed.cardBorderStyle, 'gold');
+  assert.equal(parsed.cardBorderColor, '#9A7B3E');
+  assert.equal(parsed.cardBorderOpacity, 60);
+  assert.equal(parsed.titleBoxMode, 'glass');
+  assert.equal(parsed.titleBoxOpacity, 50);
+  assert.equal(parsed.searchBoxOpacity, 25);
+  assert.equal(parsed.featuredLayout, 'grid');
+  assert.equal(parsed.doodleFit, 'contain');
+  assert.equal(parsed.doodleAspect, '4/3');
+  assert.equal(parsed.doodleFocalY, 18);
+  assert.equal(parsed.doodleFrameStyle, 'fade');
+  assert.equal(parsed.eventEndDate, '2026-04-15');
+  assert.equal(parsed.festiveEffect, 'petals');
+
+  // Invalid ISO date is rejected cleanly
+  const badDate = parseHomeCustomization({ eventEndDate: '15/04/2026' });
+  assert.equal(badDate.eventEndDate, '');
+});
+

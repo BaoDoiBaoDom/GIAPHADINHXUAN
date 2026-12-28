@@ -400,6 +400,34 @@ export const CHRONICLE_ART_BACKGROUND_OPTIONS: ChronicleArtBackgroundOption[] = 
     url: '/images/bg_hoang_trieu_clouds.jpg',
     recommendedOpacity: 0.3,
   },
+  {
+    id: 'dong-son-bronze',
+    label: 'Trống đồng Đông Sơn (Giấy dó)',
+    hint: 'Hoa văn Trống đồng ánh vàng trầm ở góc trang',
+    url: '/images/bg_dong_son_bronze.jpg',
+    recommendedOpacity: 0.34,
+  },
+  {
+    id: 'village-banyan-ink',
+    label: 'Mái đình cây đa thủy mặc',
+    hint: 'Đình làng, cây đa & đầm sen thanh tịnh',
+    url: '/images/bg_village_banyan_ink.jpg',
+    recommendedOpacity: 0.3,
+  },
+  {
+    id: 'spring-apricot-peach',
+    label: 'Xuân Hoa Đào & Mai vàng',
+    hint: 'Cành đào phai & mai vàng ngày Tết đoàn viên',
+    url: '/images/bg_spring_apricot_peach.jpg',
+    recommendedOpacity: 0.34,
+  },
+  {
+    id: 'autumn-moon-lantern',
+    label: 'Thu Trăng Rằm & Đèn lồng',
+    hint: 'Trăng thu dịu nhẹ & đèn lồng ấm áp',
+    url: '/images/bg_autumn_moon_lantern.jpg',
+    recommendedOpacity: 0.32,
+  },
 ];
 
 export const CHRONICLE_FONT_PRESET_OPTIONS: ChronicleOptionMeta<ChronicleFontPreset>[] = [
@@ -520,76 +548,182 @@ export const CHRONICLE_FONT_STACKS: Record<
 
 export interface ChronicleCalligraphyFontMeta
   extends ChronicleOptionMeta<ChronicleCalligraphyFontId> {
-  group: 'default' | 'vn-traditional' | 'brush-cdn' | 'classic';
+  group: 'default' | 'vn-traditional' | 'hy-thuphap' | 'brush-cdn' | 'classic';
+  /** Marks heavier font files (>500KB) so admins can consider mobile bandwidth */
+  heavy?: boolean;
 }
 
 export const CHRONICLE_CALLIGRAPHY_FONT_OPTIONS: ChronicleCalligraphyFontMeta[] = [
   {
     id: 'inherit',
     label: 'Theo bộ chữ chung',
-    hint: 'Tự động khớp bộ chữ đang chọn',
+    hint: 'Tự động khớp kiểu chữ chuẩn hệ thống',
     group: 'default',
   },
+  // Nhóm 1: Thư pháp Việt truyền thống (UTM · HL · UVN)
   {
     id: 'utm-ong-do-gia',
     label: 'UTM Ông Đồ Già',
-    hint: 'Thư pháp cổ truyền nét trầm hùng',
+    hint: 'Thư pháp cổ truyền nét trầm hùng (87KB)',
     group: 'vn-traditional',
   },
   {
     id: 'utm-ong-do-tre',
     label: 'UTM Ông Đồ Trẻ',
-    hint: 'Thư pháp Việt phóng khoáng, mềm mại',
+    hint: 'Thư pháp Việt phóng khoáng, mềm mại (145KB)',
     group: 'vn-traditional',
   },
   {
     id: 'utm-thuphap-thien-an',
     label: 'UTM Thư Pháp Thiên Ân',
-    hint: 'Nét bút lông thanh thoát uyển chuyển',
+    hint: 'Nét bút lông thanh thoát uyển chuyển (457KB)',
     group: 'vn-traditional',
   },
   {
     id: 'hl-thuphap',
     label: 'HL Thư Pháp',
-    hint: 'Thư pháp Unicode nét mực sắc sảo',
+    hint: 'Thư pháp Unicode nét mực sắc sảo (222KB)',
     group: 'vn-traditional',
   },
   {
     id: 'uvn-thu-phap',
     label: 'UVN Thư Pháp',
-    hint: 'Chữ thư pháp cổ điển cân đối',
+    hint: 'Chữ thư pháp cổ điển cân đối (73KB)',
     group: 'vn-traditional',
   },
   {
     id: 'uvn-giong-song',
     label: 'UVN Giòng Sông',
-    hint: 'Nét bút mềm mại uyển chuyển như dòng sông',
+    hint: 'Nét bút mềm mại uyển chuyển (73KB)',
     group: 'vn-traditional',
   },
+  // Nhóm 2: Bộ HY Thư Pháp 1–12 (sutoc-fonts)
+  {
+    id: 'hy-thuphap-1',
+    label: 'HY Thư Pháp 1',
+    hint: 'Bút mực đậm cổ phong (649KB)',
+    group: 'hy-thuphap',
+    heavy: true,
+  },
+  {
+    id: 'hy-thuphap-2',
+    label: 'HY Thư Pháp 2',
+    hint: 'Nét mảnh thanh nhã, nhẹ máy (67KB)',
+    group: 'hy-thuphap',
+  },
+  {
+    id: 'hy-thuphap-3',
+    label: 'HY Thư Pháp 3',
+    hint: 'Thư pháp hành thư trang trọng (225KB)',
+    group: 'hy-thuphap',
+  },
+  {
+    id: 'hy-thuphap-4',
+    label: 'HY Thư Pháp 4',
+    hint: 'Nét cọ mềm bay bổng (214KB)',
+    group: 'hy-thuphap',
+  },
+  {
+    id: 'hy-thuphap-5',
+    label: 'HY Thư Pháp 5',
+    hint: 'Gọn sắc, siêu nhẹ cho điện thoại (31KB)',
+    group: 'hy-thuphap',
+  },
+  {
+    id: 'hy-thuphap-6',
+    label: 'HY Thư Pháp 6',
+    hint: 'Đại tự nét mực khô nghệ thuật (1.5MB)',
+    group: 'hy-thuphap',
+    heavy: true,
+  },
+  {
+    id: 'hy-thuphap-7',
+    label: 'HY Thư Pháp 7',
+    hint: 'Bút lông nét xước cổ điển (453KB)',
+    group: 'hy-thuphap',
+  },
+  {
+    id: 'hy-thuphap-8',
+    label: 'HY Thư Pháp 8',
+    hint: 'Thanh thoát, dễ đọc, siêu nhẹ (47KB)',
+    group: 'hy-thuphap',
+  },
+  {
+    id: 'hy-thuphap-9',
+    label: 'HY Thư Pháp 9',
+    hint: 'Nét tròn ấm áp, nhẹ máy (90KB)',
+    group: 'hy-thuphap',
+  },
+  {
+    id: 'hy-thuphap-10',
+    label: 'HY Thư Pháp 10',
+    hint: 'Thư pháp hiện đại sắc nét (80KB)',
+    group: 'hy-thuphap',
+  },
+  {
+    id: 'hy-thuphap-11',
+    label: 'HY Thư Pháp 11',
+    hint: 'Nét bút mềm nghiêng duyên dáng (87KB)',
+    group: 'hy-thuphap',
+  },
+  {
+    id: 'hy-thuphap-12',
+    label: 'HY Thư Pháp 12',
+    hint: 'Nét chữ gọn cổ điển, siêu nhẹ (48KB)',
+    group: 'hy-thuphap',
+  },
+  // Nhóm 3: Cọ nghệ thuật & Bút lông hiện đại (sutoc-fonts)
   {
     id: 'water-brush',
     label: 'Water Brush',
-    hint: 'Bút mực nước đậm nét (sutoc-fonts CDN)',
+    hint: 'Bút mực nước đậm nét (322KB)',
     group: 'brush-cdn',
   },
   {
     id: 'comforter-brush',
     label: 'Comforter Brush',
-    hint: 'Cọ thư pháp bản lớn nổi bật (sutoc-fonts CDN)',
+    hint: 'Cọ thư pháp bản lớn nổi bật (587KB)',
     group: 'brush-cdn',
+    heavy: true,
   },
   {
     id: 'splash-brush',
     label: 'Splash Brush',
-    hint: 'Nét cọ phóng khoáng tự nhiên (sutoc-fonts CDN)',
+    hint: 'Nét cọ phóng khoáng tự nhiên (1.2MB)',
     group: 'brush-cdn',
+    heavy: true,
   },
   {
     id: 'qwitcher-grypen',
     label: 'Qwitcher Grypen',
-    hint: 'Bút lông thanh mảnh nghệ thuật (sutoc-fonts CDN)',
+    hint: 'Bút lông thanh mảnh nghệ thuật (180KB)',
     group: 'brush-cdn',
   },
+  {
+    id: 'kolker-brush',
+    label: 'Kolker Brush',
+    hint: 'Nét cọ nghiêng tinh tế (256KB)',
+    group: 'brush-cdn',
+  },
+  {
+    id: 'hurricane',
+    label: 'Hurricane',
+    hint: 'Nét bút lượn sóng mềm mại (177KB)',
+    group: 'brush-cdn',
+  },
+  {
+    id: 'petemoss',
+    label: 'Petemoss',
+    hint: 'Chữ viết tay cổ điển thanh tao (138KB)',
+    group: 'brush-cdn',
+  },
+  {
+    id: 'smooch',
+    label: 'Smooch',
+    hint: 'Cọ đậm hiện đại nổi bật (264KB)',
+    group: 'brush-cdn',
+  },
+  // Nhóm 4: Cổ điển chuẩn sách (Google Fonts)
   {
     id: 'charm',
     label: 'Charm Cổ điển',
@@ -638,6 +772,54 @@ export const CHRONICLE_CALLIGRAPHY_FONT_STACKS: Record<
     fontFamily: '"UVN Giong Song", "Hurricane", "Dancing Script", Georgia, cursive',
     isCalligraphy: true,
   },
+  'hy-thuphap-1': {
+    fontFamily: '"HY Thu Phap 1", "UTM Ong Do Gia", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hy-thuphap-2': {
+    fontFamily: '"HY Thu Phap 2", "UTM Ong Do Tre", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hy-thuphap-3': {
+    fontFamily: '"HY Thu Phap 3", "HL-ThuPhap", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hy-thuphap-4': {
+    fontFamily: '"HY Thu Phap 4", "UVN Thu Phap", "Dancing Script", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hy-thuphap-5': {
+    fontFamily: '"HY Thu Phap 5", "UVN Giong Song", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hy-thuphap-6': {
+    fontFamily: '"HY Thu Phap 6", "UTM Ong Do Gia", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hy-thuphap-7': {
+    fontFamily: '"HY Thu Phap 7", "UTM Ong Do Tre", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hy-thuphap-8': {
+    fontFamily: '"HY Thu Phap 8", "UVN Thu Phap", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hy-thuphap-9': {
+    fontFamily: '"HY Thu Phap 9", "UVN Giong Song", "Dancing Script", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hy-thuphap-10': {
+    fontFamily: '"HY Thu Phap 10", "HL-ThuPhap", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hy-thuphap-11': {
+    fontFamily: '"HY Thu Phap 11", "UTM Ong Do Tre", "Dancing Script", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'hy-thuphap-12': {
+    fontFamily: '"HY Thu Phap 12", "UVN Thu Phap", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
   'water-brush': {
     fontFamily: '"Water Brush", "Charm", Georgia, cursive',
     isCalligraphy: true,
@@ -652,6 +834,22 @@ export const CHRONICLE_CALLIGRAPHY_FONT_STACKS: Record<
   },
   'qwitcher-grypen': {
     fontFamily: '"Qwitcher Grypen", "Charmonman", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  'kolker-brush': {
+    fontFamily: '"Kolker Brush", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  hurricane: {
+    fontFamily: '"Hurricane", "Dancing Script", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  petemoss: {
+    fontFamily: '"Petemoss", "Charm", Georgia, cursive',
+    isCalligraphy: true,
+  },
+  smooch: {
+    fontFamily: '"Smooch", "Dancing Script", Georgia, cursive',
     isCalligraphy: true,
   },
   charm: {

@@ -60,7 +60,7 @@ test('Chronicle Theme: ships 4 complete presets, 7 BorderStyleId borders, 8 Wate
     ]
   );
   assert.equal(CHRONICLE_FONT_PRESET_OPTIONS.length, 6);
-  assert.equal(CHRONICLE_CALLIGRAPHY_FONT_OPTIONS.length, 14);
+  assert.equal(CHRONICLE_CALLIGRAPHY_FONT_OPTIONS.length, 30);
   for (const requiredId of [
     'utm-ong-do-gia',
     'utm-ong-do-tre',
@@ -68,7 +68,11 @@ test('Chronicle Theme: ships 4 complete presets, 7 BorderStyleId borders, 8 Wate
     'hl-thuphap',
     'uvn-thu-phap',
     'uvn-giong-song',
+    'hy-thuphap-1',
+    'hy-thuphap-12',
     'water-brush',
+    'kolker-brush',
+    'petemoss',
   ]) {
     assert.ok(
       CHRONICLE_CALLIGRAPHY_FONT_OPTIONS.some((opt) => opt.id === requiredId),
@@ -187,9 +191,12 @@ test('Chronicle Theme: formats Arabic, Roman, and Traditional page numbers accur
 });
 
 test('Fine-art watercolor backgrounds & inherited Home Studio customization parse & sanitize cleanly', () => {
-  assert.equal(CHRONICLE_ART_BACKGROUND_OPTIONS.length, 7);
+  assert.equal(CHRONICLE_ART_BACKGROUND_OPTIONS.length, 11);
   assert.ok(
     CHRONICLE_ART_BACKGROUND_OPTIONS.some((o) => o.url === '/images/bg_lotus_pink_watercolor.jpg')
+  );
+  assert.ok(
+    CHRONICLE_ART_BACKGROUND_OPTIONS.some((o) => o.url === '/images/bg_dong_son_bronze.jpg')
   );
   assert.ok(
     HOME_BACKGROUND_PRESETS.some((o) => o.url === '/images/bg_lotus_jade_mist.jpg')

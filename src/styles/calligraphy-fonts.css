@@ -1,9 +1,10 @@
 /* ==========================================================================
  * VIETNAMESE CALLIGRAPHY FONTS (jsDelivr CDN — BaoDoiBaoDom/sutoc-fonts@main)
- * Covers both classic Vietnamese UTM / HL / UVN calligraphy faces and live
- * Vietnamese brush calligraphy faces hosted on BaoDoiBaoDom/sutoc-fonts.
+ * Complete 27-file Vietnamese calligraphy & brush font collection.
+ * Uses font-display: swap so browsers lazy-fetch only actively rendered faces.
  * ========================================================================== */
 
+/* --- Nhóm 1: Thư pháp Việt truyền thống (UTM · HL · UVN) --- */
 @font-face {
   font-family: 'UTM Ong Do Gia';
   src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/UTM-Ong-Do-Gia.ttf') format('truetype');
@@ -18,13 +19,13 @@
 
 @font-face {
   font-family: 'UTM ThuPhap Thien An';
-  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/UTM-ThuPhap-Thien-An.ttf') format('truetype');
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/UTM-Thu-Phap-Thien-An.ttf') format('truetype');
   font-display: swap;
 }
 
 @font-face {
   font-family: 'HL-ThuPhap';
-  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HL-ThuPhap-Unicode.ttf') format('truetype');
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HL-ThuPhap-Unicode.TTF') format('truetype');
   font-display: swap;
 }
 
@@ -36,11 +37,84 @@
 
 @font-face {
   font-family: 'UVN Giong Song';
-  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/UVN-Giong-Song.ttf') format('truetype');
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/UVN-Giong-Song.TTF') format('truetype');
   font-display: swap;
 }
 
-/* Live Vietnamese-compatible brush calligraphy fonts verified on sutoc-fonts@main */
+/* --- Nhóm 2: Bộ HY Thư Pháp 1–12 (OpenType) --- */
+@font-face {
+  font-family: 'HY Thu Phap 1';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20Phap%201.otf') format('opentype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HY Thu Phap 2';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20Phap%202.otf') format('opentype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HY Thu Phap 3';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20Phap%203.otf') format('opentype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HY Thu Phap 4';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20phap%204.otf') format('opentype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HY Thu Phap 5';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20Phap%205.otf') format('opentype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HY Thu Phap 6';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20phap%206.otf') format('opentype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HY Thu Phap 7';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20phap%207.otf') format('opentype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HY Thu Phap 8';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20Phap%208.otf') format('opentype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HY Thu Phap 9';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20Phap%209.otf') format('opentype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HY Thu Phap 10';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20Phap%2010.otf') format('opentype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HY Thu Phap 11';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20Phap%2011.otf') format('opentype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'HY Thu Phap 12';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/HY-Thu%20Phap%2012.otf') format('opentype');
+  font-display: swap;
+}
+
+/* --- Nhóm 3: Bút lông & Cọ nghệ thuật (Brush CDN) --- */
 @font-face {
   font-family: 'Water Brush';
   src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/Water-Brush.ttf') format('truetype');
@@ -82,5 +156,17 @@
 @font-face {
   font-family: 'Hurricane';
   src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/Hurricane.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Petemoss';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/Petemoss.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Smooch';
+  src: url('https://cdn.jsdelivr.net/gh/BaoDoiBaoDom/sutoc-fonts@main/Smooch.ttf') format('truetype');
   font-display: swap;
 }

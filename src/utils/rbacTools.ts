@@ -45,6 +45,8 @@ export const HOME_EVENT_PRESETS: Record<
     bannerText: string;
     bannerSubtext: string;
     bannerTone: HomeBannerTone;
+    recommendedBgUrl?: string;
+    recommendedFestiveEffect?: 'none' | 'petals' | 'lanterns';
   }
 > = {
   default: {
@@ -55,6 +57,7 @@ export const HOME_EVENT_PRESETS: Record<
     bannerText: '',
     bannerSubtext: '',
     bannerTone: 'emerald',
+    recommendedFestiveEffect: 'none',
   },
   tet: {
     id: 'tet',
@@ -64,6 +67,8 @@ export const HOME_EVENT_PRESETS: Record<
     bannerText: 'Chúc Mừng Năm Mới — Gia Tộc Đinh Xuân An Khang, Sum Vầy',
     bannerSubtext: 'Kính chúc các cụ cao niên bách niên giai lão, con cháu mạnh khỏe thành đạt',
     bannerTone: 'crimson',
+    recommendedBgUrl: '/images/bg_spring_apricot_peach.jpg',
+    recommendedFestiveEffect: 'petals',
   },
   gio_to: {
     id: 'gio_to',
@@ -73,6 +78,8 @@ export const HOME_EVENT_PRESETS: Record<
     bannerText: 'Thành Kính Tưởng Niệm Tổ Tiên — Lễ Giỗ Tổ Dòng Họ Đinh Xuân',
     bannerSubtext: 'Kính mời con cháu nội ngoại về dâng hương tại Nhà thờ họ',
     bannerTone: 'amber',
+    recommendedBgUrl: '/images/bg_dong_son_bronze.jpg',
+    recommendedFestiveEffect: 'none',
   },
   mung_tho: {
     id: 'mung_tho',
@@ -82,24 +89,52 @@ export const HOME_EVENT_PRESETS: Record<
     bannerText: 'Chúc Mừng Lễ Mừng Thọ Các Cụ Cao Niên Dòng Họ Đinh Xuân',
     bannerSubtext: 'Thọ · Thượng thọ · Đại thọ · Thượng thượng thọ · Bách tuế',
     bannerTone: 'amber',
+    recommendedBgUrl: '/images/bg_hoang_trieu_clouds.jpg',
+    recommendedFestiveEffect: 'none',
+  },
+  thanh_minh: {
+    id: 'thanh_minh',
+    label: 'Tiết Thanh Minh',
+    doodleUrl: '/images/doodle_thanh_minh_spring.jpg',
+    doodleTitle: 'Tiết Thanh Minh — Tảo Mộ & Tri Ân Nguồn Cội',
+    bannerText: 'Tiết Thanh Minh — Con Cháu Về Thăm Viếng Mộ Phần Tổ Tiên',
+    bannerSubtext: 'Gìn giữ hương khói tổ đường, kết nối các thế hệ nội ngoại',
+    bannerTone: 'emerald',
+    recommendedBgUrl: '/images/bg_village_banyan_ink.jpg',
+    recommendedFestiveEffect: 'none',
   },
   vu_lan: {
     id: 'vu_lan',
     label: 'Mùa Vu Lan Báo Hiếu',
-    doodleUrl: '/images/doodle_gio_to_1798076551492.jpg',
+    doodleUrl: '/images/doodle_vu_lan_lotus.jpg',
     doodleTitle: 'Mùa Vu Lan Báo Hiếu — Tri Ân Công Đức Sinh Thành',
     bannerText: 'Mùa Vu Lan Báo Hiếu — Tri Ân Cha Mẹ & Tổ Tiên',
     bannerSubtext: 'Công cha như núi Thái Sơn, nghĩa mẹ như nước trong nguồn chảy ra',
     bannerTone: 'emerald',
+    recommendedBgUrl: '/images/bg_lotus_pink_watercolor.jpg',
+    recommendedFestiveEffect: 'none',
   },
   trung_thu: {
     id: 'trung_thu',
-    label: 'Tết Trung Thu / Khuyến Học',
-    doodleUrl: '/images/courtyard_gathering_1797943274450.jpg',
+    label: 'Trung Thu & Khuyến Học',
+    doodleUrl: '/images/bg_autumn_moon_lantern.jpg',
     doodleTitle: 'Đêm Hội Trăng Rằm & Khuyến Học Dòng Họ',
     bannerText: 'Vui Tết Trung Thu & Trao Thưởng Quỹ Khuyến Học Dòng Họ',
     bannerSubtext: 'Động viên con cháu hiếu học, rạng danh truyền thống dòng họ Đinh Xuân',
+    bannerTone: 'amber',
+    recommendedBgUrl: '/images/bg_autumn_moon_lantern.jpg',
+    recommendedFestiveEffect: 'lanterns',
+  },
+  hop_ho: {
+    id: 'hop_ho',
+    label: 'Họp Họ & Đại Hội Tộc',
+    doodleUrl: '/images/courtyard_gathering_1797943274450.jpg',
+    doodleTitle: 'Họp Mặt Thường Niên & Đoàn Kết Dòng Họ Đinh Xuân',
+    bannerText: 'Thông Báo Họp Họ Thường Niên — Gắn Kết Các Chi Nhánh',
+    bannerSubtext: 'Kính mời bà con cô bác, dâu rể nội ngoại sắp xếp về dự đông đủ',
     bannerTone: 'emerald',
+    recommendedBgUrl: '/images/bg_village_banyan_ink.jpg',
+    recommendedFestiveEffect: 'none',
   },
   custom: {
     id: 'custom',
@@ -109,6 +144,7 @@ export const HOME_EVENT_PRESETS: Record<
     bannerText: '',
     bannerSubtext: '',
     bannerTone: 'emerald',
+    recommendedFestiveEffect: 'none',
   },
 };
 
@@ -116,72 +152,117 @@ export const HOME_BACKGROUND_PRESETS: Array<{
   id: string;
   label: string;
   url: string;
-  category?: 'watercolor' | 'heritage';
+  category: 'watercolor' | 'heritage_art' | 'seasonal' | 'heritage';
   recommendedOpacity?: number;
 }> = [
-  { id: 'none', label: 'Nền giấy cổ điển (Mặc định)', url: '', category: 'watercolor', recommendedOpacity: 18 },
+  { id: 'none', label: 'Nền giấy cổ điển (Trơn)', url: '', category: 'watercolor', recommendedOpacity: 18 },
   {
     id: 'lotus_pink_watercolor',
     label: 'Hoa sen thủy mặc (Hồng phấn)',
     url: '/images/bg_lotus_pink_watercolor.jpg',
     category: 'watercolor',
-    recommendedOpacity: 44,
+    recommendedOpacity: 48,
   },
   {
     id: 'lotus_jade_mist',
     label: 'Đầm sen sương sớm (Xanh ngọc)',
     url: '/images/bg_lotus_jade_mist.jpg',
     category: 'watercolor',
-    recommendedOpacity: 42,
+    recommendedOpacity: 46,
   },
   {
     id: 'lotus_parchment',
-    label: 'Hoa sen thủy mặc (Cổ điển)',
+    label: 'Hoa sen giấy dó cổ điển',
     url: '/images/bg_parchment_lotus_1798076555703.jpg',
     category: 'watercolor',
-    recommendedOpacity: 32,
+    recommendedOpacity: 36,
   },
   {
     id: 'son_thuy_cranes',
-    label: 'Sơn thủy mây trắng & Song Hạc',
+    label: 'Sơn thủy & Song Hạc',
     url: '/images/bg_son_thuy_cranes.jpg',
     category: 'watercolor',
-    recommendedOpacity: 42,
+    recommendedOpacity: 44,
   },
   {
     id: 'truc_mai_do_paper',
     label: 'Trúc Mai cổ phong (Giấy dó)',
     url: '/images/bg_truc_mai_do_paper.jpg',
     category: 'watercolor',
-    recommendedOpacity: 40,
+    recommendedOpacity: 42,
+  },
+  // Nhóm Di sản Văn hóa (thay thế hoàn toàn Watermark SVG thô cũ)
+  {
+    id: 'dong_son_bronze',
+    label: 'Trống đồng Đông Sơn (Giấy dó)',
+    url: '/images/bg_dong_son_bronze.jpg',
+    category: 'heritage_art',
+    recommendedOpacity: 50,
+  },
+  {
+    id: 'village_banyan_ink',
+    label: 'Mái đình cây đa thủy mặc',
+    url: '/images/bg_village_banyan_ink.jpg',
+    category: 'heritage_art',
+    recommendedOpacity: 44,
+  },
+  {
+    id: 'scroll',
+    label: 'Gia phả giấy dó cổ',
+    url: '/images/chronicle_scroll_1797943272822.jpg',
+    category: 'heritage_art',
+    recommendedOpacity: 24,
+  },
+  // Nhóm Bốn mùa & Lễ tiết
+  {
+    id: 'spring_apricot_peach',
+    label: 'Xuân Hoa Đào & Mai vàng',
+    url: '/images/bg_spring_apricot_peach.jpg',
+    category: 'seasonal',
+    recommendedOpacity: 52,
   },
   {
     id: 'hoang_trieu_clouds',
-    label: 'Mây ngũ sắc & Hoa đào (Tết · Lễ)',
+    label: 'Mây ngũ sắc & Hoa đào',
     url: '/images/bg_hoang_trieu_clouds.jpg',
-    category: 'watercolor',
+    category: 'seasonal',
     recommendedOpacity: 44,
   },
+  {
+    id: 'autumn_moon_lantern',
+    label: 'Thu Trăng Rằm & Đèn lồng',
+    url: '/images/bg_autumn_moon_lantern.jpg',
+    category: 'seasonal',
+    recommendedOpacity: 48,
+  },
+  {
+    id: 'thanh_minh_art',
+    label: 'Thanh Minh sơn thủy sớm mai',
+    url: '/images/doodle_thanh_minh_spring.jpg',
+    category: 'seasonal',
+    recommendedOpacity: 36,
+  },
+  {
+    id: 'vu_lan_art',
+    label: 'Đầm sen hoa đăng Vu Lan',
+    url: '/images/doodle_vu_lan_lotus.jpg',
+    category: 'seasonal',
+    recommendedOpacity: 34,
+  },
+  // Nhóm Ảnh Từ đường thực tế
   {
     id: 'ancestral_hall',
     label: 'Nhà thờ tổ Đinh Xuân',
     url: '/images/hero_ancestral_hall_1797943271920.jpg',
     category: 'heritage',
-    recommendedOpacity: 18,
+    recommendedOpacity: 22,
   },
   {
     id: 'courtyard',
     label: 'Sân đình họp họ',
     url: '/images/courtyard_gathering_1797943274450.jpg',
     category: 'heritage',
-    recommendedOpacity: 18,
-  },
-  {
-    id: 'scroll',
-    label: 'Gia phả giấy dó cổ',
-    url: '/images/chronicle_scroll_1797943272822.jpg',
-    category: 'heritage',
-    recommendedOpacity: 20,
+    recommendedOpacity: 22,
   },
 ];
 
@@ -370,6 +451,30 @@ export const DEFAULT_HOME_CUSTOMIZATION: HomeCustomizationConfig = {
   titleFont: 'inherit',
   mottoFont: 'inherit',
   bannerFont: 'inherit',
+  titleColor: '',
+  mottoColor: '',
+  titleScale: 'md',
+  textHalo: 'soft',
+  bannerOpacity: 94,
+  showEventCountdown: false,
+  backgroundScrim: 55,
+  backgroundBlur: 0,
+  backgroundPosition: 'center',
+  cardOpacity: 88,
+  cardBlur: 'sm',
+  cardBorderStyle: 'hairline',
+  cardBorderColor: '#CFC8B9',
+  cardBorderOpacity: 75,
+  titleBoxMode: 'floating',
+  titleBoxOpacity: 0,
+  searchBoxOpacity: 92,
+  featuredLayout: 'carousel',
+  doodleFit: 'cover',
+  doodleAspect: '16/9',
+  doodleFocalY: 50,
+  doodleFrameStyle: 'soft',
+  eventEndDate: '',
+  festiveEffect: 'none',
 };
 
 const ALLOWED_PRESETS: HomeEventPreset[] = [
@@ -377,12 +482,14 @@ const ALLOWED_PRESETS: HomeEventPreset[] = [
   'tet',
   'gio_to',
   'mung_tho',
+  'thanh_minh',
   'vu_lan',
   'trung_thu',
+  'hop_ho',
   'custom',
 ];
 
-const ALLOWED_BANNER_TONES: HomeBannerTone[] = ['emerald', 'amber', 'crimson', 'stone'];
+const ALLOWED_BANNER_TONES: HomeBannerTone[] = ['emerald', 'amber', 'crimson', 'stone', 'glass'];
 
 const ALLOWED_HOME_BORDERS = new Set<NonNullable<HomeCustomizationConfig['borderStyle']>>([
   'none',
@@ -415,16 +522,33 @@ const ALLOWED_HOME_CALLIGRAPHY_FONTS = new Set<
   'hl-thuphap',
   'uvn-thu-phap',
   'uvn-giong-song',
+  'hy-thuphap-1',
+  'hy-thuphap-2',
+  'hy-thuphap-3',
+  'hy-thuphap-4',
+  'hy-thuphap-5',
+  'hy-thuphap-6',
+  'hy-thuphap-7',
+  'hy-thuphap-8',
+  'hy-thuphap-9',
+  'hy-thuphap-10',
+  'hy-thuphap-11',
+  'hy-thuphap-12',
   'water-brush',
   'comforter-brush',
   'splash-brush',
   'qwitcher-grypen',
+  'kolker-brush',
+  'hurricane',
+  'petemoss',
+  'smooch',
   'charm',
   'dancing-script',
   'noto-serif',
 ]);
 
 const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 const ALLOWED_HIDEABLE_TABS: ActiveTab[] = [
   'directory',
@@ -459,6 +583,13 @@ export function parseHomeCustomization(
   }
   if (!obj) return { ...fallback };
 
+  const clampNum = (val: unknown, min: number, max: number, fb: number): number => {
+    const n = Number(val);
+    return Number.isFinite(n) && val !== '' && val !== null && val !== undefined
+      ? Math.max(min, Math.min(max, Math.round(n)))
+      : fb;
+  };
+
   const layoutMode = obj.layoutMode === 'dashboard' ? 'dashboard' : 'minimal';
   const density =
     obj.density === 'airy' || obj.density === 'compact' ? obj.density : 'balanced';
@@ -476,7 +607,7 @@ export function parseHomeCustomization(
 
   const rawOpacity = Number(obj.backgroundOpacity);
   const backgroundOpacity =
-    Number.isFinite(rawOpacity) && rawOpacity >= 0 && rawOpacity <= 65
+    Number.isFinite(rawOpacity) && rawOpacity >= 0 && rawOpacity <= 80
       ? Math.round(rawOpacity)
       : fallback.backgroundOpacity ?? 18;
 
@@ -555,6 +686,12 @@ export function parseHomeCustomization(
       ? (rawFont as NonNullable<HomeCustomizationConfig['titleFont']>)
       : fb ?? 'inherit';
 
+  const pickOptionalHex = (val: unknown, fb = ''): string => {
+    if (val === '') return '';
+    if (typeof val === 'string' && HEX_COLOR_PATTERN.test(val.trim())) return val.trim();
+    return fb;
+  };
+
   return {
     layoutMode,
     showHeroBanner:
@@ -613,6 +750,89 @@ export function parseHomeCustomization(
     titleFont: pickCalligraphy(obj.titleFont, fallback.titleFont),
     mottoFont: pickCalligraphy(obj.mottoFont, fallback.mottoFont),
     bannerFont: pickCalligraphy(obj.bannerFont, fallback.bannerFont),
+    titleColor: pickOptionalHex(obj.titleColor, fallback.titleColor ?? ''),
+    mottoColor: pickOptionalHex(obj.mottoColor, fallback.mottoColor ?? ''),
+    titleScale:
+      obj.titleScale === 'sm' || obj.titleScale === 'lg'
+        ? obj.titleScale
+        : obj.titleScale === 'md'
+          ? 'md'
+          : fallback.titleScale ?? 'md',
+    textHalo:
+      obj.textHalo === 'none' || obj.textHalo === 'soft' || obj.textHalo === 'strong'
+        ? obj.textHalo
+        : fallback.textHalo ?? 'soft',
+    bannerOpacity: clampNum(obj.bannerOpacity, 20, 100, fallback.bannerOpacity ?? 94),
+    showEventCountdown:
+      typeof obj.showEventCountdown === 'boolean'
+        ? obj.showEventCountdown
+        : fallback.showEventCountdown ?? false,
+    backgroundScrim: clampNum(obj.backgroundScrim, 0, 90, fallback.backgroundScrim ?? 55),
+    backgroundBlur: clampNum(obj.backgroundBlur, 0, 12, fallback.backgroundBlur ?? 0),
+    backgroundPosition:
+      obj.backgroundPosition === 'top' ||
+      obj.backgroundPosition === 'center' ||
+      obj.backgroundPosition === 'bottom'
+        ? obj.backgroundPosition
+        : fallback.backgroundPosition ?? 'center',
+    cardOpacity: clampNum(obj.cardOpacity, 0, 100, fallback.cardOpacity ?? 88),
+    cardBlur:
+      obj.cardBlur === 'none' || obj.cardBlur === 'sm' || obj.cardBlur === 'md'
+        ? obj.cardBlur
+        : fallback.cardBlur ?? 'sm',
+    cardBorderStyle:
+      obj.cardBorderStyle === 'none' ||
+      obj.cardBorderStyle === 'hairline' ||
+      obj.cardBorderStyle === 'double' ||
+      obj.cardBorderStyle === 'gold'
+        ? obj.cardBorderStyle
+        : fallback.cardBorderStyle ?? 'hairline',
+    cardBorderColor:
+      typeof obj.cardBorderColor === 'string' && HEX_COLOR_PATTERN.test(obj.cardBorderColor.trim())
+        ? obj.cardBorderColor.trim()
+        : fallback.cardBorderColor ?? '#CFC8B9',
+    cardBorderOpacity: clampNum(obj.cardBorderOpacity, 0, 100, fallback.cardBorderOpacity ?? 75),
+    titleBoxMode:
+      obj.titleBoxMode === 'floating' ||
+      obj.titleBoxMode === 'glass' ||
+      obj.titleBoxMode === 'framed'
+        ? obj.titleBoxMode
+        : fallback.titleBoxMode ?? 'floating',
+    titleBoxOpacity: clampNum(obj.titleBoxOpacity, 0, 100, fallback.titleBoxOpacity ?? 0),
+    searchBoxOpacity: clampNum(obj.searchBoxOpacity, 25, 100, fallback.searchBoxOpacity ?? 92),
+    featuredLayout:
+      obj.featuredLayout === 'grid' || obj.featuredLayout === 'carousel'
+        ? obj.featuredLayout
+        : fallback.featuredLayout ?? 'carousel',
+    doodleFit:
+      obj.doodleFit === 'cover' || obj.doodleFit === 'contain'
+        ? obj.doodleFit
+        : fallback.doodleFit ?? 'cover',
+    doodleAspect:
+      obj.doodleAspect === '21/9' ||
+      obj.doodleAspect === '16/9' ||
+      obj.doodleAspect === '4/3' ||
+      obj.doodleAspect === 'auto'
+        ? obj.doodleAspect
+        : fallback.doodleAspect ?? '16/9',
+    doodleFocalY: clampNum(obj.doodleFocalY, 0, 100, fallback.doodleFocalY ?? 50),
+    doodleFrameStyle:
+      obj.doodleFrameStyle === 'soft' ||
+      obj.doodleFrameStyle === 'gold' ||
+      obj.doodleFrameStyle === 'fade' ||
+      obj.doodleFrameStyle === 'none'
+        ? obj.doodleFrameStyle
+        : fallback.doodleFrameStyle ?? 'soft',
+    eventEndDate:
+      typeof obj.eventEndDate === 'string' && ISO_DATE_PATTERN.test(obj.eventEndDate.trim())
+        ? obj.eventEndDate.trim()
+        : fallback.eventEndDate ?? '',
+    festiveEffect:
+      obj.festiveEffect === 'none' ||
+      obj.festiveEffect === 'petals' ||
+      obj.festiveEffect === 'lanterns'
+        ? obj.festiveEffect
+        : fallback.festiveEffect ?? 'none',
   };
 }
 
