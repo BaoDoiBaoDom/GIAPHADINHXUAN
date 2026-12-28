@@ -10,6 +10,7 @@ import {
   planMediaDeduplication,
   validateUploadFile,
 } from './mediaTools';
+import { getMediaHighResUrl, upgradeGoogleDriveImageUrl } from './phase3Tools';
 
 const SAMPLE_MEMBERS: Member[] = [
   {
@@ -169,8 +170,22 @@ describe('Media Deduplication & Canonical Fingerprinting (GAS Parity)', () => {
     assert.match(vidCheck.error ?? '', /YouTube|Google Drive/i);
 
     const galleryBounds = getR2PresetBounds('gallery');
-    assert.equal(galleryBounds.maxWidth, 1600);
+    assert.equal(galleryBounds.maxWidth, 2400);
     assert.ok(galleryBounds.targetMaxBytes < R2_MAX_COMPRESSED_FILE_BYTES);
+
+    assert.equal(
+      upgradeGoogleDriveImageUrl(
+        'https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOpQrStUvWxYz123456=w480',
+        2400
+      ),
+      'https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOpQrStUvWxYz123456=w2400'
+    );
+    assert.equal(
+      getMediaHighResUrl({
+        url: 'https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOpQrStUvWxYz123456=s400',
+      }),
+      'https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOpQrStUvWxYz123456=w2400'
+    );
 
     assert.equal(formatStorageBytes(500 * 1024 * 1024), '500.0 MB');
     assert.equal(formatStorageBytes(8.5 * 1024 * 1024 * 1024), '8.50 GB');

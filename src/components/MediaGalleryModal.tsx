@@ -1,10 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
-  CloudCog,
   Download,
   ExternalLink,
   Eye,
@@ -16,6 +15,8 @@ import {
   Layers,
   Lock,
   MapPin,
+  Maximize2,
+  Minimize2,
   MoreVertical,
   Pause,
   Pencil,
@@ -31,6 +32,8 @@ import {
   UserRound,
   Users,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   Album,
@@ -46,6 +49,7 @@ import {
   formatDocCategoryLabel,
   formatVideoDuration,
   getDocumentPreviewUrl,
+  getMediaHighResUrl,
   getMediaThumbnailUrl,
   isDocumentMedia,
   isVideoMedia,
@@ -67,7 +71,6 @@ import { formatRoleTierLabel } from '../utils/syncEngine';
 import { sanitizeExternalUrl } from '../utils/validation';
 import { MediaCardActionMenu } from './MediaCardActionMenu';
 import { MediaUploadModal } from './MediaUploadModal';
-import { R2StorageConfigPanel } from './R2StorageConfigPanel';
 
 interface MediaGalleryModalProps {
   albums: Album[];
@@ -149,6 +152,9 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
   // Lightbox, Slideshow (Liveshow) & Face-Tagging state
   const [lightboxId, setLightboxId] = useState<string | null>(null);
   const [slideshowPlaying, setSlideshowPlaying] = useState(false);
+  const [lightboxZoomed, setLightboxZoomed] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const lightboxRef = useRef<HTMLDivElement | null>(null);
   const [showFaceTags, setShowFaceTags] = useState(true);
   const [pinEditMode, setPinEditMode] = useState(false);
   const [pendingPinCoord, setPendingPinCoord] = useState<{ x: number; y: number } | null>(null);
@@ -157,10 +163,9 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
   const [pinMemberPickId, setPinMemberPickId] = useState<string>('');
   const [pinCustomName, setPinCustomName] = useState('');
 
-  // Add/Edit 2-step Modal, Storage drawer & compact mobile controls
+  // Add/Edit 2-step Modal & compact mobile controls
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
-  const [showStorageConfig, setShowStorageConfig] = useState(false);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
 
@@ -296,7 +301,34 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
 
   const canEditLightbox = lightboxItem ? canEditItem(lightboxItem) : false;
 
-  // Slideshow (Liveshow) auto-advance every 4s
+  const toggleLightboxFullscreen = () => {
+    const el = lightboxRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else if (el.requestFullscreen) {
+      void el.requestFullscreen().catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  useEffect(() => {
+    setLightboxZoomed(false);
+    if (!lightboxItem || visibleMedia.length <= 1) return;
+    // Preload next image at full high-res for instant crisp Liveshow transitions
+    const nextItem = visibleMedia[(lightboxIndex + 1) % visibleMedia.length];
+    if (nextItem && !isVideoMedia(nextItem) && !isDocumentMedia(nextItem)) {
+      const preload = new Image();
+      preload.src = getMediaHighResUrl(nextItem, 2400);
+    }
+  }, [lightboxItem, lightboxIndex, visibleMedia]);
+
+  // Slideshow (Liveshow) auto-advance every 4.5s
   useEffect(() => {
     if (!slideshowPlaying || !lightboxItem || visibleMedia.length <= 1) return;
     if (pinEditMode) {
@@ -307,7 +339,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
       const nextIdx = (lightboxIndex + 1) % visibleMedia.length;
       setLightboxId(visibleMedia[nextIdx].id);
       setPendingPinCoord(null);
-    }, 4000);
+    }, 4500);
     return () => window.clearInterval(timer);
   }, [slideshowPlaying, lightboxItem, lightboxIndex, visibleMedia, pinEditMode]);
 
@@ -318,8 +350,13 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'Escape') {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+          return;
+        }
         setLightboxId(null);
         setSlideshowPlaying(false);
+        setLightboxZoomed(false);
         setPinEditMode(false);
         setPendingPinCoord(null);
       } else if (e.key === 'ArrowRight' && visibleMedia.length > 1) {
@@ -333,6 +370,9 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
       } else if (e.key === ' ' && visibleMedia.length > 1 && !pinEditMode) {
         e.preventDefault();
         setSlideshowPlaying((p) => !p);
+      } else if ((e.key === 'f' || e.key === 'F') && !pinEditMode) {
+        e.preventDefault();
+        toggleLightboxFullscreen();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -575,27 +615,6 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                 <span>Liveshow</span>
               </button>
             )}
-            {canManage && onSaveSetting && (
-              <button
-                type="button"
-                title="Cấu hình kho lưu trữ Cloudflare R2 / GAS Bridge"
-                aria-label="Cấu hình lưu trữ Cloudflare R2"
-                onClick={() => setShowStorageConfig((prev) => !prev)}
-                className={`hidden sm:inline-flex px-3 py-2 rounded-lg border text-xs font-medium items-center gap-1.5 cursor-pointer ${
-                  showStorageConfig
-                    ? 'bg-emerald-950 border-emerald-950 text-white'
-                    : 'border-[#D8D1C4] bg-white text-stone-800 hover:bg-stone-50'
-                }`}
-              >
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    storageConfig?.uploadEndpointUrl ? 'bg-emerald-500' : 'bg-amber-500'
-                  }`}
-                />
-                <CloudCog className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Kho R2</span>
-              </button>
-            )}
             {canUploadOwnMedia && (
               <button
                 type="button"
@@ -614,8 +633,8 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
               </button>
             )}
 
-            {/* Mobile 3-dot tools menu (Liveshow, R2 Config, Bulk Manage) */}
-            {(visibleMedia.length > 1 || (canManage && (onSaveSetting || visibleMedia.length > 0))) && (
+            {/* Mobile 3-dot tools menu (Liveshow, Bulk Manage) */}
+            {(visibleMedia.length > 1 || (canManage && visibleMedia.length > 0)) && (
               <div className="relative sm:hidden">
                 <button
                   type="button"
@@ -623,7 +642,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                   aria-expanded={showMobileMenu}
                   onClick={() => setShowMobileMenu((p) => !p)}
                   className={`min-h-[34px] min-w-[34px] rounded-lg border flex items-center justify-center cursor-pointer ${
-                    showMobileMenu || showStorageConfig || bulkMode
+                    showMobileMenu || bulkMode
                       ? 'border-emerald-900 bg-emerald-50 text-emerald-950'
                       : 'border-[#D8D1C4] bg-[#FAF8F4] text-stone-700'
                   }`}
@@ -650,26 +669,6 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                         >
                           <Play className="w-3.5 h-3.5 text-emerald-900 shrink-0" />
                           <span>Trình chiếu Liveshow</span>
-                        </button>
-                      )}
-                      {canManage && onSaveSetting && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowMobileMenu(false);
-                            setShowStorageConfig((prev) => !prev);
-                          }}
-                          className="w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 text-stone-800 hover:bg-[#FAF8F4] cursor-pointer"
-                        >
-                          <span className="inline-flex items-center gap-2.5">
-                            <CloudCog className="w-3.5 h-3.5 text-emerald-900 shrink-0" />
-                            <span>Cấu hình Kho R2</span>
-                          </span>
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${
-                              storageConfig?.uploadEndpointUrl ? 'bg-emerald-500' : 'bg-amber-500'
-                            }`}
-                          />
                         </button>
                       )}
                       {canManage && visibleMedia.length > 0 && (
@@ -811,16 +810,6 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                 </div>
               </div>
             )}
-
-          {/* Storage Config Drawer */}
-          {canManage && showStorageConfig && onSaveSetting && (
-            <R2StorageConfigPanel
-              storageConfig={storageConfig}
-              onSaveSetting={(key, value) => onSaveSetting(key, value)}
-              onClose={() => setShowStorageConfig(false)}
-              onSavedFeedback={(msg) => setFeedback(msg)}
-            />
-          )}
 
           {/* Compact Mobile Filter Strip (flat, 2 slim lines so photos show immediately) */}
           <div className="sm:hidden space-y-2">
@@ -1472,9 +1461,6 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
           isSignedIn={effectiveSignedIn}
           verifiedMemberId={verifiedMemberId}
           fiveGenScopeIds={fiveGenScopeIds}
-          onOpenStorageConfig={
-            canManage && onSaveSetting ? () => setShowStorageConfig(true) : undefined
-          }
           onSaveMedia={onSaveMedia}
           onClose={() => {
             setUploadModalOpen(false);
@@ -1484,251 +1470,326 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
         />
       )}
 
-      {/* Lightbox, Liveshow Slideshow & Interactive Face-Tagging */}
+      {/* Full-Viewport High-Resolution Lightbox, Liveshow Theater & Interactive Face-Tagging */}
       {lightboxItem && lightboxPlayback && (
         <div
+          ref={lightboxRef}
           role="dialog"
           aria-modal="true"
           aria-label={lightboxItem.title}
-          className="fixed inset-0 z-60 bg-stone-950/90 flex items-center justify-center p-2.5 sm:p-5"
+          className="fixed inset-0 z-70 bg-stone-950/96 flex flex-col overflow-hidden"
         >
-          <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
-            {/* Lightbox Header */}
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-[#E6E1D6]">
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium text-stone-500 tabular-nums">
-                  {lightboxIndex + 1} / {visibleMedia.length}
-                  {isDocumentMedia(lightboxItem)
-                    ? ` · ${formatDocCategoryLabel(lightboxItem.docCategory)}`
-                    : lightboxPlayback.isVideo
-                      ? ` · Video (${lightboxPlayback.badgeLabel})`
-                      : ' · Ảnh tư liệu'}
-                  {lightboxItem.yearTaken ? ` · Năm ${lightboxItem.yearTaken}` : ''}
-                  {slideshowPlaying ? ' · Đang trình chiếu Liveshow' : ''}
-                </p>
-                <h3 className="font-serif text-base sm:text-lg font-semibold text-stone-900 truncate">
-                  {lightboxItem.title}
-                </h3>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {visibleMedia.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPinEditMode(false);
-                      setSlideshowPlaying((p) => !p);
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                      slideshowPlaying
-                        ? 'bg-emerald-900 text-white'
-                        : 'border border-[#D8D1C4] bg-[#FAF8F4] text-stone-800 hover:bg-stone-100'
-                    }`}
-                  >
-                    {slideshowPlaying ? (
-                      <Pause className="w-3.5 h-3.5" aria-hidden="true" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                    <span className="hidden sm:inline">
-                      {slideshowPlaying ? 'Dừng Liveshow' : 'Liveshow'}
-                    </span>
-                  </button>
-                )}
-
-                {!lightboxPlayback.isVideo && !isDocumentMedia(lightboxItem) && lightboxPins.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowFaceTags((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-stone-100 cursor-pointer"
-                  >
-                    {showFaceTags ? (
-                      <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
-                    ) : (
-                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                    <span className="hidden sm:inline">
-                      {showFaceTags ? `Ẩn tên (${lightboxPins.length})` : `Hiện tên (${lightboxPins.length})`}
-                    </span>
-                  </button>
-                )}
-
-                {canEditLightbox && !lightboxPlayback.isVideo && !isDocumentMedia(lightboxItem) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSlideshowPlaying(false);
-                      setPinEditMode((prev) => !prev);
-                      setPendingPinCoord(null);
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                      pinEditMode
-                        ? 'bg-amber-900 text-white'
-                        : 'border border-[#D8D1C4] bg-white text-stone-800 hover:bg-stone-50'
-                    }`}
-                  >
-                    <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{pinEditMode ? 'Xong gắn người' : 'Gắn người'}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    void downloadMediaFile(lightboxItem, storageConfig?.r2PublicBaseUrl).then((res) =>
-                      setFeedback(res.message)
-                    );
-                  }}
-                  aria-label="Tải tư liệu về máy"
-                  title="Tải về máy"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                  <span className="hidden sm:inline">Tải về</span>
-                </button>
-
-                {canEditLightbox && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSlideshowPlaying(false);
-                      setEditingMedia(lightboxItem);
-                      setUploadModalOpen(true);
-                    }}
-                    aria-label="Sửa tư liệu này"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span className="hidden sm:inline">Sửa</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLightboxId(null);
-                    setSlideshowPlaying(false);
-                    setPinEditMode(false);
-                    setPendingPinCoord(null);
-                  }}
-                  aria-label="Đóng xem phóng to"
-                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-stone-600 hover:bg-stone-100 cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
+          {/* Sleek Dark Translucent Top Toolbar */}
+          <div className="pt-safe px-3 sm:px-5 py-2.5 bg-black/75 backdrop-blur-md border-b border-white/10 text-white flex items-center justify-between gap-2 shrink-0">
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-medium text-stone-300 tabular-nums truncate">
+                {lightboxIndex + 1} / {visibleMedia.length}
+                {isDocumentMedia(lightboxItem)
+                  ? ` · ${formatDocCategoryLabel(lightboxItem.docCategory)}`
+                  : lightboxPlayback.isVideo
+                    ? ` · Video (${lightboxPlayback.badgeLabel})`
+                    : ' · Ảnh tư liệu HD'}
+                {lightboxItem.yearTaken ? ` · Năm ${lightboxItem.yearTaken}` : ''}
+                {slideshowPlaying ? ' · Đang trình chiếu Liveshow' : ''}
+              </p>
+              <h3 className="font-serif text-sm sm:text-base font-semibold text-white truncate">
+                {lightboxItem.title}
+              </h3>
             </div>
 
-            {/* Viewport */}
-            <div className="relative bg-stone-950 flex items-center justify-center min-h-[260px] max-h-[58vh] overflow-hidden">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               {visibleMedia.length > 1 && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Tư liệu trước"
-                    onClick={() => {
-                      const prevIdx =
-                        (lightboxIndex - 1 + visibleMedia.length) % visibleMedia.length;
-                      setLightboxId(visibleMedia[prevIdx].id);
-                      setPendingPinCoord(null);
-                    }}
-                    className="absolute left-2 sm:left-3 z-20 w-10 h-10 rounded-full bg-stone-950/70 hover:bg-stone-900 text-white flex items-center justify-center cursor-pointer"
-                  >
-                    <ChevronLeft className="w-5 h-5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Tư liệu tiếp theo"
-                    onClick={() => {
-                      const nextIdx = (lightboxIndex + 1) % visibleMedia.length;
-                      setLightboxId(visibleMedia[nextIdx].id);
-                      setPendingPinCoord(null);
-                    }}
-                    className="absolute right-2 sm:right-3 z-20 w-10 h-10 rounded-full bg-stone-950/70 hover:bg-stone-900 text-white flex items-center justify-center cursor-pointer"
-                  >
-                    <ChevronRight className="w-5 h-5" />
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinEditMode(false);
+                    setLightboxZoomed(false);
+                    setSlideshowPlaying((p) => !p);
+                  }}
+                  title={slideshowPlaying ? 'Dừng Liveshow (Phím Space)' : 'Trình chiếu Liveshow (Phím Space)'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                    slideshowPlaying
+                      ? 'bg-emerald-700 text-white hover:bg-emerald-600'
+                      : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                >
+                  {slideshowPlaying ? (
+                    <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {slideshowPlaying ? 'Dừng Liveshow' : 'Liveshow'}
+                  </span>
+                </button>
               )}
 
-              {isDocumentMedia(lightboxItem) ? (
-                (() => {
-                  const previewEmbed = getDocumentPreviewUrl(lightboxItem.url);
-                  const safeDocUrl = sanitizeExternalUrl(lightboxItem.url);
-                  if (previewEmbed) {
-                    return (
-                      <iframe
-                        src={previewEmbed}
-                        title={lightboxItem.title}
-                        className="w-full h-[54vh] border-0 bg-white"
-                      />
-                    );
-                  }
-                  return (
-                    <div className="p-8 text-center text-white space-y-3 max-w-md">
-                      <FileText className="w-10 h-10 text-amber-300 mx-auto" aria-hidden="true" />
-                      <p className="text-sm font-medium">
-                        {formatDocCategoryLabel(lightboxItem.docCategory)} ·{' '}
-                        {lightboxItem.fileFormat || detectDocumentFormat(lightboxItem.url)}
-                      </p>
-                      {safeDocUrl && (
-                        <a
-                          href={safeDocUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-800 hover:bg-emerald-700 text-white text-xs font-medium"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Mở tài liệu gốc</span>
-                        </a>
-                      )}
-                    </div>
-                  );
-                })()
-              ) : lightboxPlayback.isVideo ? (
-                lightboxPlayback.kind === 'youtube' || lightboxPlayback.kind === 'drive' ? (
-                  <iframe
-                    src={lightboxPlayback.embedUrl}
-                    title={lightboxItem.title}
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-                    allowFullScreen
-                    className="w-full aspect-video max-h-[58vh] border-0"
-                  />
-                ) : lightboxPlayback.kind === 'html5' && lightboxPlayback.directUrl ? (
-                  <video
-                    src={lightboxPlayback.directUrl}
-                    poster={lightboxItem.thumbUrl}
-                    controls
-                    className="max-h-[58vh] w-full"
-                  />
+              {!lightboxPlayback.isVideo && !isDocumentMedia(lightboxItem) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSlideshowPlaying(false);
+                    setPinEditMode(false);
+                    setLightboxZoomed((z) => !z);
+                  }}
+                  title={lightboxZoomed ? 'Thu vừa màn hình' : 'Phóng to sắc nét 1:1'}
+                  aria-label={lightboxZoomed ? 'Thu vừa màn hình' : 'Phóng to sắc nét'}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                    lightboxZoomed
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                >
+                  {lightboxZoomed ? (
+                    <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span className="hidden md:inline">{lightboxZoomed ? 'Vừa khung' : 'Phóng to'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={toggleLightboxFullscreen}
+                title={isFullscreen ? 'Thoát toàn màn hình (F)' : 'Xem toàn màn hình (F)'}
+                aria-label={isFullscreen ? 'Thoát toàn màn hình' : 'Xem toàn màn hình'}
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium cursor-pointer transition-colors"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
                 ) : (
+                  <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden lg:inline">{isFullscreen ? 'Thu nhỏ' : 'Toàn màn hình'}</span>
+              </button>
+
+              {!lightboxPlayback.isVideo && !isDocumentMedia(lightboxItem) && lightboxPins.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowFaceTags((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium cursor-pointer"
+                >
+                  {showFaceTags ? (
+                    <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span className="hidden md:inline">
+                    {showFaceTags ? `Ẩn tên (${lightboxPins.length})` : `Hiện tên (${lightboxPins.length})`}
+                  </span>
+                </button>
+              )}
+
+              {canEditLightbox && !lightboxPlayback.isVideo && !isDocumentMedia(lightboxItem) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSlideshowPlaying(false);
+                    setLightboxZoomed(false);
+                    setPinEditMode((prev) => !prev);
+                    setPendingPinCoord(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                    pinEditMode
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                >
+                  <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">{pinEditMode ? 'Xong gắn người' : 'Gắn người'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  void downloadMediaFile(lightboxItem, storageConfig?.r2PublicBaseUrl).then((res) =>
+                    setFeedback(res.message)
+                  );
+                }}
+                aria-label="Tải tư liệu về máy"
+                title="Tải ảnh gốc về máy"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden lg:inline">Tải về</span>
+              </button>
+
+              {canEditLightbox && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSlideshowPlaying(false);
+                    setEditingMedia(lightboxItem);
+                    setUploadModalOpen(true);
+                  }}
+                  aria-label="Sửa tư liệu này"
+                  title="Sửa thông tin tư liệu"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden lg:inline">Sửa</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (document.fullscreenElement) {
+                    void document.exitFullscreen().catch(() => {});
+                  }
+                  setLightboxId(null);
+                  setSlideshowPlaying(false);
+                  setLightboxZoomed(false);
+                  setPinEditMode(false);
+                  setPendingPinCoord(null);
+                }}
+                aria-label="Đóng xem phóng to"
+                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg bg-white/10 hover:bg-white/25 text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Full-Height Theater Stage (uses ~85–90% of screen height!) */}
+          <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden bg-black">
+            {visibleMedia.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Tư liệu trước"
+                  onClick={() => {
+                    const prevIdx =
+                      (lightboxIndex - 1 + visibleMedia.length) % visibleMedia.length;
+                    setLightboxId(visibleMedia[prevIdx].id);
+                    setPendingPinCoord(null);
+                  }}
+                  className="absolute left-2 sm:left-4 z-20 w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <ChevronLeft className="w-5 h-5 sm:w-6 sm:h-6" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Tư liệu tiếp theo"
+                  onClick={() => {
+                    const nextIdx = (lightboxIndex + 1) % visibleMedia.length;
+                    setLightboxId(visibleMedia[nextIdx].id);
+                    setPendingPinCoord(null);
+                  }}
+                  className="absolute right-2 sm:right-4 z-20 w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 text-white flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <ChevronRight className="w-5 h-5 sm:w-6 sm:h-6" />
+                </button>
+              </>
+            )}
+
+            {isDocumentMedia(lightboxItem) ? (
+              (() => {
+                const previewEmbed = getDocumentPreviewUrl(lightboxItem.url);
+                const safeDocUrl = sanitizeExternalUrl(lightboxItem.url);
+                if (previewEmbed) {
+                  return (
+                    <iframe
+                      src={previewEmbed}
+                      title={lightboxItem.title}
+                      className="w-full h-full max-w-5xl border-0 bg-white"
+                    />
+                  );
+                }
+                return (
                   <div className="p-8 text-center text-white space-y-3 max-w-md">
-                    <Film className="w-10 h-10 text-amber-400 mx-auto" aria-hidden="true" />
-                    <p className="text-sm font-medium">Mở video tại nguồn gốc bên ngoài.</p>
-                    {lightboxPlayback.watchUrl.startsWith('http') && (
+                    <FileText className="w-10 h-10 text-amber-300 mx-auto" aria-hidden="true" />
+                    <p className="text-sm font-medium">
+                      {formatDocCategoryLabel(lightboxItem.docCategory)} ·{' '}
+                      {lightboxItem.fileFormat || detectDocumentFormat(lightboxItem.url)}
+                    </p>
+                    {safeDocUrl && (
                       <a
-                        href={lightboxPlayback.watchUrl}
+                        href={safeDocUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-800 hover:bg-amber-700 text-white text-xs font-medium"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-800 hover:bg-emerald-700 text-white text-xs font-medium"
                       >
                         <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Mở nguồn Video</span>
+                        <span>Mở tài liệu gốc</span>
                       </a>
                     )}
                   </div>
-                )
+                );
+              })()
+            ) : lightboxPlayback.isVideo ? (
+              lightboxPlayback.kind === 'youtube' || lightboxPlayback.kind === 'drive' ? (
+                <iframe
+                  src={lightboxPlayback.embedUrl}
+                  title={lightboxItem.title}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                  allowFullScreen
+                  className="w-full h-full max-w-6xl max-h-[82vh] aspect-video border-0"
+                />
+              ) : lightboxPlayback.kind === 'html5' && lightboxPlayback.directUrl ? (
+                <video
+                  src={lightboxPlayback.directUrl}
+                  poster={lightboxItem.thumbUrl}
+                  controls
+                  className="max-h-full max-w-full"
+                />
               ) : (
+                <div className="p-8 text-center text-white space-y-3 max-w-md">
+                  <Film className="w-10 h-10 text-amber-400 mx-auto" aria-hidden="true" />
+                  <p className="text-sm font-medium">Mở video tại nguồn gốc bên ngoài.</p>
+                  {lightboxPlayback.watchUrl.startsWith('http') && (
+                    <a
+                      href={lightboxPlayback.watchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-800 hover:bg-amber-700 text-white text-xs font-medium"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Mở nguồn Video</span>
+                    </a>
+                  )}
+                </div>
+              )
+            ) : (
+              <div
+                className={`w-full h-full flex items-center justify-center p-2 sm:p-4 ${
+                  lightboxZoomed ? 'overflow-auto items-start justify-start sm:items-center sm:justify-center' : 'overflow-hidden'
+                }`}
+              >
                 <div
                   onClick={handleImageClickForPin}
-                  className={`relative inline-block max-h-[58vh] ${
-                    pinEditMode ? 'cursor-crosshair' : ''
+                  onDoubleClick={() => {
+                    if (!pinEditMode) {
+                      setSlideshowPlaying(false);
+                      setLightboxZoomed((z) => !z);
+                    }
+                  }}
+                  className={`relative inline-flex items-center justify-center ${
+                    lightboxZoomed ? '' : 'max-w-full max-h-full'
+                  } ${
+                    pinEditMode
+                      ? 'cursor-crosshair'
+                      : lightboxZoomed
+                        ? 'cursor-zoom-out'
+                        : 'cursor-zoom-in'
                   }`}
                 >
                   <img
-                    src={lightboxItem.url}
+                    src={getMediaHighResUrl(lightboxItem, 2400)}
                     alt={lightboxItem.title}
-                    className="max-h-[58vh] w-auto object-contain select-none"
+                    decoding="async"
+                    className={
+                      lightboxZoomed
+                        ? 'max-w-none max-h-none w-auto h-auto select-none'
+                        : 'max-w-full max-h-[calc(100dvh-11rem)] sm:max-h-[calc(100dvh-9.5rem)] w-auto h-auto object-contain select-none'
+                    }
+                    style={
+                      slideshowPlaying && !lightboxZoomed
+                        ? { maxHeight: 'calc(100dvh - 6.5rem)' }
+                        : undefined
+                    }
                   />
 
                   {/* Face-Tag Pin Overlays */}
@@ -1748,6 +1809,9 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  if (document.fullscreenElement) {
+                                    void document.exitFullscreen().catch(() => {});
+                                  }
                                   setLightboxId(null);
                                   onSelectProfile(matchedMember.id);
                                   if (!asPage) onClose();
@@ -1784,119 +1848,136 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                     />
                   )}
                 </div>
-              )}
-            </div>
-
-            {/* Enhanced Face-Tag Picker (Searchable Member OR Free-Text Custom Name) */}
-            {canEditLightbox && pinEditMode && !lightboxPlayback.isVideo && (
-              <div className="px-4 sm:px-5 py-3 bg-amber-50 border-b border-amber-200 space-y-2 text-xs">
-                {pendingPinCoord ? (
-                  <>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold text-amber-950">
-                        Vị trí ({pendingPinCoord.x}%, {pendingPinCoord.y}%) — Gắn nhãn:
-                      </span>
-                      <div className="inline-flex rounded-lg border border-amber-300 bg-white p-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setPinMode('member')}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                            pinMode === 'member' ? 'bg-emerald-900 text-white' : 'text-stone-700'
-                          }`}
-                        >
-                          Người trong gia phả
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPinMode('custom')}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                            pinMode === 'custom' ? 'bg-emerald-900 text-white' : 'text-stone-700'
-                          }`}
-                        >
-                          Gắn tên tự do
-                        </button>
-                      </div>
-                    </div>
-
-                    {pinMode === 'member' ? (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="search"
-                          value={pinMemberSearch}
-                          onChange={(e) => {
-                            setPinMemberSearch(e.target.value);
-                            const q = normalizeVietnamese(e.target.value.trim());
-                            const first = members.find(
-                              (m) =>
-                                !m.isDeleted &&
-                                normalizeVietnamese(`${m.fullName} ${m.id}`).includes(q)
-                            );
-                            if (first) setPinMemberPickId(first.id);
-                          }}
-                          placeholder="Gõ tên để lọc nhanh..."
-                          className="min-h-[34px] w-44 px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs"
-                        />
-                        <select
-                          aria-label="Chọn thành viên cần ghim nhãn"
-                          value={pinMemberPickId}
-                          onChange={(e) => setPinMemberPickId(e.target.value)}
-                          className="min-h-[34px] flex-1 min-w-[180px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
-                        >
-                          {pinMemberSuggestions.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              Đời {m.generation} · {m.fullName}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => void handleConfirmAddPin()}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Lưu ghim</span>
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="text"
-                          value={pinCustomName}
-                          onChange={(e) => setPinCustomName(e.target.value)}
-                          placeholder="Nhập tên người (VD: Bác Hai hàng xóm, Bạn đồng niên...)"
-                          className="min-h-[34px] flex-1 min-w-[220px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleConfirmAddPin()}
-                          disabled={!pinCustomName.trim()}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Gắn tên</span>
-                        </button>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <span className="text-amber-950">
-                    Chạm trực tiếp vào khuôn mặt trên ảnh để gắn người trong gia phả hoặc gắn tên tự do.
-                  </span>
-                )}
               </div>
             )}
 
-            {/* Lightbox Footer Metadata & Actions */}
-            <div className="p-4 sm:p-5 space-y-3 overflow-y-auto">
+            {/* Floating minimal caption pill during Liveshow */}
+            {slideshowPlaying && (lightboxItem.caption || lightboxItem.taggedMemberIds.length > 0) && (
+              <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-20 max-w-[90vw] sm:max-w-2xl px-4 py-2 rounded-full bg-black/70 backdrop-blur-md border border-white/15 text-center text-xs text-stone-100">
+                <p className="truncate">
+                  {lightboxItem.caption ||
+                    lightboxItem.taggedMemberIds
+                      .map((mid) => getMemberById(members, mid)?.fullName)
+                      .filter(Boolean)
+                      .join(' · ')}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Enhanced Face-Tag Picker (Searchable Member OR Free-Text Custom Name) */}
+          {canEditLightbox && pinEditMode && !lightboxPlayback.isVideo && (
+            <div className="px-4 sm:px-5 py-3 bg-amber-50 border-t border-amber-200 space-y-2 text-xs shrink-0">
+              {pendingPinCoord ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-amber-950">
+                      Vị trí ({pendingPinCoord.x}%, {pendingPinCoord.y}%) — Gắn nhãn:
+                    </span>
+                    <div className="inline-flex rounded-lg border border-amber-300 bg-white p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPinMode('member')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                          pinMode === 'member' ? 'bg-emerald-900 text-white' : 'text-stone-700'
+                        }`}
+                      >
+                        Người trong gia phả
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPinMode('custom')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                          pinMode === 'custom' ? 'bg-emerald-900 text-white' : 'text-stone-700'
+                        }`}
+                      >
+                        Gắn tên tự do
+                      </button>
+                    </div>
+                  </div>
+
+                  {pinMode === 'member' ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="search"
+                        value={pinMemberSearch}
+                        onChange={(e) => {
+                          setPinMemberSearch(e.target.value);
+                          const q = normalizeVietnamese(e.target.value.trim());
+                          const first = members.find(
+                            (m) =>
+                              !m.isDeleted &&
+                              normalizeVietnamese(`${m.fullName} ${m.id}`).includes(q)
+                          );
+                          if (first) setPinMemberPickId(first.id);
+                        }}
+                        placeholder="Gõ tên để lọc nhanh..."
+                        className="min-h-[34px] w-44 px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs"
+                      />
+                      <select
+                        aria-label="Chọn thành viên cần ghim nhãn"
+                        value={pinMemberPickId}
+                        onChange={(e) => setPinMemberPickId(e.target.value)}
+                        className="min-h-[34px] flex-1 min-w-[180px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
+                      >
+                        {pinMemberSuggestions.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            Đời {m.generation} · {m.fullName}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void handleConfirmAddPin()}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Lưu ghim</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={pinCustomName}
+                        onChange={(e) => setPinCustomName(e.target.value)}
+                        placeholder="Nhập tên người (VD: Bác Hai hàng xóm, Bạn đồng niên...)"
+                        className="min-h-[34px] flex-1 min-w-[220px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleConfirmAddPin()}
+                        disabled={!pinCustomName.trim()}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Gắn tên</span>
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <span className="text-amber-950">
+                  Chạm trực tiếp vào khuôn mặt trên ảnh để gắn người trong gia phả hoặc gắn tên tự do.
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Compact Dark Footer Metadata & Actions (hidden during Liveshow to maximize photo area) */}
+          {!slideshowPlaying && (
+            <div className="px-4 sm:px-6 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom,0px))] bg-black/80 backdrop-blur-md border-t border-white/10 text-stone-200 space-y-2 max-h-[26vh] overflow-y-auto shrink-0">
               {lightboxItem.caption && (
-                <p className="text-sm text-stone-700 leading-relaxed">{lightboxItem.caption}</p>
+                <p className="text-xs sm:text-sm text-stone-100 leading-relaxed">
+                  {lightboxItem.caption}
+                </p>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-stone-500">
-                <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-300">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span>
                     Quyền xem:{' '}
-                    <strong className="text-stone-800">
+                    <strong className="text-white">
                       {VISIBILITY_LABELS[lightboxItem.visibility ?? 'public']}
                     </strong>
                   </span>
@@ -1906,11 +1987,14 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          if (document.fullscreenElement) {
+                            void document.exitFullscreen().catch(() => {});
+                          }
                           setLightboxId(null);
                           onSelectProfile(lightboxItem.memberId!);
                           if (!asPage) onClose();
                         }}
-                        className="font-semibold text-emerald-900 hover:underline cursor-pointer"
+                        className="font-semibold text-emerald-300 hover:underline cursor-pointer"
                       >
                         {getMemberById(members, lightboxItem.memberId)?.fullName}
                       </button>
@@ -1922,7 +2006,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                         href={sanitizeExternalUrl(lightboxItem.url)}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-emerald-900 font-medium hover:underline"
+                        className="inline-flex items-center gap-1 text-emerald-300 font-medium hover:underline"
                       >
                         <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>
@@ -1936,7 +2020,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                   onSetMemberPhoto &&
                   canUseAsProfileImage(lightboxItem) &&
                   (memberFilterId !== 'all' || lightboxItem.memberId) && (
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={async () => {
@@ -1947,9 +2031,9 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                           await onSetMemberPhoto(targetMid, 'avatar', lightboxItem.url);
                           setFeedback('Đã đặt ảnh này làm Ảnh đại diện hồ sơ.');
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-stone-800 font-medium hover:bg-stone-100 cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium cursor-pointer"
                       >
-                        <UserCheck className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                        <UserCheck className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
                         <span>Đặt ảnh đại diện</span>
                       </button>
                       <button
@@ -1962,9 +2046,9 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                           await onSetMemberPhoto(targetMid, 'familyCover', lightboxItem.url);
                           setFeedback('Đã ghim ảnh này làm Ảnh bìa gia đình.');
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-stone-800 font-medium hover:bg-stone-100 cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium cursor-pointer"
                       >
-                        <Sparkles className="w-3.5 h-3.5 text-amber-900" aria-hidden="true" />
+                        <Sparkles className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
                         <span>Đặt ảnh bìa gia đình</span>
                       </button>
                     </div>
@@ -1972,8 +2056,8 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
               </div>
 
               {lightboxItem.taggedMemberIds.length > 0 && (
-                <div className="pt-2 border-t border-[#EFECE4] flex flex-wrap items-center gap-2 text-xs">
-                  <span className="text-stone-500">Người trong tư liệu:</span>
+                <div className="pt-1.5 border-t border-white/10 flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="text-stone-400">Người trong ảnh:</span>
                   {lightboxItem.taggedMemberIds.map((mid) => {
                     const m = getMemberById(members, mid);
                     if (!m) return null;
@@ -1982,11 +2066,14 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                         key={mid}
                         type="button"
                         onClick={() => {
+                          if (document.fullscreenElement) {
+                            void document.exitFullscreen().catch(() => {});
+                          }
                           setLightboxId(null);
                           onSelectProfile(m.id);
                           if (!asPage) onClose();
                         }}
-                        className="px-2 py-0.5 rounded bg-emerald-900/10 font-semibold text-emerald-950 hover:underline cursor-pointer"
+                        className="px-2 py-0.5 rounded bg-emerald-400/20 font-medium text-emerald-200 hover:bg-emerald-400/30 cursor-pointer"
                       >
                         {m.fullName}
                       </button>
@@ -1995,7 +2082,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                 </div>
               )}
             </div>
-          </div>
+          )}
         </div>
       )}
     </div>

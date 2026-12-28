@@ -76,6 +76,7 @@ import { AdminHealthBackupPanel } from './AdminHealthBackupPanel';
 import { AdminTrashAuditPanel } from './AdminTrashAuditPanel';
 import { AdminAccountsPanel } from './AdminAccountsPanel';
 import { PhotoPickerModal } from './PhotoPickerModal';
+import { R2StorageConfigPanel } from './R2StorageConfigPanel';
 import { LEGACY_GAS_URL_SETTING_KEY, sanitizeLegacyGasUrl } from '../utils/rbacTools';
 import {
   normalizeMediaLinkInput,
@@ -3327,23 +3328,34 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
           {/* TAB 2D: 7-POINT HEALTH CHECK, BACKUP v4.2, CSV/GEDCOM & SYSTEM SETTINGS */}
           {tab === 'health' && (
-            <AdminHealthBackupPanel
-              members={activeMembers}
-              marriages={marriages}
-              tags={tags}
-              tagAssignments={tagAssignments}
-              albums={albums}
-              media={activeMedia}
-              events={events}
-              chronicles={chronicles}
-              settings={settings}
-              privatePiiMap={privatePiiMap}
-              lineageMap={lineageMap}
-              isAdmin={canManage}
-              onSaveSetting={onSaveSetting}
-              onImportGedcom={onImportGedcom}
-              onNotify={(msg) => setStatusMessage(msg)}
-            />
+            <div className="space-y-5">
+              <AdminHealthBackupPanel
+                members={activeMembers}
+                marriages={marriages}
+                tags={tags}
+                tagAssignments={tagAssignments}
+                albums={albums}
+                media={activeMedia}
+                events={events}
+                chronicles={chronicles}
+                settings={settings}
+                privatePiiMap={privatePiiMap}
+                lineageMap={lineageMap}
+                isAdmin={canManage}
+                onSaveSetting={onSaveSetting}
+                onImportGedcom={onImportGedcom}
+                onNotify={(msg) => setStatusMessage(msg)}
+              />
+              {canManage && storageConfig && (
+                <R2StorageConfigPanel
+                  storageConfig={storageConfig}
+                  onSaveSetting={(key, value) =>
+                    onSaveSetting({ key, value, visibility: 'public' })
+                  }
+                  onSavedFeedback={(msg) => setStatusMessage(msg)}
+                />
+              )}
+            </div>
           )}
 
           {/* TAB 3: FULL 15-SHEET SCHEMA v4.2 MIGRATION */}

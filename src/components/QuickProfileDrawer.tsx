@@ -60,6 +60,12 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
       prevMemberIdRef.current = null;
       return;
     }
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    if (window.scrollX !== 0) {
+      window.scrollTo(0, window.scrollY);
+    }
     prevMemberIdRef.current = memberId;
   }, [memberId]);
 
@@ -413,6 +419,12 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
           <button
             type="button"
             onClick={() => {
+              if (document.activeElement instanceof HTMLElement) {
+                document.activeElement.blur();
+              }
+              if (window.scrollX !== 0) {
+                window.scrollTo(0, window.scrollY);
+              }
               onOpenFullProfile(member.id);
               onClose();
             }}

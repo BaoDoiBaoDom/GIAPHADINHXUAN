@@ -83,6 +83,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, []);
 
   const triggerItem = (item: CommandPaletteItem) => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    if (window.scrollX !== 0) {
+      window.scrollTo(0, window.scrollY);
+    }
     if (query.trim()) {
       setRecentSearches(saveRecentSearch(query));
     }
@@ -146,7 +152,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             onChange={(e) => setQuery(e.target.value)}
             placeholder='Tìm tên, viết tắt, "đời 5", "vợ...", SĐT, Gmail, ngày giỗ...'
             aria-label="Ô tìm nhanh toàn phả hệ"
-            className="flex-1 bg-transparent text-sm sm:text-base text-stone-900 placeholder:text-stone-400 focus:outline-none"
+            className="flex-1 bg-transparent text-base text-stone-900 placeholder:text-stone-400 focus:outline-none"
           />
           {query && (
             <button

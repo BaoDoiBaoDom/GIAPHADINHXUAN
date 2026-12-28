@@ -42,7 +42,7 @@ import {
 export const R2_PUBLIC_BASE_SETTING_KEY = 'HienThiR2Url';
 export const MEDIA_UPLOAD_ENDPOINT_SETTING_KEY = 'MediaUploadEndpoint';
 
-export const MAX_DATA_IMAGE_URL_CHARS = 210_000; // ~155 KB binary (safely << 1 MB Firestore doc cap)
+export const MAX_DATA_IMAGE_URL_CHARS = 480_000; // ~350 KB binary (safely < 50% of 1 MB Firestore doc cap)
 export const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024; // 15 MB source image before canvas compression
 export const MAX_VIDEO_DIRECT_UPLOAD_BYTES = 80 * 1024 * 1024; // Legacy export kept for compatibility
 export const R2_FREE_TIER_CAP_BYTES = Math.round(8.5 * 1024 * 1024 * 1024); // 8.5 GB safety cap inside 10 GB Free Tier
@@ -322,11 +322,11 @@ export function normalizeMediaLinkInput(
       };
     }
     return {
-      url: `https://lh3.googleusercontent.com/d/${trimmed}=w1600`,
-      thumbUrl: `https://lh3.googleusercontent.com/d/${trimmed}=w480`,
+      url: `https://lh3.googleusercontent.com/d/${trimmed}=w2400`,
+      thumbUrl: `https://lh3.googleusercontent.com/d/${trimmed}=w960`,
       mediaType: 'image',
       source: 'drive',
-      convertedNote: 'Đã chuyển ID Google Drive (GAS) sang ảnh trực tiếp',
+      convertedNote: 'Đã chuyển ID Google Drive (GAS) sang ảnh độ phân giải cao',
     };
   }
 
@@ -377,13 +377,13 @@ export function normalizeMediaLinkInput(
         convertedNote: 'Tài liệu lưu trữ trên Google Drive',
       };
     }
-    // Image on Google Drive -> high-speed lh3 direct image link (GAS parity!)
+    // Image on Google Drive -> high-resolution lh3 direct image link (2400px full, 960px grid)
     return {
-      url: `https://lh3.googleusercontent.com/d/${driveId}=w1600`,
-      thumbUrl: `https://lh3.googleusercontent.com/d/${driveId}=w480`,
+      url: `https://lh3.googleusercontent.com/d/${driveId}=w2400`,
+      thumbUrl: `https://lh3.googleusercontent.com/d/${driveId}=w960`,
       mediaType: 'image',
       source: 'drive',
-      convertedNote: 'Đã tự động chuyển link Google Drive sang ảnh hiển thị trực tiếp',
+      convertedNote: 'Đã tự động chuyển link Google Drive sang ảnh độ phân giải cao',
     };
   }
 
@@ -465,12 +465,12 @@ function getPresetBounds(preset: ImageUploadPreset): {
   targetMaxChars: number;
 } {
   if (preset === 'avatar') {
-    return { maxWidth: 420, maxHeight: 420, targetMaxChars: 85_000 };
+    return { maxWidth: 640, maxHeight: 640, targetMaxChars: 160_000 };
   }
   if (preset === 'cover') {
-    return { maxWidth: 1280, maxHeight: 720, targetMaxChars: 175_000 };
+    return { maxWidth: 1800, maxHeight: 1080, targetMaxChars: 420_000 };
   }
-  return { maxWidth: 1200, maxHeight: 1200, targetMaxChars: 185_000 };
+  return { maxWidth: 1800, maxHeight: 1800, targetMaxChars: 440_000 };
 }
 
 /**
@@ -512,6 +512,8 @@ export async function compressImageFileToDataUrl(
     const tryEncode = (w: number, h: number, mime: string, quality: number): string => {
       canvas.width = w;
       canvas.height = h;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.clearRect(0, 0, w, h);
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, w, h);
@@ -521,21 +523,21 @@ export async function compressImageFileToDataUrl(
 
     // Prefer WebP when supported, fallback cleanly to JPEG
     let mime = 'image/webp';
-    const probe = tryEncode(Math.min(targetW, 32), Math.min(targetH, 32), 'image/webp', 0.8);
+    const probe = tryEncode(Math.min(targetW, 32), Math.min(targetH, 32), 'image/webp', 0.85);
     if (!probe.startsWith('data:image/webp')) {
       mime = 'image/jpeg';
     }
 
-    let quality = 0.84;
+    let quality = 0.88;
     let dataUrl = tryEncode(targetW, targetH, mime, quality);
 
-    // Adaptive quality & scale pass to guarantee output stays strictly bounded
+    // Adaptive quality & gentle scale pass preserving crispness while staying Firestore-safe
     for (let attempt = 0; attempt < 6 && dataUrl.length > bounds.targetMaxChars; attempt++) {
-      if (quality > 0.5) {
-        quality -= 0.12;
+      if (quality > 0.68) {
+        quality -= 0.08;
       } else {
-        targetW = Math.max(160, Math.round(targetW * 0.8));
-        targetH = Math.max(160, Math.round(targetH * 0.8));
+        targetW = Math.max(480, Math.round(targetW * 0.88));
+        targetH = Math.max(480, Math.round(targetH * 0.88));
       }
       dataUrl = tryEncode(targetW, targetH, mime, quality);
     }
@@ -583,17 +585,17 @@ export function getR2PresetBounds(preset: ImageUploadPreset): {
   targetMaxBytes: number;
 } {
   if (preset === 'avatar') {
-    return { maxWidth: 512, maxHeight: 512, targetMaxBytes: 120 * 1024 };
+    return { maxWidth: 720, maxHeight: 720, targetMaxBytes: 220 * 1024 };
   }
   if (preset === 'cover') {
-    return { maxWidth: 1600, maxHeight: 900, targetMaxBytes: 350 * 1024 };
+    return { maxWidth: 2048, maxHeight: 1152, targetMaxBytes: 650 * 1024 };
   }
-  return { maxWidth: 1600, maxHeight: 1600, targetMaxBytes: 380 * 1024 };
+  return { maxWidth: 2400, maxHeight: 2400, targetMaxBytes: 850 * 1024 };
 }
 
 /**
- * Compresses a camera/phone photo into an HD WebP Blob (~150–380 KB, max 1600px)
- * BEFORE uploading to Cloudflare R2 so the 10 GB Free Tier stores ~35,000–50,000 crisp photos!
+ * Compresses a camera/phone photo into a razor-sharp 2K HD WebP Blob (~300–850 KB, max 2400px)
+ * BEFORE uploading to Cloudflare R2 so the 10 GB Free Tier stores 12,000+ crystal-clear photos!
  */
 export async function compressImageFileToR2Blob(
   file: File,
@@ -616,8 +618,8 @@ export async function compressImageFileToR2Blob(
       el.src = objectUrl;
     });
 
-    const naturalW = img.naturalWidth || img.width || 1200;
-    const naturalH = img.naturalHeight || img.height || 900;
+    const naturalW = img.naturalWidth || img.width || 1600;
+    const naturalH = img.naturalHeight || img.height || 1200;
     const ratio = Math.min(1, bounds.maxWidth / naturalW, bounds.maxHeight / naturalH);
     let targetW = Math.max(64, Math.round(naturalW * ratio));
     let targetH = Math.max(64, Math.round(naturalH * ratio));
@@ -632,6 +634,8 @@ export async function compressImageFileToR2Blob(
       new Promise((resolve) => {
         canvas.width = w;
         canvas.height = h;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.clearRect(0, 0, w, h);
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, w, h);
@@ -640,20 +644,20 @@ export async function compressImageFileToR2Blob(
       });
 
     let mime = 'image/webp';
-    const probe = await encodeBlob(Math.min(targetW, 32), Math.min(targetH, 32), 'image/webp', 0.85);
+    const probe = await encodeBlob(Math.min(targetW, 32), Math.min(targetH, 32), 'image/webp', 0.9);
     if (!probe || probe.type !== 'image/webp') {
       mime = 'image/jpeg';
     }
 
-    let quality = 0.86;
+    let quality = 0.9;
     let blob = await encodeBlob(targetW, targetH, mime, quality);
 
     for (let attempt = 0; attempt < 5 && blob && blob.size > bounds.targetMaxBytes; attempt++) {
-      if (quality > 0.62) {
-        quality -= 0.08;
+      if (quality > 0.78) {
+        quality -= 0.04;
       } else {
-        targetW = Math.max(320, Math.round(targetW * 0.85));
-        targetH = Math.max(320, Math.round(targetH * 0.85));
+        targetW = Math.max(960, Math.round(targetW * 0.9));
+        targetH = Math.max(960, Math.round(targetH * 0.9));
       }
       blob = await encodeBlob(targetW, targetH, mime, quality);
     }

@@ -2,13 +2,13 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Check,
-  CloudCog,
   FileText,
   Film,
   Globe,
   Image as ImageIcon,
   Layers,
   Lock,
+  Plus,
   Search,
   Upload,
   Users,
@@ -83,7 +83,6 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
   isSignedIn = true,
   verifiedMemberId,
   fiveGenScopeIds,
-  onOpenStorageConfig,
   onSaveMedia,
   onClose,
   onSavedFeedback,
@@ -201,14 +200,26 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
     canInspectPrivateLibrary,
   ]);
 
-  const filteredTagMembers = useMemo(() => {
+  const taggedMembersList = useMemo(() => {
+    const byId = new Map(members.map((m) => [m.id, m]));
+    return taggedIds
+      .map((id) => byId.get(id))
+      .filter((m): m is Member => Boolean(m && !m.isDeleted));
+  }, [members, taggedIds]);
+
+  const tagSearchSuggestions = useMemo(() => {
     const q = normalizeVietnamese(tagSearch.trim());
-    const active = members.filter((m) => !m.isDeleted);
-    const list = q
-      ? active.filter((m) => normalizeVietnamese(`${m.fullName} ${m.id}`).includes(q))
-      : active;
-    return list.slice(0, 36);
-  }, [members, tagSearch]);
+    if (!q) return [];
+    const taggedSet = new Set(taggedIds);
+    return members
+      .filter(
+        (m) =>
+          !m.isDeleted &&
+          !taggedSet.has(m.id) &&
+          normalizeVietnamese(`${m.fullName} ${m.id}`).includes(q)
+      )
+      .slice(0, 10);
+  }, [members, tagSearch, taggedIds]);
 
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -451,21 +462,24 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
           {/* ==================== STEP 1: SELECT OR UPLOAD MEDIA ==================== */}
           {step === 1 && (
             <div className="space-y-4">
-              <div className="flex flex-wrap gap-1.5 border-b border-[#EFECE4] pb-3">
+              <div className="grid grid-cols-3 gap-1.5 border-b border-[#EFECE4] pb-3">
                 <button
                   type="button"
                   onClick={() => {
                     setStep1Tab('upload');
                     setErrorMsg(null);
                   }}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-2 rounded-lg text-xs font-semibold min-w-0 cursor-pointer ${
                     step1Tab === 'upload'
                       ? 'bg-emerald-900 text-white'
                       : 'bg-[#FAF8F4] border border-[#E6E1D6] text-stone-700 hover:bg-stone-100'
                   }`}
                 >
-                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Tải từ Máy tính / Điện thoại</span>
+                  <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    <span className="sm:hidden">Tải ảnh</span>
+                    <span className="hidden sm:inline">Tải từ máy</span>
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -473,14 +487,14 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                     setStep1Tab('library');
                     setErrorMsg(null);
                   }}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-2 rounded-lg text-xs font-semibold min-w-0 cursor-pointer ${
                     step1Tab === 'library'
                       ? 'bg-emerald-900 text-white'
                       : 'bg-[#FAF8F4] border border-[#E6E1D6] text-stone-700 hover:bg-stone-100'
                   }`}
                 >
-                  <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Chọn trong Kho ảnh ({libraryImages.length})</span>
+                  <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Kho ảnh ({libraryImages.length})</span>
                 </button>
                 <button
                   type="button"
@@ -489,20 +503,20 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                     setMediaType('video');
                     setErrorMsg(null);
                   }}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-2 rounded-lg text-xs font-semibold min-w-0 cursor-pointer ${
                     step1Tab === 'video_doc'
                       ? 'bg-emerald-900 text-white'
                       : 'bg-[#FAF8F4] border border-[#E6E1D6] text-stone-700 hover:bg-stone-100'
                   }`}
                 >
-                  <Film className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Video / Tài liệu PDF</span>
+                  <Film className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Video / PDF</span>
                 </button>
               </div>
 
               {step1Tab === 'upload' && (
                 <div className="space-y-4">
-                  <label className="block border-2 border-dashed border-emerald-900/35 rounded-2xl bg-[#FAF8F4] hover:bg-emerald-50/40 transition-colors p-7 sm:p-8 text-center cursor-pointer">
+                  <label className="block border-2 border-dashed border-emerald-900/35 rounded-2xl bg-[#FAF8F4] hover:bg-emerald-50/40 transition-colors p-6 sm:p-8 text-center cursor-pointer">
                     <input
                       type="file"
                       accept="image/*"
@@ -519,48 +533,15 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                     </div>
                     <p className="text-sm font-semibold text-stone-900">
                       {busy
-                        ? 'Đang nén ảnh HD WebP & xử lý...'
+                        ? 'Đang tối ưu ảnh độ phân giải cao...'
                         : 'Chạm để chọn ảnh từ Điện thoại hoặc Máy tính'}
                     </p>
                     <p className="text-xs text-stone-500 mt-1.5 max-w-md mx-auto leading-relaxed">
-                      Chọn <strong>1 ảnh</strong> để nhập tiêu đề &amp; gắn người, hoặc chọn <strong>nhiều ảnh</strong> để tải hàng loạt. Ảnh tự nén WebP sắc nét (~250 KB) giúp kho miễn phí lưu được hàng chục nghìn ảnh. <em>Video dài vui lòng chuyển sang thẻ &ldquo;Video / Tài liệu PDF&rdquo; để dán link YouTube (Không công khai) hoặc Google Drive.</em>
+                      Chọn <strong>1 ảnh</strong> để nhập tiêu đề &amp; gắn người, hoặc chọn{' '}
+                      <strong>nhiều ảnh</strong> để tải hàng loạt ở độ phân giải sắc nét (tới 2400px).{' '}
+                      <em>Video dài vui lòng chọn thẻ &ldquo;Video / PDF&rdquo; để dán link YouTube hoặc Google Drive.</em>
                     </p>
                   </label>
-
-                  {/* Cloudflare R2 Upload Status Bar */}
-                  <div className="rounded-xl border border-[#E6E1D6] bg-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          storageConfig?.uploadEndpointUrl ? 'bg-emerald-600' : 'bg-amber-500'
-                        }`}
-                      />
-                      <span className="text-stone-700 truncate">
-                        {storageConfig?.uploadEndpointUrl ? (
-                          <>
-                            <strong className="text-emerald-900">Cloudflare R2 (Free):</strong> Ảnh tự nén HD WebP (~250 KB) trước khi lưu R2.
-                          </>
-                        ) : (
-                          <>
-                            <strong className="text-stone-800">Lưu trữ mặc định:</strong> Tự động nén WebP gọn nhẹ (chưa gắn Worker R2).
-                          </>
-                        )}
-                      </span>
-                    </div>
-                    {canManage && onOpenStorageConfig && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenStorageConfig();
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-900/30 bg-emerald-50 text-emerald-950 font-semibold hover:bg-emerald-100 cursor-pointer shrink-0"
-                      >
-                        <CloudCog className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Cấu hình tải R2</span>
-                      </button>
-                    )}
-                  </div>
 
                   {/* Default visibility selector for quick batch uploads */}
                   <div className="rounded-xl border border-[#EFECE4] bg-[#FAF8F4] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -662,30 +643,30 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
 
               {step1Tab === 'video_doc' && (
                 <div className="space-y-3.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-4">
-                  <div className="flex items-center gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() => setMediaType('video')}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                      className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium min-w-0 cursor-pointer ${
                         mediaType === 'video'
                           ? 'bg-amber-900 text-white'
                           : 'bg-white border border-[#D8D1C4] text-stone-700'
                       }`}
                     >
-                      <Film className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Video (YouTube / Google Drive)</span>
+                      <Film className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">Video (YouTube / Drive)</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setMediaType('document')}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                      className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium min-w-0 cursor-pointer ${
                         mediaType === 'document'
                           ? 'bg-emerald-900 text-white'
                           : 'bg-white border border-[#D8D1C4] text-stone-700'
                       }`}
                     >
-                      <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Tài liệu PDF / Google Docs</span>
+                      <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">Tài liệu PDF / Docs</span>
                     </button>
                   </div>
 
@@ -942,45 +923,87 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                 )}
               </div>
 
-              {/* Member Tagging */}
-              <div className="space-y-2 rounded-xl border border-[#EFECE4] bg-[#FAF8F4] p-3">
-                <div className="flex items-center justify-between gap-2">
+              {/* Member Tagging — Shows ONLY tagged people; search on-demand to add */}
+              <div className="space-y-2.5 rounded-xl border border-[#EFECE4] bg-[#FAF8F4] p-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <span className="text-xs font-medium text-stone-800 flex items-center gap-1.5">
-                    <ImageIcon className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                    <span>Gắn người trong ảnh ({taggedIds.length})</span>
+                    <ImageIcon className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+                    <span>Người đã gắn trên ảnh ({taggedMembersList.length})</span>
                   </span>
-                  <input
-                    type="search"
-                    value={tagSearch}
-                    onChange={(e) => setTagSearch(e.target.value)}
-                    placeholder="Tìm tên thành viên..."
-                    className="w-44 min-h-[30px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs"
-                  />
+                  <div className="relative w-full sm:w-56">
+                    <Search
+                      className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={tagSearch}
+                      onChange={(e) => setTagSearch(e.target.value)}
+                      placeholder="Gõ tên để gắn thêm..."
+                      className="w-full min-h-[34px] pl-8 pr-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900 focus:outline-none focus:border-emerald-900"
+                    />
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-                  {filteredTagMembers.map((m) => {
-                    const checked = taggedIds.includes(m.id);
-                    return (
-                      <button
+
+                {taggedMembersList.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {taggedMembersList.map((m) => (
+                      <span
                         key={m.id}
-                        type="button"
-                        onClick={() =>
-                          setTaggedIds((prev) =>
-                            prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id]
-                          )
-                        }
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border cursor-pointer ${
-                          checked
-                            ? 'bg-emerald-900 border-emerald-900 text-white'
-                            : 'bg-white border-[#DFD8CA] text-stone-700 hover:bg-stone-50'
-                        }`}
+                        className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-md text-xs font-medium bg-emerald-900 text-white"
                       >
-                        {checked && <Check className="w-3 h-3" aria-hidden="true" />}
-                        <span>{m.fullName}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                        <span className="truncate max-w-[200px]">{m.fullName}</span>
+                        <button
+                          type="button"
+                          aria-label={`Gỡ ${m.fullName} khỏi ảnh`}
+                          onClick={() =>
+                            setTaggedIds((prev) => prev.filter((x) => x !== m.id))
+                          }
+                          className="w-4 h-4 rounded-sm hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                        >
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11.5px] text-stone-500">
+                    Chưa gắn ai trên ảnh. Gõ tên vào ô tìm kiếm bên trên để gắn thành viên.
+                  </p>
+                )}
+
+                {tagSearch.trim() && (
+                  <div className="pt-2 border-t border-[#E6E1D6] space-y-1.5">
+                    <p className="text-[11px] font-medium text-stone-500">
+                      Kết quả tìm kiếm — chạm để gắn vào ảnh:
+                    </p>
+                    {tagSearchSuggestions.length === 0 ? (
+                      <p className="text-[11.5px] text-stone-500 italic">
+                        Không tìm thấy thành viên chưa gắn khớp &ldquo;{tagSearch.trim()}&rdquo;.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {tagSearchSuggestions.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              setTaggedIds((prev) =>
+                                prev.includes(m.id) ? prev : [...prev, m.id]
+                              );
+                              setTagSearch('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] font-medium bg-white border border-[#D8D1C4] text-stone-800 hover:border-emerald-900 hover:bg-emerald-50 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3 text-emerald-900 shrink-0" aria-hidden="true" />
+                            <span>{m.fullName}</span>
+                            <span className="text-[10px] text-stone-400">Đời {m.generation}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </form>
           )}

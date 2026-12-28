@@ -251,12 +251,58 @@ export function parseVideoPlayback(item: Pick<MediaItem, 'url' | 'mediaType' | '
   };
 }
 
+/**
+ * Upgrades Google Drive / lh3.googleusercontent.com image URLs to a crisp target width
+ * (avoiding tiny =w400 / =w480 / =s400 thumbnails imported from legacy GAS sheets).
+ */
+export function upgradeGoogleDriveImageUrl(rawUrl: string, targetWidth: number): string {
+  const safe = rawUrl.trim();
+  if (!safe) return safe;
+
+  // Case 1: lh3.googleusercontent.com/d/<ID>=w480 or =s400 or bare
+  const lh3Match = safe.match(
+    /^(https:\/\/lh3\.googleusercontent\.com\/(?:u\/\d+\/)?d\/[A-Za-z0-9_-]{15,})(?:=[^/?#]*)?(.*)$/i
+  );
+  if (lh3Match) {
+    return `${lh3Match[1]}=w${targetWidth}${lh3Match[2] || ''}`;
+  }
+
+  // Case 2: drive.google.com/thumbnail?id=<ID>&sz=w400 or drive.google.com/file/d/<ID>/view
+  const driveId = extractGoogleDriveFileId(safe);
+  if (driveId) {
+    return `https://lh3.googleusercontent.com/d/${driveId}=w${targetWidth}`;
+  }
+
+  return safe;
+}
+
+/**
+ * Returns the sharpest display URL for Lightbox & Desktop Liveshow (up to 2400px for Drive images).
+ */
+export function getMediaHighResUrl(item: Pick<MediaItem, 'url' | 'thumbUrl'>, maxWidth = 2400): string {
+  const safeUrl = sanitizeExternalUrl(item.url, {
+    allowLocalAsset: true,
+    allowDataImage: true,
+  });
+  if (safeUrl) {
+    return upgradeGoogleDriveImageUrl(safeUrl, maxWidth);
+  }
+  const fallbackThumb = sanitizeExternalUrl(item.thumbUrl, {
+    allowLocalAsset: true,
+    allowDataImage: true,
+  });
+  return fallbackThumb ? upgradeGoogleDriveImageUrl(fallbackThumb, maxWidth) : '';
+}
+
 export function getMediaThumbnailUrl(item: MediaItem): string | null {
   const safeThumb = sanitizeExternalUrl(item.thumbUrl, {
     allowLocalAsset: true,
     allowDataImage: true,
   });
-  if (safeThumb) return safeThumb;
+  if (safeThumb) {
+    if (isVideoMedia(item)) return safeThumb;
+    return upgradeGoogleDriveImageUrl(safeThumb, 960);
+  }
   if (isDocumentMedia(item)) return null;
   if (isVideoMedia(item)) {
     const info = parseVideoPlayback(item);
@@ -267,11 +313,7 @@ export function getMediaThumbnailUrl(item: MediaItem): string | null {
     allowDataImage: true,
   });
   if (!safeUrl) return null;
-  const driveId = extractGoogleDriveFileId(safeUrl);
-  if (driveId && !safeUrl.includes('lh3.googleusercontent.com')) {
-    return `https://lh3.googleusercontent.com/d/${driveId}=w1200`;
-  }
-  return safeUrl;
+  return upgradeGoogleDriveImageUrl(safeUrl, 960);
 }
 
 export function parseFaceTags(rawJson?: string): FaceTagPin[] {

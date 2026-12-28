@@ -242,6 +242,12 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
   };
 
   const commitRecentAndOpen = (memberId: string) => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    if (window.scrollX !== 0) {
+      window.scrollTo(0, window.scrollY);
+    }
     if (query.trim()) {
       setRecentSearches(saveRecentSearch(query));
     }
@@ -636,17 +642,18 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
       {/* Optional Custom Background Image Canvas (4-Category Fine-Art & Heritage) */}
       {safeBgUrl && (
         <>
-          <div
-            aria-hidden="true"
-            data-testid="home-custom-background"
-            className={`pointer-events-none fixed inset-0 z-0 ${bgPositionClass} bg-cover transition-all duration-300`}
-            style={{
-              backgroundImage: `url("${safeBgUrl}")`,
-              opacity: bgOpacity / 100,
-              filter: bgBlur > 0 ? `blur(${bgBlur}px)` : undefined,
-              transform: bgBlur > 0 ? 'scale(1.03)' : undefined,
-            }}
-          />
+          <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+            <div
+              data-testid="home-custom-background"
+              className={`w-full h-full ${bgPositionClass} bg-cover transition-all duration-300`}
+              style={{
+                backgroundImage: `url("${safeBgUrl}")`,
+                opacity: bgOpacity / 100,
+                filter: bgBlur > 0 ? `blur(${bgBlur}px)` : undefined,
+                transform: bgBlur > 0 ? 'scale(1.03)' : undefined,
+              }}
+            />
+          </div>
           {bgOpacity > 0 && bgScrim > 0 && (
             <div
               aria-hidden="true"
@@ -998,7 +1005,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                   : 'Tìm tên, viết tắt, năm sinh, "đời 5", "con ông...", "giỗ 15/8"...'
               }
               style={searchInputStyle}
-              className={`w-full h-13 sm:h-14 pl-12 sm:pl-13 pr-11 sm:pr-24 rounded-full border text-sm sm:text-[15.5px] font-medium text-stone-950 placeholder:text-stone-600 shadow-[0_3px_14px_rgba(28,25,23,0.08)] hover:border-stone-600 focus:border-emerald-900 focus:shadow-[0_4px_20px_rgba(6,78,59,0.12)] focus:outline-none transition-all ${cardBlurClass}`}
+              className={`w-full h-13 sm:h-14 pl-12 sm:pl-13 pr-11 sm:pr-24 rounded-full border text-base sm:text-[15.5px] font-medium text-stone-950 placeholder:text-stone-600 shadow-[0_3px_14px_rgba(28,25,23,0.08)] hover:border-stone-600 focus:border-emerald-900 focus:shadow-[0_4px_20px_rgba(6,78,59,0.12)] focus:outline-none transition-all ${cardBlurClass}`}
             />
             <div className="absolute right-3.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
               {query && (
