@@ -2,8 +2,13 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Album, MediaItem, Member } from '../types/genealogy';
 import {
+  CLOUDFLARE_R2_WORKER_SNIPPET,
+  R2_MAX_COMPRESSED_FILE_BYTES,
+  formatStorageBytes,
   getCanonicalMediaFingerprint,
+  getR2PresetBounds,
   planMediaDeduplication,
+  validateUploadFile,
 } from './mediaTools';
 
 const SAMPLE_MEMBERS: Member[] = [
@@ -145,5 +150,34 @@ describe('Media Deduplication & Canonical Fingerprinting (GAS Parity)', () => {
     assert.equal(plan.duplicateGroupCount, 1);
     assert.equal(plan.duplicateMediaIds.length, 1);
     assert.equal(plan.updatedPrimaryItems[0].visibility, 'private');
+  });
+
+  it('enforces Cloudflare R2 Free-Tier protection: allows images, blocks direct heavy video uploads, and includes 8.5GB hard cap in Worker template', () => {
+    const imgCheck = validateUploadFile(
+      { name: 'family.jpg', type: 'image/jpeg', size: 4 * 1024 * 1024 },
+      'image',
+      true
+    );
+    assert.equal(imgCheck.ok, true);
+
+    const vidCheck = validateUploadFile(
+      { name: 'le-gio.mp4', type: 'video/mp4', size: 35 * 1024 * 1024 },
+      'video',
+      true
+    );
+    assert.equal(vidCheck.ok, false);
+    assert.match(vidCheck.error ?? '', /YouTube|Google Drive/i);
+
+    const galleryBounds = getR2PresetBounds('gallery');
+    assert.equal(galleryBounds.maxWidth, 1600);
+    assert.ok(galleryBounds.targetMaxBytes < R2_MAX_COMPRESSED_FILE_BYTES);
+
+    assert.equal(formatStorageBytes(500 * 1024 * 1024), '500.0 MB');
+    assert.equal(formatStorageBytes(8.5 * 1024 * 1024 * 1024), '8.50 GB');
+
+    assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /FREE_TIER_CAP_GB/);
+    assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /FIREBASE_PROJECT_ID/);
+    assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /status: 507/);
+    assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /ALLOWED_MIMES/);
   });
 });

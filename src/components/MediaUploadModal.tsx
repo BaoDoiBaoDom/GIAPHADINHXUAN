@@ -502,10 +502,10 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
 
               {step1Tab === 'upload' && (
                 <div className="space-y-4">
-                  <label className="block border-2 border-dashed border-emerald-900/35 rounded-2xl bg-[#FAF8F4] hover:bg-emerald-50/40 transition-colors p-8 text-center cursor-pointer">
+                  <label className="block border-2 border-dashed border-emerald-900/35 rounded-2xl bg-[#FAF8F4] hover:bg-emerald-50/40 transition-colors p-7 sm:p-8 text-center cursor-pointer">
                     <input
                       type="file"
-                      accept="image/*,video/*"
+                      accept="image/*"
                       multiple
                       disabled={busy}
                       onChange={(e) => {
@@ -519,11 +519,11 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                     </div>
                     <p className="text-sm font-semibold text-stone-900">
                       {busy
-                        ? 'Đang nén ảnh tối ưu & xử lý...'
+                        ? 'Đang nén ảnh HD WebP & xử lý...'
                         : 'Chạm để chọn ảnh từ Điện thoại hoặc Máy tính'}
                     </p>
                     <p className="text-xs text-stone-500 mt-1.5 max-w-md mx-auto leading-relaxed">
-                      Chọn <strong>1 ảnh</strong> để chuyển sang bước nhập tiêu đề, chú thích và gắn người. Chọn <strong>nhiều ảnh cùng lúc</strong> để tự động nén WebP và lưu hàng loạt nhanh chóng.
+                      Chọn <strong>1 ảnh</strong> để nhập tiêu đề &amp; gắn người, hoặc chọn <strong>nhiều ảnh</strong> để tải hàng loạt. Ảnh tự nén WebP sắc nét (~250 KB) giúp kho miễn phí lưu được hàng chục nghìn ảnh. <em>Video dài vui lòng chuyển sang thẻ &ldquo;Video / Tài liệu PDF&rdquo; để dán link YouTube (Không công khai) hoặc Google Drive.</em>
                     </p>
                   </label>
 
@@ -538,11 +538,11 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                       <span className="text-stone-700 truncate">
                         {storageConfig?.uploadEndpointUrl ? (
                           <>
-                            <strong className="text-emerald-900">Cloudflare R2:</strong> Đang tải trực tiếp lên kho lưu trữ R2.
+                            <strong className="text-emerald-900">Cloudflare R2 (Free):</strong> Ảnh tự nén HD WebP (~250 KB) trước khi lưu R2.
                           </>
                         ) : (
                           <>
-                            <strong className="text-stone-800">Lưu trữ mặc định:</strong> Tự động nén WebP gọn nhẹ (chưa gắn Endpoint R2).
+                            <strong className="text-stone-800">Lưu trữ mặc định:</strong> Tự động nén WebP gọn nhẹ (chưa gắn Worker R2).
                           </>
                         )}
                       </span>

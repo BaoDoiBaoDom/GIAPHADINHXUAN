@@ -32,7 +32,9 @@ export const MEDIA_UPLOAD_ENDPOINT_SETTING_KEY = 'MediaUploadEndpoint';
 
 export const MAX_DATA_IMAGE_URL_CHARS = 210_000; // ~155 KB binary (safely << 1 MB Firestore doc cap)
 export const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024; // 15 MB source image before canvas compression
-export const MAX_VIDEO_DIRECT_UPLOAD_BYTES = 80 * 1024 * 1024; // 80 MB when R2/GAS upload endpoint is configured
+export const MAX_VIDEO_DIRECT_UPLOAD_BYTES = 80 * 1024 * 1024; // Legacy export kept for compatibility
+export const R2_FREE_TIER_CAP_BYTES = Math.round(8.5 * 1024 * 1024 * 1024); // 8.5 GB safety cap inside 10 GB Free Tier
+export const R2_MAX_COMPRESSED_FILE_BYTES = 2 * 1024 * 1024; // 2 MB hard limit per compressed image/PDF on R2
 
 export interface MediaStorageConfig {
   r2PublicBaseUrl: string;
@@ -41,32 +43,161 @@ export interface MediaStorageConfig {
   getAuthToken?: () => Promise<string | null>;
 }
 
-export const CLOUDFLARE_R2_WORKER_SNIPPET = `// Cloudflare Worker mẫu cho Kho ảnh R2 (tương thích Đinh Xuân Tộc Phả)
-// Binding trong wrangler.toml: [[r2_buckets]] binding = "R2_BUCKET" bucket_name = "tocpha-media"
-// Biến môi trường: PUBLIC_BASE_URL = "https://pub-xxxx.r2.dev"
+export interface R2WorkerHealthStatus {
+  ok: boolean;
+  usedBytes: number;
+  capBytes: number;
+  remainingBytes: number;
+  objectCount: number;
+  percentUsed: number;
+  message: string;
+}
+
+export const CLOUDFLARE_R2_WORKER_SNIPPET = `// ============================================================================
+// Cloudflare R2 Upload Worker — Đinh Xuân Tộc Phả (CHỐNG PHÁT SINH PHÍ 100%)
+// - Gắn R2 Binding: Variable name = R2_BUCKET -> chọn ĐÚNG Bucket cũ bản GAS
+// - Variables (Settings -> Variables and Secrets):
+//     PUBLIC_BASE_URL     = "https://pub-xxxx.r2.dev" (hoặc tên miền R2 cũ)
+//     FIREBASE_PROJECT_ID = "thai-f992a"
+//     FREE_TIER_CAP_GB    = "8.5"   (khóa cứng dưới 10 GB Free để 0đ phí)
+// ============================================================================
+const ALLOWED_MIMES = new Set([
+  'image/webp', 'image/jpeg', 'image/png', 'image/gif', 'application/pdf'
+]);
+const MAX_FILE_BYTES = 2 * 1024 * 1024; // Tối đa 2 MB / tệp (ảnh WebP thường ~200 KB)
+
+function buildCors(request, env) {
+  const origin = request.headers.get('Origin') || '*';
+  const allowList = String(env.ALLOWED_ORIGINS || '').trim();
+  let allowOrigin = '*';
+  if (allowList) {
+    const allowed = allowList.split(',').map((s) => s.trim()).filter(Boolean);
+    allowOrigin = allowed.includes(origin) ? origin : allowed[0] || '*';
+  }
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Vary': 'Origin',
+  };
+}
+
+function decodeJwtPayload(token) {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = atob(b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), '='));
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
+}
+
+async function computeBucketUsage(bucket) {
+  let usedBytes = 0;
+  let objectCount = 0;
+  let cursor;
+  let pages = 0;
+  do {
+    const res = await bucket.list({ cursor, limit: 1000 });
+    for (const obj of res.objects) {
+      usedBytes += Number(obj.size || 0);
+      objectCount += 1;
+    }
+    cursor = res.truncated ? res.cursor : undefined;
+    pages += 1;
+  } while (cursor && pages < 60);
+  return { usedBytes, objectCount };
+}
+
 export default {
   async fetch(request, env) {
-    const cors = {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    };
-    if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
-    if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: cors });
+    const cors = buildCors(request, env);
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+
+    if (!env.R2_BUCKET) {
+      return Response.json({ ok: false, error: 'Chưa gắn R2 Bucket Binding tên R2_BUCKET.' }, { status: 500, headers: cors });
+    }
+
+    const capGb = Math.min(9.5, Math.max(1, Number(env.FREE_TIER_CAP_GB || 8.5)));
+    const capBytes = Math.round(capGb * 1024 * 1024 * 1024);
+
+    // 1. GET / hoặc /status -> kiểm tra kết nối & báo cáo dung lượng Free-Tier
+    if (request.method === 'GET') {
+      const { usedBytes, objectCount } = await computeBucketUsage(env.R2_BUCKET);
+      const remainingBytes = Math.max(0, capBytes - usedBytes);
+      const percentUsed = Math.round((usedBytes / capBytes) * 1000) / 10;
+      return Response.json({
+        ok: true,
+        usedBytes,
+        capBytes,
+        remainingBytes,
+        objectCount,
+        percentUsed,
+        freeTierLimitGB: 10,
+      }, { headers: cors });
+    }
+
+    if (request.method !== 'POST') {
+      return Response.json({ ok: false, error: 'Method Not Allowed' }, { status: 405, headers: cors });
+    }
+
+    // 2. Xác thực phiên đăng nhập Firebase (chặn bot/người lạ xả rác vào Bucket)
+    const projectId = String(env.FIREBASE_PROJECT_ID || '').trim();
+    if (projectId) {
+      const authHeader = request.headers.get('Authorization') || '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const payload = token ? decodeJwtPayload(token) : null;
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (!payload || payload.aud !== projectId || !payload.sub || Number(payload.exp || 0) <= nowSec) {
+        return Response.json({ ok: false, error: 'Unauthorized Firebase token' }, { status: 401, headers: cors });
+      }
+    }
 
     const form = await request.formData();
     const file = form.get('file');
-    const preset = String(form.get('preset') || 'gallery');
+    const preset = String(form.get('preset') || 'gallery').replace(/[^a-z0-9_-]/gi, '').slice(0, 24) || 'gallery';
     if (!(file instanceof File)) {
-      return Response.json({ error: 'Missing file' }, { status: 400, headers: cors });
+      return Response.json({ ok: false, error: 'Thiếu tệp tải lên (file).' }, { status: 400, headers: cors });
     }
-    const ext = (file.name.split('.').pop() || 'webp').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+    // 3. Chỉ nhận Ảnh & PDF nhỏ — chặn Video nặng để bảo vệ 10 GB Free
+    const mime = String(file.type || '').toLowerCase();
+    if (!ALLOWED_MIMES.has(mime)) {
+      return Response.json({ ok: false, error: 'R2 chỉ nhận Ảnh (WebP/JPG/PNG) & PDF nhỏ.' }, { status: 415, headers: cors });
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      return Response.json({ ok: false, error: 'Tệp vượt quá giới hạn 2 MB.' }, { status: 413, headers: cors });
+    }
+
+    // 4. Khóa trần cứng 8.5 GB (chừa 1.5 GB an toàn dưới mốc 10 GB Free)
+    const { usedBytes } = await computeBucketUsage(env.R2_BUCKET);
+    if (usedBytes + file.size > capBytes) {
+      return Response.json({
+        ok: false,
+        error: \`Bucket đã chạm trần miễn phí \${capGb} GB — tự động dừng tải để không phát sinh phí.\`,
+        usedBytes,
+        capBytes,
+      }, { status: 507, headers: cors });
+    }
+
+    const ext = mime === 'image/webp' ? 'webp'
+      : mime === 'image/png' ? 'png'
+      : mime === 'image/gif' ? 'gif'
+      : mime === 'application/pdf' ? 'pdf' : 'jpg';
     const key = \`\${preset}/\${Date.now()}-\${crypto.randomUUID().slice(0, 8)}.\${ext}\`;
+
     await env.R2_BUCKET.put(key, file.stream(), {
-      httpMetadata: { contentType: file.type || 'application/octet-stream' },
+      httpMetadata: {
+        contentType: mime,
+        cacheControl: 'public, max-age=31536000, immutable',
+      },
     });
+
     const base = String(env.PUBLIC_BASE_URL || '').replace(/\\/+$/, '');
-    return Response.json({ url: \`\${base}/\${key}\`, key }, { headers: cors });
+    const url = base ? \`\${base}/\${key}\` : '';
+    return Response.json({ ok: true, url, key, sizeBytes: file.size }, { headers: cors });
   },
 };`;
 
@@ -308,17 +439,12 @@ export function validateUploadFile(
   if (!isVid) {
     return { ok: false, error: 'Vui lòng chọn tệp video hợp lệ (MP4, WebM, MOV).' };
   }
-  if (!hasRemoteUploadEndpoint) {
-    return {
-      ok: false,
-      error:
-        'Video dung lượng lớn không thể lưu trực tiếp vào Firestore. Hãy cấu hình Điểm tải Cloudflare R2 / GAS Bridge, hoặc đăng lên YouTube (Không công khai) / Google Drive rồi dán link.',
-    };
-  }
-  if (file.size > MAX_VIDEO_DIRECT_UPLOAD_BYTES) {
-    return { ok: false, error: 'Video vượt quá giới hạn tải trực tiếp 80 MB.' };
-  }
-  return { ok: true };
+  return {
+    ok: false,
+    error: hasRemoteUploadEndpoint
+      ? 'Để giữ Cloudflare R2 100% miễn phí (dưới 10 GB), hệ thống chỉ lưu Ảnh sắc nét lên R2 và không đẩy Video nặng. Hãy đăng video lên YouTube (Không công khai) hoặc Google Drive rồi dán link ở mục "Video / Tài liệu PDF".'
+      : 'Video dung lượng lớn không lưu trực tiếp vào Firestore. Hãy đăng video lên YouTube (Không công khai) hoặc Google Drive rồi dán link ở mục "Video / Tài liệu PDF".',
+  };
 }
 
 function getPresetBounds(preset: ImageUploadPreset): {
@@ -429,10 +555,223 @@ export interface UploadedMediaResult {
   note: string;
 }
 
+export interface R2CompressedBlobResult {
+  blob: Blob;
+  filename: string;
+  width: number;
+  height: number;
+  sizeKB: number;
+  originalSizeKB: number;
+  mimeType: string;
+}
+
+export function getR2PresetBounds(preset: ImageUploadPreset): {
+  maxWidth: number;
+  maxHeight: number;
+  targetMaxBytes: number;
+} {
+  if (preset === 'avatar') {
+    return { maxWidth: 512, maxHeight: 512, targetMaxBytes: 120 * 1024 };
+  }
+  if (preset === 'cover') {
+    return { maxWidth: 1600, maxHeight: 900, targetMaxBytes: 350 * 1024 };
+  }
+  return { maxWidth: 1600, maxHeight: 1600, targetMaxBytes: 380 * 1024 };
+}
+
+/**
+ * Compresses a camera/phone photo into an HD WebP Blob (~150–380 KB, max 1600px)
+ * BEFORE uploading to Cloudflare R2 so the 10 GB Free Tier stores ~35,000–50,000 crisp photos!
+ */
+export async function compressImageFileToR2Blob(
+  file: File,
+  preset: ImageUploadPreset = 'gallery'
+): Promise<R2CompressedBlobResult> {
+  const check = validateUploadFile(file, 'image', true);
+  if (!check.ok) {
+    throw new Error(check.error || 'Tệp ảnh không hợp lệ.');
+  }
+
+  const bounds = getR2PresetBounds(preset);
+  const originalSizeKB = Math.max(1, Math.round(file.size / 1024));
+  const objectUrl = URL.createObjectURL(file);
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Không thể đọc tệp hình ảnh này.'));
+      el.src = objectUrl;
+    });
+
+    const naturalW = img.naturalWidth || img.width || 1200;
+    const naturalH = img.naturalHeight || img.height || 900;
+    const ratio = Math.min(1, bounds.maxWidth / naturalW, bounds.maxHeight / naturalH);
+    let targetW = Math.max(64, Math.round(naturalW * ratio));
+    let targetH = Math.max(64, Math.round(naturalH * ratio));
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Trình duyệt không hỗ trợ nén ảnh Canvas.');
+    }
+
+    const encodeBlob = (w: number, h: number, mime: string, quality: number): Promise<Blob | null> =>
+      new Promise((resolve) => {
+        canvas.width = w;
+        canvas.height = h;
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        canvas.toBlob((b) => resolve(b), mime, quality);
+      });
+
+    let mime = 'image/webp';
+    const probe = await encodeBlob(Math.min(targetW, 32), Math.min(targetH, 32), 'image/webp', 0.85);
+    if (!probe || probe.type !== 'image/webp') {
+      mime = 'image/jpeg';
+    }
+
+    let quality = 0.86;
+    let blob = await encodeBlob(targetW, targetH, mime, quality);
+
+    for (let attempt = 0; attempt < 5 && blob && blob.size > bounds.targetMaxBytes; attempt++) {
+      if (quality > 0.62) {
+        quality -= 0.08;
+      } else {
+        targetW = Math.max(320, Math.round(targetW * 0.85));
+        targetH = Math.max(320, Math.round(targetH * 0.85));
+      }
+      blob = await encodeBlob(targetW, targetH, mime, quality);
+    }
+
+    if (!blob) {
+      throw new Error('Không thể nén ảnh WebP trước khi tải lên R2.');
+    }
+    if (blob.size > R2_MAX_COMPRESSED_FILE_BYTES) {
+      throw new Error('Ảnh sau nén vẫn lớn hơn giới hạn 2 MB của kho R2.');
+    }
+
+    const ext = mime === 'image/webp' ? 'webp' : 'jpg';
+    const cleanBase = (file.name || 'photo')
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .slice(0, 48) || 'photo';
+
+    return {
+      blob,
+      filename: `${cleanBase}.${ext}`,
+      width: targetW,
+      height: targetH,
+      sizeKB: Math.max(1, Math.round(blob.size / 1024)),
+      originalSizeKB,
+      mimeType: mime,
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export function formatStorageBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 0.1) return `${mb.toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/**
+ * Checks connectivity & live Free-Tier Bucket usage on the configured Cloudflare R2 Worker.
+ */
+export async function checkR2WorkerHealth(
+  uploadEndpointUrl: string
+): Promise<R2WorkerHealthStatus> {
+  const safeEp = sanitizeExternalUrl(uploadEndpointUrl);
+  if (!safeEp) {
+    return {
+      ok: false,
+      usedBytes: 0,
+      capBytes: R2_FREE_TIER_CAP_BYTES,
+      remainingBytes: R2_FREE_TIER_CAP_BYTES,
+      objectCount: 0,
+      percentUsed: 0,
+      message: 'Đường dẫn Endpoint R2 chưa hợp lệ (phải bắt đầu bằng https://).',
+    };
+  }
+  try {
+    const resp = await fetch(safeEp, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!resp.ok) {
+      return {
+        ok: false,
+        usedBytes: 0,
+        capBytes: R2_FREE_TIER_CAP_BYTES,
+        remainingBytes: R2_FREE_TIER_CAP_BYTES,
+        objectCount: 0,
+        percentUsed: 0,
+        message: `Worker phản hồi HTTP ${resp.status}. Hãy kiểm tra lại đường dẫn hoặc cập nhật mã Worker mới nhất.`,
+      };
+    }
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      usedBytes?: number;
+      capBytes?: number;
+      remainingBytes?: number;
+      objectCount?: number;
+      percentUsed?: number;
+      error?: string;
+    };
+    if (data.ok === false) {
+      return {
+        ok: false,
+        usedBytes: 0,
+        capBytes: R2_FREE_TIER_CAP_BYTES,
+        remainingBytes: R2_FREE_TIER_CAP_BYTES,
+        objectCount: 0,
+        percentUsed: 0,
+        message: data.error || 'Worker báo lỗi cấu hình R2_BUCKET.',
+      };
+    }
+    const usedBytes = Math.max(0, Number(data.usedBytes ?? 0));
+    const capBytes = Math.max(1, Number(data.capBytes ?? R2_FREE_TIER_CAP_BYTES));
+    const remainingBytes = Math.max(0, Number(data.remainingBytes ?? Math.max(0, capBytes - usedBytes)));
+    const objectCount = Math.max(0, Number(data.objectCount ?? 0));
+    const percentUsed =
+      typeof data.percentUsed === 'number'
+        ? data.percentUsed
+        : Math.round((usedBytes / capBytes) * 1000) / 10;
+
+    return {
+      ok: true,
+      usedBytes,
+      capBytes,
+      remainingBytes,
+      objectCount,
+      percentUsed,
+      message: `Kết nối R2 thành công! Đang lưu ${objectCount} tệp (${formatStorageBytes(usedBytes)} / ${formatStorageBytes(capBytes)} trần miễn phí).`,
+    };
+  } catch {
+    return {
+      ok: false,
+      usedBytes: 0,
+      capBytes: R2_FREE_TIER_CAP_BYTES,
+      remainingBytes: R2_FREE_TIER_CAP_BYTES,
+      objectCount: 0,
+      percentUsed: 0,
+      message: 'Không kết nối được tới Endpoint R2 (kiểm tra URL hoặc CORS của Worker).',
+    };
+  }
+}
+
 /**
  * Unified Upload Pipeline:
  * 1. If `storageConfig.uploadEndpointUrl` (Cloudflare R2 Worker / GAS Bridge) is configured,
- *    uploads directly and returns the resulting HTTPS CDN URL.
+ *    compresses images to HD WebP (~150–380 KB, max 1600px) FIRST, then uploads to R2 so
+ *    the 10 GB Free Tier holds ~40,000 crisp photos with zero overage fees.
  * 2. Otherwise for images, compresses via Canvas to compact WebP/JPEG data URL so uploads
  *    work immediately from computer & mobile without any external server required.
  */
@@ -451,10 +790,11 @@ export async function processAndUploadMediaFile(
     throw new Error(check.error || 'Tệp tải lên không hợp lệ.');
   }
 
-  // Priority 1: Remote Cloudflare R2 Worker / GAS Upload Endpoint
+  // Priority 1: Remote Cloudflare R2 Worker (HD WebP pre-compression + Free-Tier Hard Cap)
   if (hasEndpoint && storageConfig?.uploadEndpointUrl) {
+    const compressed = await compressImageFileToR2Blob(file, preset);
     const formData = new FormData();
-    formData.append('file', file, file.name);
+    formData.append('file', compressed.blob, compressed.filename);
     formData.append('preset', preset);
     const headers: Record<string, string> = {};
     if (storageConfig.getAuthToken) {
@@ -471,6 +811,22 @@ export async function processAndUploadMediaFile(
       body: formData,
     });
     if (!resp.ok) {
+      if (resp.status === 507) {
+        throw new Error(
+          'Kho Cloudflare R2 đã chạm trần miễn phí an toàn (8.5 GB / 10 GB) để không phát sinh phí. Vui lòng dọn bớt tệp cũ trước khi tải thêm.'
+        );
+      }
+      if (resp.status === 401 || resp.status === 403) {
+        throw new Error(
+          'Worker R2 từ chối quyền tải lên (HTTP 401/403). Hãy đảm bảo bạn đã đăng nhập và cấu hình đúng FIREBASE_PROJECT_ID = thai-f992a.'
+        );
+      }
+      if (resp.status === 413) {
+        throw new Error('Ảnh sau nén vẫn vượt giới hạn 2 MB của Worker R2.');
+      }
+      if (resp.status === 415) {
+        throw new Error('Kho R2 chỉ tiếp nhận Ảnh (WebP/JPG/PNG) để bảo vệ gói 10 GB miễn phí.');
+      }
       throw new Error(`Máy chủ lưu trữ R2/GAS trả về lỗi HTTP ${resp.status}.`);
     }
     const payload = (await resp.json()) as {
@@ -486,16 +842,23 @@ export async function processAndUploadMediaFile(
       (payload.key && r2Base ? `${r2Base}/${String(payload.key).replace(/^\/+/, '')}` : '');
     const finalUrl = sanitizeExternalUrl(rawReturned);
     if (!finalUrl) {
-      throw new Error('Máy chủ lưu trữ không trả về đường dẫn HTTPS hợp lệ.');
+      throw new Error('Máy chủ lưu trữ không trả về đường dẫn HTTPS hợp lệ (kiểm tra biến PUBLIC_BASE_URL trên Worker).');
     }
     const safeThumb = sanitizeExternalUrl(payload.thumbUrl || '');
+    const savedPct =
+      compressed.originalSizeKB > compressed.sizeKB
+        ? Math.round((1 - compressed.sizeKB / compressed.originalSizeKB) * 100)
+        : 0;
     return {
       url: finalUrl,
       thumbUrl: safeThumb || undefined,
       source: /\.r2\.dev\b/i.test(finalUrl) || (r2Base && finalUrl.startsWith(r2Base)) ? 'r2' : 'url',
-      mediaType: isVideo ? 'video' : 'image',
-      sizeKB: Math.max(1, Math.round(file.size / 1024)),
-      note: 'Đã tải trực tiếp lên kho lưu trữ Cloudflare R2 / GAS',
+      mediaType: 'image',
+      sizeKB: compressed.sizeKB,
+      note:
+        savedPct >= 10
+          ? `Đã nén HD WebP ${compressed.width}×${compressed.height}px (${compressed.sizeKB} KB, gọn hơn ${savedPct}%) & tải lên Cloudflare R2`
+          : `Đã nén HD WebP ${compressed.width}×${compressed.height}px (${compressed.sizeKB} KB) & tải lên Cloudflare R2`,
     };
   }
 
