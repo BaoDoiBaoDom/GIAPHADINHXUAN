@@ -20,6 +20,8 @@ import {
 import {
   autoConvertSolarDeathToLunar,
   computeFatherAutoSuggestions,
+  computeRelativeAutoInference,
+  computeSuggestedBirthOrder,
   packAcademicAndOccupation,
   packOtherNameAndCourtesy,
   packZaloAndNotes,
@@ -29,6 +31,7 @@ import {
   unpackOtherNameAndCourtesy,
   unpackZaloAndNotes,
 } from './memberFormTools';
+import { buildNewRelativeDraft } from './relationshipEngine';
 
 // ---------------------------------------------------------------------------
 // 1. Nguồn gốc — Maternal side must NEVER display "Thủy tổ" or "Đời 1"
@@ -376,3 +379,169 @@ test('computeFatherAutoSuggestions suggests Đời, Chi, and Mẹ only when Fath
   const found = searchMembersForPicker([father1, mother1, mother2, father2], 'dinh xuan hung');
   assert.equal(found[0]?.id, 'F1');
 });
+
+test('computeRelativeAutoInference infers Đời & Chi nhánh from Father, Mother, Spouse, and Child using GAS lineageMap', () => {
+  const father: Member = {
+    id: 'F10',
+    fullName: 'Đinh Xuân An',
+    gender: 'male',
+    generation: 3, // stale stored value — GAS lineageMap computes Đời 13
+    branch: 'Chi Nhì',
+    isLiving: true,
+    spouseIds: ['M10'],
+    visibility: 'public',
+  };
+  const mother: Member = {
+    id: 'M10',
+    fullName: 'Lê Thị Bình',
+    gender: 'female',
+    generation: 3,
+    branch: 'Chi Nhì',
+    isLiving: true,
+    spouseIds: ['F10'],
+    visibility: 'public',
+  };
+  const child1: Member = {
+    id: 'C10',
+    fullName: 'Đinh Xuân Cường',
+    gender: 'male',
+    generation: 14,
+    branch: 'Chi Nhì',
+    birthYear: 1988,
+    birthOrder: 1,
+    fatherId: 'F10',
+    motherId: 'M10',
+    isLiving: true,
+    spouseIds: [],
+    visibility: 'public',
+  };
+  const child2: Member = {
+    id: 'C11',
+    fullName: 'Đinh Thị Dung',
+    gender: 'female',
+    generation: 14,
+    branch: 'Chi Nhì',
+    birthYear: 1994,
+    birthOrder: 2,
+    fatherId: 'F10',
+    motherId: 'M10',
+    isLiving: true,
+    spouseIds: [],
+    visibility: 'public',
+  };
+  const externalSpouseAnchor: Member = {
+    id: 'EXT1',
+    fullName: 'Tường Đăng Bắc',
+    gender: 'male',
+    generation: 3,
+    branch: 'Chi Ba',
+    isLiving: true,
+    spouseIds: [],
+    visibility: 'public',
+  };
+
+  const marriages: Marriage[] = [
+    { id: 'HN10', husbandId: 'F10', wifeId: 'M10', status: 'married', order: 1, visibility: 'public' },
+  ];
+  const lineageMap: Record<string, LineageInfo> = {
+    F10: {
+      doi: 13,
+      effectiveDoi: 13,
+      doiLabel: 'Đời 13',
+      dongHoId: 'DX',
+      dongHoName: 'Đinh Xuân',
+      dongHoColor: '#065f46',
+      isBloodDinhXuan: true,
+      isMaternalDinhXuan: false,
+      maternalDoi: null,
+      isInLawDinhXuan: false,
+      isInLawOnly: false,
+      inLawLabel: '',
+      inLawDoi: null,
+      hasCycle: false,
+      customTags: [],
+    },
+    EXT1: {
+      doi: 14,
+      effectiveDoi: 14,
+      doiLabel: 'Đời 14 (Rể)',
+      dongHoId: 'DX',
+      dongHoName: 'Chi Ba',
+      dongHoColor: '#065f46',
+      isBloodDinhXuan: false,
+      isMaternalDinhXuan: false,
+      maternalDoi: null,
+      isInLawDinhXuan: true,
+      isInLawOnly: true,
+      inLawLabel: 'Rể',
+      inLawDoi: 14,
+      hasCycle: false,
+      customTags: [],
+    },
+  };
+
+  const pool = [father, mother, child1, child2, externalSpouseAnchor];
+
+  // 1. By Father: uses GAS effectiveDoi (13 -> 14), inherits Chi Nhì, suggests M10 & birthOrder 3
+  const byFather = computeRelativeAutoInference({
+    fatherId: 'F10',
+    members: pool,
+    marriages,
+    lineageMap,
+  });
+  assert.equal(byFather.suggestedGeneration, 14);
+  assert.equal(byFather.suggestedBranch, 'Chi Nhì');
+  assert.equal(byFather.suggestedMotherId, 'M10');
+  assert.equal(byFather.suggestedBirthOrder, 3);
+  assert.equal(byFather.sourceRole, 'father');
+
+  // 2. Chronological birthOrder when birthYear is earlier than existing siblings
+  const chrono = computeSuggestedBirthOrder({
+    fatherId: 'F10',
+    motherId: 'M10',
+    birthYear: 1990,
+    members: pool,
+  });
+  assert.equal(chrono.suggestedBirthOrder, 2); // between 1988 and 1994
+
+  // 3. By Mother only: infers +1 gen and auto-suggests unique husband F10
+  const byMother = computeRelativeAutoInference({
+    motherId: 'M10',
+    members: pool,
+    marriages,
+    lineageMap,
+  });
+  assert.equal(byMother.suggestedGeneration, 4); // M10 has no lineageMap entry -> uses stored gen 3 + 1
+  assert.equal(byMother.suggestedFatherId, 'F10');
+  assert.equal(byMother.sourceRole, 'mother');
+
+  // 4. By Spouse: uses GAS effectiveDoi (14) & real branch (Chi Ba), and does NOT force fake birthOrder
+  const bySpouse = computeRelativeAutoInference({
+    spouseId: 'EXT1',
+    members: pool,
+    marriages,
+    lineageMap,
+  });
+  assert.equal(bySpouse.suggestedGeneration, 14);
+  assert.equal(bySpouse.suggestedBranch, 'Chi Ba');
+  assert.equal(bySpouse.suggestedBirthOrder, undefined);
+  assert.equal(bySpouse.sourceRole, 'spouse');
+
+  // 5. By Linked Child: infers childGen - 1 (14 -> 13)
+  const byChild = computeRelativeAutoInference({
+    linkedChildIds: ['C10'],
+    members: pool,
+    marriages,
+    lineageMap,
+  });
+  assert.equal(byChild.suggestedGeneration, 13);
+  assert.equal(byChild.suggestedBranch, 'Chi Nhì');
+  assert.equal(byChild.sourceRole, 'child');
+
+  // 6. buildNewRelativeDraft with lineageMap for Spouse inherits Đời 14, Chi Ba, no fake birthOrder
+  const spouseDraft = buildNewRelativeDraft(externalSpouseAnchor, 'spouse', pool, marriages, lineageMap);
+  assert.equal(spouseDraft.suggestedGeneration, 14);
+  assert.equal(spouseDraft.suggestedBranch, 'Chi Ba');
+  assert.equal(spouseDraft.suggestedBirthOrder, undefined);
+});
+

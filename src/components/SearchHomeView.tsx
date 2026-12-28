@@ -586,13 +586,13 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               opacity: bgOpacity / 100,
             }}
           />
-          {bgOpacity > 22 && (
+          {bgOpacity > 0 && (
             <div
               aria-hidden="true"
               className="pointer-events-none fixed inset-0 z-0"
               style={{
                 background:
-                  'radial-gradient(ellipse 72% 64% at 50% 42%, rgba(250,248,244,0.62) 0%, rgba(250,248,244,0.2) 58%, rgba(250,248,244,0) 100%)',
+                  'radial-gradient(ellipse 78% 72% at 50% 44%, rgba(var(--home-scrim-rgb, 250, 248, 244), 0.78) 0%, rgba(var(--home-scrim-rgb, 250, 248, 244), 0.36) 58%, rgba(var(--home-scrim-rgb, 250, 248, 244), 0.06) 100%)',
               }}
             />
           )}
@@ -1704,20 +1704,20 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               </div>
             )}
             <h1
-              className={`font-serif tracking-tight text-stone-900 ${
+              className={`font-serif tracking-tight text-stone-950 ${
                 titleFontResolved?.isCalligraphy
                   ? 'text-[34px] sm:text-[54px] font-normal leading-[1.22]'
-                  : 'text-3xl sm:text-5xl font-medium'
+                  : 'text-3xl sm:text-5xl font-semibold'
               }`}
               style={titleFontResolved ? { fontFamily: titleFontResolved.fontFamily } : undefined}
             >
               {clanName}
             </h1>
             <p
-              className={`max-w-md mx-auto ${
+              className={`max-w-md mx-auto font-medium ${
                 mottoFontResolved?.isCalligraphy
-                  ? 'text-lg sm:text-[22px] text-stone-700 leading-snug'
-                  : 'text-sm sm:text-[15px] text-stone-600 leading-relaxed'
+                  ? 'text-lg sm:text-[22px] text-stone-900 leading-snug'
+                  : 'text-sm sm:text-[15.5px] text-stone-800 leading-relaxed'
               }`}
               style={mottoFontResolved ? { fontFamily: mottoFontResolved.fontFamily } : undefined}
             >
@@ -1735,7 +1735,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               Tra cứu thông minh thành viên theo họ tên, cha mẹ, vợ chồng, SĐT, Gmail, ngày giỗ, đời, năm sinh
             </label>
             <Search
-              className="w-5 h-5 text-stone-400 group-focus-within:text-emerald-900 absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors"
+              className="w-5 h-5 text-stone-700 group-focus-within:text-emerald-900 absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors"
               aria-hidden="true"
             />
             <input
@@ -1757,7 +1757,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                   ? 'Tìm tên, viết tắt, SĐT, Gmail, "đời 5", "vợ...", "giỗ 15/8"...'
                   : 'Tìm tên, viết tắt, năm sinh, "đời 5", "con ông...", "giỗ 15/8"...'
               }
-              className="w-full h-13 sm:h-14 pl-12 sm:pl-13 pr-11 sm:pr-24 rounded-full bg-white border border-[#DCD6CA] text-sm sm:text-[15px] text-stone-900 placeholder:text-stone-400 shadow-[0_2px_10px_rgba(28,25,23,0.04)] hover:border-[#C7BFB1] focus:border-emerald-900 focus:shadow-[0_4px_20px_rgba(6,78,59,0.08)] focus:outline-none transition-all"
+              className="w-full h-13 sm:h-14 pl-12 sm:pl-13 pr-11 sm:pr-24 rounded-full bg-white/98 border border-[#B8B0A2] text-sm sm:text-[15.5px] font-medium text-stone-950 placeholder:text-stone-600 shadow-[0_3px_14px_rgba(28,25,23,0.08)] hover:border-stone-600 focus:border-emerald-900 focus:shadow-[0_4px_20px_rgba(6,78,59,0.12)] focus:outline-none transition-all"
             />
             <div className="absolute right-3.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
               {query && (
@@ -1768,13 +1768,13 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                     setActiveResultIdx(-1);
                   }}
                   aria-label="Xóa từ khóa tìm kiếm"
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-stone-600 hover:text-stone-950 hover:bg-stone-100 transition-colors cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               )}
               {!query && (
-                <kbd className="hidden sm:inline-flex items-center px-2 py-1 rounded-full bg-[#F5F2EB] border border-[#E7E2D8] font-mono text-[11px] text-stone-500">
+                <kbd className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full bg-[#F5F2EB] border border-[#CFC8B9] font-mono text-[11px] font-semibold text-stone-700">
                   Ctrl+K
                 </kbd>
               )}
@@ -1895,7 +1895,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('directory')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
                   <Users className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Danh bạ ({members.length})</span>
@@ -1905,7 +1905,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('tree')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
                   <GitBranch className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Cây gia phả</span>
@@ -1915,7 +1915,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('relationship')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
                   <Users className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Tra xưng hô</span>
@@ -1925,7 +1925,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('events')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
                   <Calendar className="w-3.5 h-3.5 text-amber-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Lịch giỗ &amp; Mộ phần</span>
@@ -1935,7 +1935,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('gallery')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
                   <ImageIcon className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Thư viện ảnh</span>
@@ -1945,7 +1945,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('stats')}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white border border-[#E7E2D8] text-xs sm:text-sm font-medium text-stone-700 hover:border-emerald-900/40 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-white/95 border border-[#CFC8B9] shadow-2xs text-xs sm:text-sm font-semibold text-stone-900 hover:border-emerald-900/50 hover:text-emerald-950 transition-colors min-h-[40px] cursor-pointer"
                 >
                   <BarChart3 className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
                   <span className="truncate">Thống kê</span>
@@ -1960,13 +1960,13 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenAlerts}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-950/[0.04] border border-amber-900/15 text-xs text-amber-950 hover:bg-amber-950/[0.08] transition-colors max-w-full min-w-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/95 border border-amber-900/35 shadow-2xs text-xs font-medium text-amber-950 hover:bg-amber-50 transition-colors max-w-full min-w-0 cursor-pointer"
               >
                 <Bell className="w-3.5 h-3.5 text-amber-800 shrink-0" aria-hidden="true" />
                 <span className="truncate min-w-0">
                   <span className="font-semibold">{nextAlert.badge}</span> · {nextAlert.title}
                 </span>
-                <ArrowRight className="w-3 h-3 shrink-0 opacity-70" aria-hidden="true" />
+                <ArrowRight className="w-3 h-3 shrink-0 opacity-85" aria-hidden="true" />
               </button>
             </div>
           )}
@@ -2008,54 +2008,54 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('directory')}
-              className="text-left bg-white border border-[#E7E2D8] rounded-xl p-4 hover:border-emerald-900/40 transition-colors cursor-pointer"
+              className="text-left bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-xl p-4 hover:border-emerald-900/50 transition-colors cursor-pointer"
             >
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-700">
                 Tổng hồ sơ
               </p>
-              <p className="font-serif text-2xl sm:text-3xl font-semibold text-stone-900 mt-1 tabular-nums">
+              <p className="font-serif text-2xl sm:text-3xl font-bold text-stone-950 mt-1 tabular-nums">
                 {quickStats.total}
               </p>
-              <p className="text-[11px] text-stone-500 mt-1">Chính tộc &amp; Dâu / Rể</p>
+              <p className="text-xs font-medium text-stone-700 mt-1">Chính tộc &amp; Dâu / Rể</p>
             </button>
             <button
               type="button"
               onClick={() => onNavigateTab('directory')}
-              className="text-left bg-white border border-[#E7E2D8] rounded-xl p-4 hover:border-emerald-900/40 transition-colors cursor-pointer"
+              className="text-left bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-xl p-4 hover:border-emerald-900/50 transition-colors cursor-pointer"
             >
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-700">
                 Chính tộc hiện tại
               </p>
-              <p className="font-serif text-2xl sm:text-3xl font-semibold text-emerald-900 mt-1 tabular-nums">
+              <p className="font-serif text-2xl sm:text-3xl font-bold text-emerald-900 mt-1 tabular-nums">
                 {quickStats.livingBlood}
               </p>
-              <p className="text-[11px] text-stone-500 mt-1">Con cháu đang sinh sống</p>
+              <p className="text-xs font-medium text-stone-700 mt-1">Con cháu đang sinh sống</p>
             </button>
             <button
               type="button"
               onClick={() => onNavigateTab('tree')}
-              className="text-left bg-white border border-[#E7E2D8] rounded-xl p-4 hover:border-emerald-900/40 transition-colors cursor-pointer"
+              className="text-left bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-xl p-4 hover:border-emerald-900/50 transition-colors cursor-pointer"
             >
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-700">
                 Số đời ghi nhận
               </p>
-              <p className="font-serif text-2xl sm:text-3xl font-semibold text-stone-900 mt-1 tabular-nums">
+              <p className="font-serif text-2xl sm:text-3xl font-bold text-stone-950 mt-1 tabular-nums">
                 {quickStats.generations}
               </p>
-              <p className="text-[11px] text-stone-500 mt-1">Xem cây gia phả 5 đời &amp; toàn họ</p>
+              <p className="text-xs font-medium text-stone-700 mt-1">Xem cây gia phả 5 đời &amp; toàn họ</p>
             </button>
             <button
               type="button"
               onClick={() => onNavigateTab('stats')}
-              className="text-left bg-white border border-[#E7E2D8] rounded-xl p-4 hover:border-emerald-900/40 transition-colors cursor-pointer"
+              className="text-left bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-xl p-4 hover:border-emerald-900/50 transition-colors cursor-pointer"
             >
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-700">
                 Dâu &amp; Rể
               </p>
-              <p className="font-serif text-2xl sm:text-3xl font-semibold text-amber-900 mt-1 tabular-nums">
+              <p className="font-serif text-2xl sm:text-3xl font-bold text-amber-900 mt-1 tabular-nums">
                 {quickStats.inLaws}
               </p>
-              <p className="text-[11px] text-stone-500 mt-1">Xem chi tiết cơ cấu thế hệ</p>
+              <p className="text-xs font-medium text-stone-700 mt-1">Xem chi tiết cơ cấu thế hệ</p>
             </button>
           </section>
         )}
@@ -2067,25 +2067,25 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
           upcomingAlerts.length > 0 && (
             <section
               aria-label="Lịch giỗ sắp tới và mừng thọ"
-              className="w-full bg-white border border-[#E7E2D8] rounded-2xl overflow-hidden"
+              className="w-full bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-2xl overflow-hidden"
             >
-              <div className="px-4 sm:px-5 py-3.5 border-b border-[#EFECE4] flex items-center justify-between gap-2">
+              <div className="px-4 sm:px-5 py-3.5 border-b border-[#E6E1D6] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Bell className="w-4 h-4 text-amber-800" aria-hidden="true" />
-                  <h2 className="font-serif text-base font-semibold text-stone-900">
+                  <h2 className="font-serif text-base font-bold text-stone-950">
                     Ngày giỗ sắp tới &amp; Mừng thọ
                   </h2>
                 </div>
                 <button
                   type="button"
                   onClick={onOpenAlerts}
-                  className="text-xs font-medium text-emerald-900 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  className="text-xs font-semibold text-emerald-900 hover:underline inline-flex items-center gap-1 cursor-pointer"
                 >
                   <span>Mở tất cả thông báo</span>
                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#EFECE4]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E6E1D6]">
                 {upcomingAlerts.slice(0, 4).map((alert) => (
                   <button
                     key={alert.id}
@@ -2096,12 +2096,12 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                     className="text-left px-4 sm:px-5 py-3 hover:bg-[#FAF8F4] transition-colors flex items-center justify-between gap-3 cursor-pointer"
                   >
                     <div className="min-w-0">
-                      <p className="text-sm font-medium text-stone-900 truncate">{alert.title}</p>
+                      <p className="text-sm font-semibold text-stone-950 truncate">{alert.title}</p>
                       {alert.subtitle && (
-                        <p className="text-xs text-stone-500 truncate mt-0.5">{alert.subtitle}</p>
+                        <p className="text-xs font-medium text-stone-700 truncate mt-0.5">{alert.subtitle}</p>
                       )}
                     </div>
-                    <span className="shrink-0 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-950/[0.06] text-amber-900">
+                    <span className="shrink-0 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-950/[0.08] text-amber-950">
                       {alert.badge}
                     </span>
                   </button>
@@ -2114,11 +2114,11 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
         {!isSearching && homeConfig.showChronicleQuote && (
           <section
             aria-label="Trích dẫn Gia huấn và Sử tộc"
-            className="w-full bg-[#F5F2EB] border border-[#E7E2D8] rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
+            className="w-full bg-white/95 border border-[#CFC8B9] shadow-2xs rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
           >
             <div className="space-y-1 min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-900">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-900">
                   {activeQuote.source}
                 </p>
                 {quotePool.length > 1 && (
@@ -2127,13 +2127,13 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                     onClick={() => setQuoteIdx((prev) => (prev + 1) % quotePool.length)}
                     title="Đổi trích dẫn Sử tộc khác"
                     aria-label="Đổi trích dẫn Sử tộc khác"
-                    className="p-1 rounded-full text-stone-400 hover:text-emerald-900 hover:bg-white/80 transition-colors cursor-pointer"
+                    className="p-1 rounded-full text-stone-600 hover:text-emerald-900 hover:bg-stone-100 transition-colors cursor-pointer"
                   >
-                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 )}
               </div>
-              <p className="font-serif italic text-sm sm:text-base text-stone-800 leading-relaxed">
+              <p className="font-serif italic text-sm sm:text-base font-medium text-stone-900 leading-relaxed">
                 “{activeQuote.text}”
               </p>
             </div>
@@ -2141,7 +2141,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               type="button"
               data-testid="home-read-chronicle-btn"
               onClick={() => onNavigateTab('chronicle')}
-              className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white border border-[#DCD6CA] text-xs font-semibold text-emerald-950 hover:border-emerald-900/40 hover:bg-emerald-950/[0.04] cursor-pointer"
+              className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#FAF8F4] border border-[#CFC8B9] text-xs font-semibold text-emerald-950 hover:border-emerald-900/50 hover:bg-emerald-950/[0.06] cursor-pointer"
             >
               <BookOpen className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
               <span>Đọc Sử tộc</span>

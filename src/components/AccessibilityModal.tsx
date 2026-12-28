@@ -2,12 +2,13 @@ import React from 'react';
 import { Eye, RotateCcw, Sparkles, Type, X } from 'lucide-react';
 
 export type A11yFontSize = 'normal' | 'large' | 'xlarge' | 'xxlarge';
-export type A11yContrastMode = 'paper' | 'high' | 'warm';
+export type A11yContrastMode = 'paper' | 'high' | 'warm' | 'dark';
 
 export interface A11yConfig {
   fontSize: A11yFontSize;
   highContrast: boolean;
   contrastMode?: A11yContrastMode;
+  autoDarkMode?: boolean;
   boldText?: boolean;
   relaxedSpacing?: boolean;
   readableFont?: boolean;
@@ -18,6 +19,7 @@ export const DEFAULT_A11Y_CONFIG: A11yConfig = {
   fontSize: 'normal',
   highContrast: false,
   contrastMode: 'paper',
+  autoDarkMode: true,
   boldText: false,
   relaxedSpacing: false,
   readableFont: false,
@@ -31,7 +33,10 @@ export function normalizeA11yConfig(raw?: Partial<A11yConfig> | null): A11yConfi
     ? (raw.fontSize as A11yFontSize)
     : 'normal';
   const contrastMode: A11yContrastMode =
-    raw.contrastMode === 'high' || raw.contrastMode === 'warm' || raw.contrastMode === 'paper'
+    raw.contrastMode === 'high' ||
+    raw.contrastMode === 'warm' ||
+    raw.contrastMode === 'dark' ||
+    raw.contrastMode === 'paper'
       ? raw.contrastMode
       : raw.highContrast
         ? 'high'
@@ -41,6 +46,7 @@ export function normalizeA11yConfig(raw?: Partial<A11yConfig> | null): A11yConfi
     fontSize,
     highContrast: contrastMode === 'high',
     contrastMode,
+    autoDarkMode: raw.autoDarkMode === undefined ? true : Boolean(raw.autoDarkMode),
     boldText: Boolean(raw.boldText),
     relaxedSpacing: Boolean(raw.relaxedSpacing),
     readableFont: Boolean(raw.readableFont),
@@ -53,6 +59,7 @@ export function isA11yModified(config: A11yConfig): boolean {
   return (
     norm.fontSize !== 'normal' ||
     norm.contrastMode !== 'paper' ||
+    norm.autoDarkMode === false ||
     Boolean(norm.boldText) ||
     Boolean(norm.relaxedSpacing) ||
     Boolean(norm.readableFont) ||
@@ -89,10 +96,10 @@ const CONTRAST_OPTIONS: Array<{
   {
     id: 'paper',
     label: 'Giấy Dó',
-    desc: 'Mặc định dịu nhẹ',
+    desc: 'Sáng dịu truyền thống',
     swatchBg: '#FAF8F4',
     swatchText: '#1C1917',
-    swatchBorder: '#D8D1C4',
+    swatchBorder: '#CFC8B9',
   },
   {
     id: 'high',
@@ -105,10 +112,18 @@ const CONTRAST_OPTIONS: Array<{
   {
     id: 'warm',
     label: 'Dịu mắt ấm',
-    desc: 'Giảm chói ban đêm',
+    desc: 'Giảm chói giấy ngà',
     swatchBg: '#F4EBDA',
     swatchText: '#231A10',
     swatchBorder: '#C7B293',
+  },
+  {
+    id: 'dark',
+    label: 'Tối rõ nét',
+    desc: 'Nền than, chữ trắng sáng',
+    swatchBg: '#1C1B18',
+    swatchText: '#FAF7F0',
+    swatchBorder: '#5A5449',
   },
 ];
 
@@ -119,6 +134,14 @@ export const AccessibilityModal: React.FC<AccessibilityModalProps> = ({
 }) => {
   const norm = normalizeA11yConfig(config);
   const contrastMode = norm.contrastMode ?? 'paper';
+  const browserPrefersDark =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const effectivePreviewContrast: A11yContrastMode =
+    contrastMode === 'paper' && norm.autoDarkMode !== false && browserPrefersDark
+      ? 'dark'
+      : contrastMode;
 
   const patchConfig = (patch: Partial<A11yConfig>) => {
     const next = normalizeA11yConfig({ ...norm, ...patch });
@@ -135,35 +158,45 @@ export const AccessibilityModal: React.FC<AccessibilityModalProps> = ({
           : 1;
 
   const previewPalette =
-    contrastMode === 'high'
+    effectivePreviewContrast === 'dark'
       ? {
-          bg: '#FFFFFF',
-          border: '#3F3F46',
-          title: '#09090B',
-          body: '#18181B',
-          meta: '#27272A',
-          badgeBg: '#022C22',
-          badgeText: '#FFFFFF',
+          bg: '#1D1B18',
+          border: '#5A5449',
+          title: '#6EE7B7',
+          body: '#FAF7F0',
+          meta: '#D6CFC2',
+          badgeBg: '#065F46',
+          badgeText: '#ECFDF5',
         }
-      : contrastMode === 'warm'
+      : effectivePreviewContrast === 'high'
         ? {
-            bg: '#FBF5E6',
-            border: '#C7B293',
-            title: '#231A10',
-            body: '#35271A',
-            meta: '#5E4934',
-            badgeBg: '#6B3E1D',
-            badgeText: '#FFFBF2',
-          }
-        : {
-            bg: '#FAF8F4',
-            border: '#DDD6C8',
-            title: '#064E3B',
-            body: '#292524',
-            meta: '#57534E',
-            badgeBg: '#065039',
+            bg: '#FFFFFF',
+            border: '#3F3F46',
+            title: '#09090B',
+            body: '#18181B',
+            meta: '#27272A',
+            badgeBg: '#022C22',
             badgeText: '#FFFFFF',
-          };
+          }
+        : effectivePreviewContrast === 'warm'
+          ? {
+              bg: '#FBF5E6',
+              border: '#C7B293',
+              title: '#231A10',
+              body: '#35271A',
+              meta: '#5E4934',
+              badgeBg: '#6B3E1D',
+              badgeText: '#FFFBF2',
+            }
+          : {
+              bg: '#FAF8F4',
+              border: '#CFC8B9',
+              title: '#064E3B',
+              body: '#1C1917',
+              meta: '#44403C',
+              badgeBg: '#065039',
+              badgeText: '#FFFFFF',
+            };
 
   return (
     <div
@@ -283,9 +316,9 @@ export const AccessibilityModal: React.FC<AccessibilityModalProps> = ({
               <Eye className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
               <span>2. Nền hiển thị &amp; Độ tương phản</span>
             </p>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {CONTRAST_OPTIONS.map((item) => {
-                const active = contrastMode === item.id;
+                const active = effectivePreviewContrast === item.id;
                 return (
                   <button
                     key={item.id}
@@ -295,6 +328,8 @@ export const AccessibilityModal: React.FC<AccessibilityModalProps> = ({
                       patchConfig({
                         contrastMode: item.id,
                         highContrast: item.id === 'high',
+                        // Explicit pick of Giấy Dó while browser is dark switches cleanly to light paper
+                        ...(item.id === 'paper' && browserPrefersDark ? { autoDarkMode: false } : {}),
                       })
                     }
                     className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col gap-1.5 ${
@@ -316,7 +351,7 @@ export const AccessibilityModal: React.FC<AccessibilityModalProps> = ({
                     <span className="text-xs font-semibold text-stone-900 leading-tight">
                       {item.label}
                     </span>
-                    <span className="text-[10.5px] text-stone-500 leading-snug">{item.desc}</span>
+                    <span className="text-[10.5px] text-stone-600 leading-snug">{item.desc}</span>
                   </button>
                 );
               })}
@@ -331,6 +366,13 @@ export const AccessibilityModal: React.FC<AccessibilityModalProps> = ({
             <div className="rounded-xl border border-[#E7E2D8] divide-y divide-[#EFECE4] bg-[#FAF8F4]/50">
               {(
                 [
+                  {
+                    key: 'autoDarkMode' as const,
+                    title: 'Tự động cân tương phản theo Chế độ Tối trình duyệt',
+                    desc: browserPrefersDark
+                      ? 'Trình duyệt đang bật nền tối — tự động dùng bảng màu tối chữ trắng rõ nét thay vì bị tối mờ'
+                      : 'Khi điện thoại hoặc máy tính bật chế độ tối, tự động cân chỉnh chữ sáng rõ dễ đọc',
+                  },
                   {
                     key: 'boldText' as const,
                     title: 'Tăng độ đậm chữ',
@@ -359,12 +401,19 @@ export const AccessibilityModal: React.FC<AccessibilityModalProps> = ({
                 >
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-stone-900">{opt.title}</p>
-                    <p className="text-[11px] text-stone-500 leading-snug mt-0.5">{opt.desc}</p>
+                    <p className="text-[11px] text-stone-600 leading-snug mt-0.5">{opt.desc}</p>
                   </div>
                   <input
                     type="checkbox"
                     checked={Boolean(norm[opt.key])}
-                    onChange={(e) => patchConfig({ [opt.key]: e.target.checked })}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      if (opt.key === 'autoDarkMode' && checked && contrastMode === 'dark') {
+                        patchConfig({ autoDarkMode: true, contrastMode: 'paper' });
+                      } else {
+                        patchConfig({ [opt.key]: checked });
+                      }
+                    }}
                     className="w-5 h-5 accent-emerald-900 shrink-0 cursor-pointer"
                   />
                 </label>

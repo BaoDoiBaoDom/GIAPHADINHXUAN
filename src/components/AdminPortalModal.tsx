@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Camera,
@@ -16,7 +16,9 @@ import {
   LogIn,
   LogOut,
   Plus,
+  RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Tag as TagIcon,
   Trash2,
@@ -82,7 +84,7 @@ import {
 import type { RelativeCreationDraft } from '../utils/relationshipEngine';
 import {
   autoConvertSolarDeathToLunar,
-  computeFatherAutoSuggestions,
+  computeRelativeAutoInference,
   packAcademicAndOccupation,
   packOtherNameAndCourtesy,
   packZaloAndNotes,
@@ -319,6 +321,14 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     editingMember?.motherRelation ?? 'ruot'
   );
   const [autoSuggestNotice, setAutoSuggestNotice] = useState<string | null>(null);
+  const [manualGenOverride, setManualGenOverride] = useState(
+    Boolean(editingMember?.generationOverride)
+  );
+  const [manualBranchTouched, setManualBranchTouched] = useState(false);
+  const [manualBirthOrderTouched, setManualBirthOrderTouched] = useState(
+    Boolean(editingMember?.birthOrder)
+  );
+  const advancedSectionRef = useRef<HTMLDivElement | null>(null);
   const [spouseId, setSpouseId] = useState('');
   const [pendingRemovedMarriageIds, setPendingRemovedMarriageIds] = useState<string[]>([]);
   const [marriageStatus, setMarriageStatus] = useState<MarriageStatus>('married');
@@ -409,10 +419,13 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     setOtherName(unpackedOther.otherName);
     setCourtesyName(unpackedOther.courtesyName);
     setGender(editingMember?.gender ?? 'male');
-    setGeneration(String(editingMember?.generation ?? 5));
+    setGeneration(String(editingMember?.generationOverride ?? editingMember?.generation ?? 1));
     setGenerationOverride(
       editingMember?.generationOverride ? String(editingMember.generationOverride) : ''
     );
+    setManualGenOverride(Boolean(editingMember?.generationOverride));
+    setManualBranchTouched(false);
+    setManualBirthOrderTouched(Boolean(editingMember?.birthOrder));
     setSurnameOverride(editingMember?.surnameOverride ?? '');
     setBranch(editingMember?.branch ?? 'Chi Trưởng');
     setBirthOrder(editingMember?.birthOrder ? String(editingMember.birthOrder) : '');
@@ -485,9 +498,16 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       setGender(initialRelativeDraft.suggestedGender);
       setGeneration(String(initialRelativeDraft.suggestedGeneration));
       setGenerationOverride('');
+      setManualGenOverride(false);
+      setManualBranchTouched(false);
+      setManualBirthOrderTouched(false);
       setSurnameOverride('');
       setBranch(initialRelativeDraft.suggestedBranch || 'Chi Trưởng');
-      setBirthOrder(String(initialRelativeDraft.suggestedBirthOrder || 1));
+      setBirthOrder(
+        initialRelativeDraft.suggestedBirthOrder
+          ? String(initialRelativeDraft.suggestedBirthOrder)
+          : ''
+      );
       setFatherId(initialRelativeDraft.suggestedFatherId ?? '');
       setMotherId(initialRelativeDraft.suggestedMotherId ?? '');
       setFatherRelation('ruot');
@@ -620,22 +640,188 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     return [...base, ...added];
   }, [editingMember, activeMembers, pendingLinkedChildIds, pendingUnlinkedChildIds]);
 
+  const existingPartnerIds = useMemo(() => {
+    if (!editingMember) return [];
+    return existingMemberMarriages.map((mr) =>
+      mr.husbandId === editingMember.id ? mr.wifeId : mr.husbandId
+    );
+  }, [editingMember, existingMemberMarriages]);
+
+  const liveAutoInference = useMemo(
+    () =>
+      computeRelativeAutoInference({
+        fatherId: fatherId || undefined,
+        motherId: motherId || undefined,
+        spouseId: spouseId || undefined,
+        existingSpouseIds: existingPartnerIds,
+        linkedChildIds: currentLinkedChildren.map((c) => c.id),
+        attachAsParentOfId: !editingMember ? initialRelativeDraft?.attachAsParentOfId : undefined,
+        birthYear: birthYear ? Number(birthYear) : undefined,
+        editingMemberId: editingMember?.id,
+        members: activeMembers,
+        marriages,
+        lineageMap,
+      }),
+    [
+      fatherId,
+      motherId,
+      spouseId,
+      existingPartnerIds,
+      currentLinkedChildren,
+      editingMember,
+      initialRelativeDraft,
+      birthYear,
+      activeMembers,
+      marriages,
+      lineageMap,
+    ]
+  );
+
+  const applyAutoInferenceFromLinks = (
+    overrides: {
+      nextFatherId?: string;
+      nextMotherId?: string;
+      nextSpouseId?: string;
+      nextLinkedChildIds?: string[];
+      nextBirthYear?: number;
+    },
+    options?: { silentNotice?: boolean; allowPairedParent?: 'father' | 'mother' }
+  ) => {
+    const resolvedFather =
+      overrides.nextFatherId !== undefined ? overrides.nextFatherId : fatherId;
+    const resolvedMother =
+      overrides.nextMotherId !== undefined ? overrides.nextMotherId : motherId;
+    const resolvedSpouse =
+      overrides.nextSpouseId !== undefined ? overrides.nextSpouseId : spouseId;
+    const resolvedChildren =
+      overrides.nextLinkedChildIds !== undefined
+        ? overrides.nextLinkedChildIds
+        : currentLinkedChildren.map((c) => c.id);
+    const resolvedBirthYear =
+      overrides.nextBirthYear !== undefined
+        ? overrides.nextBirthYear
+        : birthYear
+          ? Number(birthYear)
+          : undefined;
+
+    const inferred = computeRelativeAutoInference({
+      fatherId: resolvedFather || undefined,
+      motherId: resolvedMother || undefined,
+      spouseId: resolvedSpouse || undefined,
+      existingSpouseIds: existingPartnerIds,
+      linkedChildIds: resolvedChildren,
+      attachAsParentOfId: !editingMember ? initialRelativeDraft?.attachAsParentOfId : undefined,
+      birthYear: resolvedBirthYear,
+      editingMemberId: editingMember?.id,
+      members: activeMembers,
+      marriages,
+      lineageMap,
+    });
+
+    const appliedParts: string[] = [];
+    if (!manualGenOverride && inferred.suggestedGeneration !== undefined) {
+      setGeneration(String(inferred.suggestedGeneration));
+      setGenerationOverride('');
+      appliedParts.push(`Đời ${inferred.suggestedGeneration}`);
+    }
+    if (!manualBranchTouched && inferred.suggestedBranch) {
+      setBranch(inferred.suggestedBranch);
+      appliedParts.push(inferred.suggestedBranch);
+    }
+    if (!manualBirthOrderTouched) {
+      if (inferred.suggestedBirthOrder !== undefined) {
+        setBirthOrder(String(inferred.suggestedBirthOrder));
+        appliedParts.push(`Con thứ ${inferred.suggestedBirthOrder}`);
+      } else if (!editingMember && !resolvedFather && !resolvedMother) {
+        setBirthOrder('');
+      }
+    }
+
+    if (
+      options?.allowPairedParent === 'mother' &&
+      inferred.suggestedMotherId &&
+      !resolvedMother &&
+      !quickMotherName.trim()
+    ) {
+      setMotherId(inferred.suggestedMotherId);
+      appliedParts.push(`Mẹ: ${inferred.suggestedMotherName}`);
+    }
+    if (
+      options?.allowPairedParent === 'father' &&
+      inferred.suggestedFatherId &&
+      !resolvedFather &&
+      !quickFatherName.trim()
+    ) {
+      setFatherId(inferred.suggestedFatherId);
+      appliedParts.push(`Cha: ${inferred.suggestedFatherName}`);
+    }
+
+    if (!options?.silentNotice) {
+      if (appliedParts.length > 0 && inferred.sourceDescription) {
+        setAutoSuggestNotice(
+          `Tự nhận diện ${inferred.sourceDescription}: ${appliedParts.join(' · ')}`
+        );
+      } else if (!inferred.hasLinkedSource) {
+        setAutoSuggestNotice(null);
+      }
+    }
+  };
+
+  const handleOpenAdvancedFromCore = () => {
+    setOpenSections((prev) => ({ ...prev, advanced: true }));
+    window.setTimeout(() => {
+      advancedSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+  };
+
+  const handleResetToAutoLineage = () => {
+    setManualGenOverride(false);
+    setManualBranchTouched(false);
+    setGenerationOverride('');
+    if (liveAutoInference.suggestedGeneration !== undefined) {
+      setGeneration(String(liveAutoInference.suggestedGeneration));
+    }
+    if (liveAutoInference.suggestedBranch) {
+      setBranch(liveAutoInference.suggestedBranch);
+    }
+    if (liveAutoInference.hasLinkedSource && liveAutoInference.sourceDescription) {
+      const parts = [
+        liveAutoInference.suggestedGeneration !== undefined
+          ? `Đời ${liveAutoInference.suggestedGeneration}`
+          : null,
+        liveAutoInference.suggestedBranch || null,
+      ].filter(Boolean);
+      setAutoSuggestNotice(
+        `Đã khôi phục tự nhận diện ${liveAutoInference.sourceDescription}: ${parts.join(' · ')}`
+      );
+    } else {
+      setAutoSuggestNotice(null);
+    }
+  };
+
   const handleBirthInputChange = (val: string) => {
     setBirthInput(val);
     const parsed = parseFlexibleDateInput(val);
+    let nextYearNum: number | undefined;
     if (parsed.isFullDate) {
       setBirthDate(parsed.normalizedDate);
       setBirthYear(parsed.year ? String(parsed.year) : '');
+      nextYearNum = parsed.year;
     } else if (/^\d{4}$/.test(val.trim()) && parsed.year) {
       setBirthDate('');
       setBirthYear(String(parsed.year));
+      nextYearNum = parsed.year;
     } else {
       setBirthDate(val.trim());
       if (parsed.year) {
         setBirthYear(String(parsed.year));
+        nextYearNum = parsed.year;
       } else if (!val.trim()) {
         setBirthYear('');
       }
+    }
+    if (!editingMember && !manualBirthOrderTouched && (fatherId || motherId)) {
+      applyAutoInferenceFromLinks({ nextBirthYear: nextYearNum }, { silentNotice: true });
     }
   };
 
@@ -675,24 +861,54 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     if (newFatherId) {
       setQuickFatherOpen(false);
       setQuickFatherName('');
-      const suggestion = computeFatherAutoSuggestions(newFatherId, activeMembers, marriages);
-      if (suggestion) {
-        const appliedParts: string[] = [];
-        setGeneration(String(suggestion.suggestedGeneration));
-        appliedParts.push(`Đời ${suggestion.suggestedGeneration}`);
-        if (suggestion.suggestedBranch) {
-          setBranch(suggestion.suggestedBranch);
-          appliedParts.push(suggestion.suggestedBranch);
-        }
-        if (suggestion.suggestedMotherId && !motherId && !quickMotherName.trim()) {
-          setMotherId(suggestion.suggestedMotherId);
-          appliedParts.push(`Mẹ: ${suggestion.suggestedMotherName}`);
-        }
-        setAutoSuggestNotice(`Đã tự động gợi ý: ${appliedParts.join(' · ')}`);
-      }
-    } else {
-      setAutoSuggestNotice(null);
     }
+    applyAutoInferenceFromLinks(
+      { nextFatherId: newFatherId },
+      { allowPairedParent: newFatherId ? 'mother' : undefined }
+    );
+  };
+
+  const handleSelectMother = (newMotherId: string) => {
+    setMotherId(newMotherId);
+    if (newMotherId) {
+      setQuickMotherOpen(false);
+      setQuickMotherName('');
+    }
+    applyAutoInferenceFromLinks(
+      { nextMotherId: newMotherId },
+      { allowPairedParent: newMotherId && !fatherId ? 'father' : undefined }
+    );
+  };
+
+  const handleSelectSpouse = (newSpouseId: string) => {
+    setSpouseId(newSpouseId);
+    if (newSpouseId) {
+      setQuickSpouseOpen(false);
+      setQuickSpouseName('');
+    }
+    applyAutoInferenceFromLinks({ nextSpouseId: newSpouseId });
+  };
+
+  const handleLinkExistingChild = (cid: string) => {
+    if (!cid) return;
+    setPendingUnlinkedChildIds((prev) => prev.filter((x) => x !== cid));
+    setPendingLinkedChildIds((prev) => (prev.includes(cid) ? prev : [...prev, cid]));
+    const nextChildIds = Array.from(new Set([...currentLinkedChildren.map((c) => c.id), cid]));
+    applyAutoInferenceFromLinks({ nextLinkedChildIds: nextChildIds });
+  };
+
+  const handleUnlinkExistingChild = (childId: string) => {
+    if (pendingLinkedChildIds.includes(childId)) {
+      setPendingLinkedChildIds((prev) => prev.filter((x) => x !== childId));
+    } else {
+      setPendingUnlinkedChildIds((prev) =>
+        prev.includes(childId) ? prev : [...prev, childId]
+      );
+    }
+    const nextChildIds = currentLinkedChildren
+      .map((c) => c.id)
+      .filter((idItem) => idItem !== childId);
+    applyAutoInferenceFromLinks({ nextLinkedChildIds: nextChildIds });
   };
 
   const handleAddQuickChildToQueue = () => {
@@ -852,7 +1068,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       otherName: packedOtherName || undefined,
       gender,
       generation: effectiveGen,
-      generationOverride: generationOverride ? Number(generationOverride) : undefined,
+      generationOverride:
+        manualGenOverride && generationOverride ? Number(generationOverride) : undefined,
       surnameOverride: surnameOverride.trim() || undefined,
       branch: cleanBranch,
       birthOrder: birthOrder ? Number(birthOrder) : undefined,
@@ -965,6 +1182,11 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
         setFullName('');
         setOtherName('');
         setCourtesyName('');
+        setGenerationOverride('');
+        setManualGenOverride(false);
+        setManualBranchTouched(false);
+        setManualBirthOrderTouched(false);
+        setBirthOrder('');
         setBirthInput('');
         setBirthDate('');
         setBirthYear('');
@@ -976,6 +1198,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
         setAutoSuggestNotice(null);
         setAcademicTitle('');
         setOccupation('');
+        setProvince('');
         setCareerHistory('');
         setBiography('');
         setPhotoUrl('');
@@ -1563,16 +1786,14 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
           {/* TAB 2: SMART GROUPED MEMBER & ISOLATED PII EDITOR */}
           {tab === 'member' && (() => {
             const identityExtraCount = [
-              otherName.trim(),
+              birthOrder.trim(),
               courtesyName.trim(),
               academicTitle.trim(),
-              occupation.trim(),
               careerHistory.trim(),
             ].filter(Boolean).length;
             const geoBurialCount = [
               hometown.trim(),
               birthPlace.trim(),
-              province.trim(),
               !isLiving ? burialPlace.trim() : '',
             ].filter(Boolean).length;
             const mediaBioCount = [
@@ -1590,9 +1811,16 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
             ].filter(Boolean).length;
             const advancedCount = [
               id.trim(),
-              generationOverride.trim(),
+              manualGenOverride ? generation.trim() : '',
+              manualBranchTouched ? branch.trim() : '',
               surnameOverride.trim(),
             ].filter(Boolean).length;
+            const displayGenNum = Number(generationOverride || generation) || 1;
+            const displayBranchLabel = branch.trim() || 'Chi Trưởng';
+            const editingLineageBadge =
+              editingMember && !manualGenOverride && lineageMap[editingMember.id]?.doiLabel
+                ? lineageMap[editingMember.id].doiLabel
+                : `Đời ${displayGenNum}`;
 
             const excludeSelf = editingMember ? [editingMember.id] : [];
             const excludeChildPickerIds = [
@@ -1709,11 +1937,13 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
                 {/* TIER 1A: THÔNG TIN CỐT LÕI */}
                 <section className="space-y-3.5 rounded-xl border border-[#E6E1D6] bg-[#FCFBF8] p-4">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-900">
                       1. Thông tin cốt lõi
                     </h4>
-                    <span className="text-[11px] text-stone-500">Bắt buộc: Họ tên, Đời, Chi nhánh</span>
+                    <span className="text-[11px] text-stone-500">
+                      Bắt buộc: Họ tên · Đời &amp; Chi nhánh tự nhận diện theo người liên kết
+                    </span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
@@ -1781,15 +2011,29 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Smart Merged Birth Date / Year */}
-                    <div className="sm:col-span-5 space-y-1">
+                    {/* Row 2: Tên khác/Tên húy, Ngày/Năm sinh, Nghề nghiệp */}
+                    <div className="sm:col-span-4 space-y-1">
+                      <label htmlFor="m-othername" className="block text-xs font-medium text-stone-700">
+                        Tên khác / Tên húy
+                      </label>
+                      <input
+                        id="m-othername"
+                        type="text"
+                        value={otherName}
+                        onChange={(e) => setOtherName(e.target.value)}
+                        placeholder="VD: Tên gọi ở nhà, tên húy..."
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm text-stone-900"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-4 space-y-1">
                       <div className="flex items-center justify-between gap-2">
                         <label htmlFor="m-binput" className="block text-xs font-medium text-stone-700">
                           Ngày / Năm sinh
                         </label>
                         {birthYear && (
                           <span className="text-[11px] font-semibold text-emerald-900 tabular-nums">
-                            Năm sinh: {birthYear}
+                            Năm: {birthYear}
                           </span>
                         )}
                       </div>
@@ -1798,7 +2042,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                         type="text"
                         value={birthInput}
                         onChange={(e) => handleBirthInputChange(e.target.value)}
-                        placeholder="dd/mm/yyyy hoặc chỉ năm (VD: 1982)"
+                        placeholder="dd/mm/yyyy hoặc năm (1982)"
                         className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
                       />
                       {formErrors.birthYear && (
@@ -1806,55 +2050,89 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       )}
                     </div>
 
-                    <div className="sm:col-span-2 space-y-1">
-                      <label htmlFor="m-gen" className="block text-xs font-medium text-stone-700">
-                        Đời thứ *
+                    <div className="sm:col-span-4 space-y-1">
+                      <label htmlFor="m-occ" className="block text-xs font-medium text-stone-700">
+                        Nghề nghiệp
                       </label>
                       <input
-                        id="m-gen"
-                        type="number"
-                        min={1}
-                        max={30}
-                        value={generation}
-                        onChange={(e) => setGeneration(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm tabular-nums"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-3 space-y-1">
-                      <label htmlFor="m-branch" className="block text-xs font-medium text-stone-700">
-                        Chi nhánh *
-                      </label>
-                      <input
-                        id="m-branch"
+                        id="m-occ"
                         type="text"
-                        list="branchSuggestionsList"
-                        value={branch}
-                        onChange={(e) => setBranch(e.target.value)}
-                        placeholder="VD: Chi Trưởng"
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                        value={occupation}
+                        onChange={(e) => setOccupation(e.target.value)}
+                        placeholder="VD: Giáo viên, Bác sĩ, Kinh doanh..."
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm text-stone-900"
                       />
-                      <datalist id="branchSuggestionsList">
-                        {branchSuggestions.map((b) => (
-                          <option key={b} value={b} />
-                        ))}
-                      </datalist>
                     </div>
 
-                    <div className="sm:col-span-2 space-y-1">
-                      <label htmlFor="m-order" className="block text-xs font-medium text-stone-700">
-                        Con thứ
+                    {/* Row 3: Nơi ở hiện nay & Tự nhận diện Đời / Chi nhánh (chuẩn GAS) */}
+                    <div className="sm:col-span-5 space-y-1">
+                      <label htmlFor="m-prov" className="block text-xs font-medium text-stone-700">
+                        Nơi ở hiện nay
                       </label>
                       <input
-                        id="m-order"
-                        type="number"
-                        min={1}
-                        max={30}
-                        value={birthOrder}
-                        onChange={(e) => setBirthOrder(e.target.value)}
-                        placeholder="1"
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm tabular-nums"
+                        id="m-prov"
+                        type="text"
+                        value={province}
+                        onChange={(e) => setProvince(e.target.value)}
+                        placeholder="VD: TP. Hồ Chí Minh, Hà Nội, Nghệ An..."
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm text-stone-900"
                       />
+                    </div>
+
+                    <div className="sm:col-span-7 space-y-1">
+                      <span className="block text-xs font-medium text-stone-700">
+                        Thế hệ &amp; Chi nhánh (tự nhận diện)
+                      </span>
+                      <div
+                        data-testid="auto-lineage-summary"
+                        className={`min-h-[40px] px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2.5 ${
+                          manualGenOverride || manualBranchTouched
+                            ? 'border-amber-900/30 bg-amber-50/70'
+                            : 'border-emerald-900/20 bg-emerald-50/55'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-semibold text-stone-900">
+                            <Sparkles
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                manualGenOverride || manualBranchTouched
+                                  ? 'text-amber-800'
+                                  : 'text-emerald-800'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span className="tabular-nums">
+                              {editingLineageBadge}
+                              {manualGenOverride ? ' (Ghi đè)' : ''}
+                            </span>
+                            <span className="text-stone-400">·</span>
+                            <span className="truncate">{displayBranchLabel}</span>
+                            {birthOrder && (
+                              <>
+                                <span className="text-stone-400">·</span>
+                                <span className="text-stone-700 font-medium tabular-nums">
+                                  Con thứ {birthOrder}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-stone-600 truncate">
+                            {manualGenOverride || manualBranchTouched
+                              ? 'Đang dùng thiết lập chỉnh tay trong Tùy chọn nâng cao'
+                              : liveAutoInference.hasLinkedSource && liveAutoInference.sourceDescription
+                                ? `Tự nhận diện ${liveAutoInference.sourceDescription}`
+                                : 'Tự cập nhật khi gắn Cha, Mẹ, Vợ/Chồng hoặc Con bên dưới'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleOpenAdvancedFromCore}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#D8D1C4] bg-white text-[11px] font-semibold text-stone-700 hover:bg-stone-50 shrink-0 cursor-pointer"
+                        >
+                          <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+                          <span>Chỉnh tay</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -1983,7 +2261,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                             quickCreateLabel="Tạo nhanh Cha"
                             quickCreateActive={quickFatherOpen}
                             onQuickCreateClick={() => {
-                              setFatherId('');
+                              handleSelectFather('');
                               setQuickFatherOpen((prev) => !prev);
                             }}
                           />
@@ -2049,19 +2327,13 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                             placeholder="Tìm Mẹ theo tên, năm sinh..."
                             members={activeMembers}
                             selectedId={motherId}
-                            onSelect={(mid) => {
-                              setMotherId(mid);
-                              if (mid) {
-                                setQuickMotherOpen(false);
-                                setQuickMotherName('');
-                              }
-                            }}
+                            onSelect={handleSelectMother}
                             gender="female"
                             excludeIds={excludeSelf}
                             quickCreateLabel="Tạo nhanh Mẹ"
                             quickCreateActive={quickMotherOpen}
                             onQuickCreateClick={() => {
-                              setMotherId('');
+                              handleSelectMother('');
                               setQuickMotherOpen((prev) => !prev);
                             }}
                           />
@@ -2128,18 +2400,12 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                         placeholder="Tìm Vợ/Chồng trong gia phả..."
                         members={activeMembers}
                         selectedId={spouseId}
-                        onSelect={(sid) => {
-                          setSpouseId(sid);
-                          if (sid) {
-                            setQuickSpouseOpen(false);
-                            setQuickSpouseName('');
-                          }
-                        }}
+                        onSelect={handleSelectSpouse}
                         excludeIds={excludeSelf}
                         quickCreateLabel="Tạo nhanh Vợ/Chồng"
                         quickCreateActive={quickSpouseOpen}
                         onQuickCreateClick={() => {
-                          setSpouseId('');
+                          handleSelectSpouse('');
                           setQuickSpouseOpen((prev) => !prev);
                         }}
                       />
@@ -2263,13 +2529,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                         placeholder="Gắn thêm người con đã có trong phả..."
                         members={activeMembers}
                         selectedId=""
-                        onSelect={(cid) => {
-                          if (!cid) return;
-                          setPendingUnlinkedChildIds((prev) => prev.filter((x) => x !== cid));
-                          setPendingLinkedChildIds((prev) =>
-                            prev.includes(cid) ? prev : [...prev, cid]
-                          );
-                        }}
+                        onSelect={handleLinkExistingChild}
                         excludeIds={excludeChildPickerIds}
                         quickCreateLabel="Tạo nhanh Con"
                         quickCreateActive={quickChildOpen}
@@ -2342,17 +2602,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                               </span>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  if (pendingLinkedChildIds.includes(child.id)) {
-                                    setPendingLinkedChildIds((prev) =>
-                                      prev.filter((x) => x !== child.id)
-                                    );
-                                  } else {
-                                    setPendingUnlinkedChildIds((prev) =>
-                                      prev.includes(child.id) ? prev : [...prev, child.id]
-                                    );
-                                  }
-                                }}
+                                onClick={() => handleUnlinkExistingChild(child.id)}
                                 className="text-rose-700 hover:underline text-[11px] font-medium shrink-0 cursor-pointer"
                               >
                                 Gỡ
@@ -2394,7 +2644,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                     Thông tin bổ sung (nhấn để mở rộng)
                   </p>
 
-                  {/* Accordion A: Danh xưng, Học vị & Nghề nghiệp */}
+                  {/* Accordion A: Con thứ, Tên tự / Pháp danh, Học vị & Quá trình công tác */}
                   <div className="rounded-xl border border-[#E6E1D6] overflow-hidden bg-white">
                     <button
                       type="button"
@@ -2409,7 +2659,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           <ChevronRight className="w-4 h-4 text-stone-500 shrink-0" />
                         )}
                         <span className="text-xs font-semibold text-stone-900 truncate">
-                          Danh xưng, Tên tự / Pháp danh, Học vị &amp; Nghề nghiệp
+                          Con thứ, Tên tự / Pháp danh, Học vị &amp; Công tác
                         </span>
                       </div>
                       <span className="text-[11px] font-medium text-stone-500 shrink-0">
@@ -2417,21 +2667,45 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       </span>
                     </button>
                     {openSections.identityExtra && (
-                      <div className="p-4 pt-2 border-t border-[#EFECE4] grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div className="space-y-1">
-                          <label htmlFor="m-othername" className="block text-xs font-medium text-stone-700">
-                            Tên khác / Tên húy
-                          </label>
+                      <div className="p-4 pt-2 border-t border-[#EFECE4] grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        <div className="sm:col-span-3 space-y-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <label htmlFor="m-order" className="block text-xs font-medium text-stone-700">
+                              Con thứ
+                            </label>
+                            {liveAutoInference.suggestedBirthOrder !== undefined &&
+                              manualBirthOrderTouched && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setManualBirthOrderTouched(false);
+                                    setBirthOrder(String(liveAutoInference.suggestedBirthOrder));
+                                  }}
+                                  className="text-[10px] font-semibold text-emerald-900 hover:underline cursor-pointer"
+                                >
+                                  Tự động ({liveAutoInference.suggestedBirthOrder})
+                                </button>
+                              )}
+                          </div>
                           <input
-                            id="m-othername"
-                            type="text"
-                            value={otherName}
-                            onChange={(e) => setOtherName(e.target.value)}
-                            placeholder="VD: Tên thường gọi ở nhà"
-                            className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                            id="m-order"
+                            type="number"
+                            min={1}
+                            max={30}
+                            value={birthOrder}
+                            onChange={(e) => {
+                              setBirthOrder(e.target.value);
+                              setManualBirthOrderTouched(Boolean(e.target.value.trim()));
+                            }}
+                            placeholder={
+                              liveAutoInference.suggestedBirthOrder
+                                ? `Tự gợi ý: ${liveAutoInference.suggestedBirthOrder}`
+                                : 'VD: 1, 2, 3...'
+                            }
+                            className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm tabular-nums"
                           />
                         </div>
-                        <div className="space-y-1">
+                        <div className="sm:col-span-5 space-y-1">
                           <label htmlFor="m-courtesy" className="block text-xs font-medium text-stone-700">
                             Tên tự / Pháp danh / Thụy hiệu
                           </label>
@@ -2444,7 +2718,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                             className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                           />
                         </div>
-                        <div className="space-y-1">
+                        <div className="sm:col-span-4 space-y-1">
                           <label htmlFor="m-academic" className="block text-xs font-medium text-stone-700">
                             Học vị / Chức danh
                           </label>
@@ -2457,20 +2731,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                             className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                           />
                         </div>
-                        <div className="space-y-1">
-                          <label htmlFor="m-occ" className="block text-xs font-medium text-stone-700">
-                            Nghề nghiệp / Công việc
-                          </label>
-                          <input
-                            id="m-occ"
-                            type="text"
-                            value={occupation}
-                            onChange={(e) => setOccupation(e.target.value)}
-                            placeholder="VD: Giảng viên Đại học"
-                            className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
-                          />
-                        </div>
-                        <div className="sm:col-span-2 space-y-1">
+                        <div className="sm:col-span-12 space-y-1">
                           <label htmlFor="m-career" className="block text-xs font-medium text-stone-700">
                             Quá trình công tác &amp; Khen thưởng
                           </label>
@@ -2486,7 +2747,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                     )}
                   </div>
 
-                  {/* Accordion B: Địa lý, Nơi ở hiện nay & Mộ phần */}
+                  {/* Accordion B: Quê quán gốc, Nơi sinh & Mộ phần */}
                   <div className="rounded-xl border border-[#E6E1D6] overflow-hidden bg-white">
                     <button
                       type="button"
@@ -2501,7 +2762,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           <ChevronRight className="w-4 h-4 text-stone-500 shrink-0" />
                         )}
                         <span className="text-xs font-semibold text-stone-900 truncate">
-                          Quê quán gốc, Nơi sinh, Nơi ở hiện nay {!isLiving ? '& Mộ phần' : ''}
+                          Quê quán gốc, Nơi sinh {!isLiving ? '& Mộ phần' : ''}
                         </span>
                       </div>
                       <span className="text-[11px] font-medium text-stone-500 shrink-0">
@@ -2509,7 +2770,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       </span>
                     </button>
                     {openSections.geoBurial && (
-                      <div className="p-4 pt-2 border-t border-[#EFECE4] grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="p-4 pt-2 border-t border-[#EFECE4] grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <label htmlFor="m-hometown" className="block text-xs font-medium text-stone-700">
                             Quê quán gốc
@@ -2536,21 +2797,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                             className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                           />
                         </div>
-                        <div className="space-y-1">
-                          <label htmlFor="m-prov" className="block text-xs font-medium text-stone-700">
-                            Nơi ở hiện nay (Tỉnh / TP)
-                          </label>
-                          <input
-                            id="m-prov"
-                            type="text"
-                            value={province}
-                            onChange={(e) => setProvince(e.target.value)}
-                            placeholder="VD: TP. Hồ Chí Minh"
-                            className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
-                          />
-                        </div>
                         {!isLiving && (
-                          <div className="sm:col-span-3 space-y-1">
+                          <div className="sm:col-span-2 space-y-1">
                             <label htmlFor="m-burial" className="block text-xs font-medium text-stone-700">
                               Nơi an táng (hỗ trợ kèm link Google Maps hoặc tọa độ GPS)
                             </label>
@@ -2831,8 +3079,12 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                     )}
                   </div>
 
-                  {/* Accordion E: Tùy chọn Nâng cao (Quản trị — Ẩn mã kỹ thuật) */}
-                  <div className="rounded-xl border border-dashed border-[#D8D1C4] overflow-hidden bg-stone-50/60">
+                  {/* Accordion E: Tùy chọn Nâng cao (Hợp nhất Đời, Chi nhánh, Ghi đè & Mã hồ sơ) */}
+                  <div
+                    id="member-advanced-section"
+                    ref={advancedSectionRef}
+                    className="rounded-xl border border-dashed border-[#D8D1C4] overflow-hidden bg-stone-50/60"
+                  >
                     <button
                       type="button"
                       onClick={() => toggleSection('advanced')}
@@ -2846,56 +3098,136 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           <ChevronRight className="w-4 h-4 text-stone-500 shrink-0" />
                         )}
                         <span className="text-xs font-semibold text-stone-700 truncate">
-                          Tùy chọn nâng cao (Mã hồ sơ, Đời ghi đè, Dòng họ ghi đè)
+                          Tùy chọn nâng cao (Chỉnh tay Đời, Chi nhánh, Dòng họ ghi đè &amp; Mã hồ sơ)
                         </span>
                       </div>
                       <span className="text-[11px] text-stone-500 shrink-0">
-                        {advancedCount > 0 ? `${advancedCount} thiết lập` : 'Tự động'}
+                        {advancedCount > 0 ? `${advancedCount} chỉnh tay` : 'Tự động chuẩn GAS'}
                       </span>
                     </button>
                     {openSections.advanced && (
-                      <div className="p-4 pt-2 border-t border-[#E6E1D6] grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white">
-                        <div className="space-y-1">
-                          <label htmlFor="m-id" className="block text-xs font-medium text-stone-700">
-                            Mã hồ sơ (ID — để trống tự tạo)
-                          </label>
-                          <input
-                            id="m-id"
-                            type="text"
-                            value={id}
-                            disabled={Boolean(editingMember)}
-                            onChange={(e) => setId(e.target.value)}
-                            placeholder="VD: DX0377"
-                            className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-xs font-mono disabled:bg-stone-100"
-                          />
+                      <div className="p-4 pt-3 border-t border-[#E6E1D6] space-y-3 bg-white">
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#EFECE4] bg-[#FAF8F4] px-3 py-2 text-[11px] text-stone-600">
+                          <span>
+                            {liveAutoInference.hasLinkedSource && liveAutoInference.sourceDescription ? (
+                              <>
+                                Hệ thống tự nhận diện{' '}
+                                <strong className="text-stone-800">
+                                  {liveAutoInference.sourceDescription}
+                                </strong>
+                                : Đời {liveAutoInference.suggestedGeneration ?? displayGenNum}
+                                {liveAutoInference.suggestedBranch
+                                  ? ` · ${liveAutoInference.suggestedBranch}`
+                                  : ''}
+                                . Chỉ sửa bên dưới khi cần ghi đè ngoại lệ.
+                              </>
+                            ) : (
+                              'Chưa gắn người thân liên kết — bạn có thể chọn Đời và Chi nhánh thủ công tại đây, hoặc gắn Cha/Mẹ/Vợ-Chồng/Con ở mục 2 để tự nhận diện.'
+                            )}
+                          </span>
+                          {(manualGenOverride || manualBranchTouched) &&
+                            liveAutoInference.hasLinkedSource && (
+                              <button
+                                type="button"
+                                onClick={handleResetToAutoLineage}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-900/25 bg-white text-[11px] font-semibold text-emerald-900 hover:bg-emerald-50 shrink-0 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                                <span>Khôi phục tự động</span>
+                              </button>
+                            )}
                         </div>
-                        <div className="space-y-1">
-                          <label htmlFor="m-gen-ov" className="block text-xs font-medium text-stone-700">
-                            Đời ghi đè (DoiGhiDe)
-                          </label>
-                          <input
-                            id="m-gen-ov"
-                            type="number"
-                            min={1}
-                            max={30}
-                            value={generationOverride}
-                            onChange={(e) => setGenerationOverride(e.target.value)}
-                            placeholder="Tùy chọn"
-                            className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-xs"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label htmlFor="m-surname-ov" className="block text-xs font-medium text-stone-700">
-                            Dòng họ ghi đè (DongHoGhiDe)
-                          </label>
-                          <input
-                            id="m-surname-ov"
-                            type="text"
-                            value={surnameOverride}
-                            onChange={(e) => setSurnameOverride(e.target.value)}
-                            placeholder="Dùng cho dâu/rể hoặc nhánh ngoại"
-                            className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-xs"
-                          />
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <label htmlFor="m-gen" className="block text-xs font-medium text-stone-700">
+                                Đời thứ (ghi đè DoiGhiDe khi chỉnh tay)
+                              </label>
+                              <span
+                                className={`text-[10px] font-semibold ${
+                                  manualGenOverride ? 'text-amber-800' : 'text-emerald-800'
+                                }`}
+                              >
+                                {manualGenOverride ? 'Đang ghi đè' : 'Tự nhận diện'}
+                              </span>
+                            </div>
+                            <input
+                              id="m-gen"
+                              type="number"
+                              min={1}
+                              max={30}
+                              value={generation}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setGeneration(val);
+                                setGenerationOverride(val);
+                                setManualGenOverride(Boolean(val.trim()));
+                              }}
+                              className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs tabular-nums"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <label htmlFor="m-branch" className="block text-xs font-medium text-stone-700">
+                                Chi nhánh
+                              </label>
+                              <span
+                                className={`text-[10px] font-semibold ${
+                                  manualBranchTouched ? 'text-amber-800' : 'text-emerald-800'
+                                }`}
+                              >
+                                {manualBranchTouched ? 'Chỉnh tay' : 'Tự nhận diện'}
+                              </span>
+                            </div>
+                            <input
+                              id="m-branch"
+                              type="text"
+                              list="branchSuggestionsList"
+                              value={branch}
+                              onChange={(e) => {
+                                setBranch(e.target.value);
+                                setManualBranchTouched(true);
+                              }}
+                              placeholder="VD: Chi Trưởng"
+                              className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs"
+                            />
+                            <datalist id="branchSuggestionsList">
+                              {branchSuggestions.map((b) => (
+                                <option key={b} value={b} />
+                              ))}
+                            </datalist>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label htmlFor="m-surname-ov" className="block text-xs font-medium text-stone-700">
+                              Dòng họ ghi đè (DongHoGhiDe)
+                            </label>
+                            <input
+                              id="m-surname-ov"
+                              type="text"
+                              value={surnameOverride}
+                              onChange={(e) => setSurnameOverride(e.target.value)}
+                              placeholder="Dùng cho dâu/rể hoặc nhánh ngoại"
+                              className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-xs"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label htmlFor="m-id" className="block text-xs font-medium text-stone-700">
+                              Mã hồ sơ (ID — để trống tự tạo)
+                            </label>
+                            <input
+                              id="m-id"
+                              type="text"
+                              value={id}
+                              disabled={Boolean(editingMember)}
+                              onChange={(e) => setId(e.target.value)}
+                              placeholder="VD: DX0377"
+                              className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-xs font-mono disabled:bg-stone-100"
+                            />
+                          </div>
                         </div>
                       </div>
                     )}

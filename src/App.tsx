@@ -510,7 +510,25 @@ export default function App() {
     [currentUserIdentity, user, isAdmin, effectiveVerifiedMemberId, isManager]
   );
 
-  // Apply full A11y preferences to <html> (4 font sizes, 3 themes, bold, spacing, font-family, motion)
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    setSystemPrefersDark(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', handleChange);
+      return () => mq.removeEventListener('change', handleChange);
+    }
+    mq.addListener(handleChange);
+    return () => mq.removeListener(handleChange);
+  }, []);
+
+  // Apply full A11y preferences to <html> (4 font sizes, 4 themes + auto browser dark mode, bold, spacing, font-family, motion)
   useEffect(() => {
     const norm = normalizeA11yConfig(a11y);
     const root = document.documentElement;
@@ -520,10 +538,36 @@ export default function App() {
       root.setAttribute('data-a11y-font', norm.fontSize);
     }
 
-    if (norm.contrastMode === 'high' || norm.contrastMode === 'warm') {
-      root.setAttribute('data-a11y-contrast', norm.contrastMode);
+    const effectiveContrast =
+      norm.contrastMode === 'paper' && norm.autoDarkMode !== false && systemPrefersDark
+        ? 'dark'
+        : norm.contrastMode ?? 'paper';
+
+    if (effectiveContrast === 'high' || effectiveContrast === 'warm' || effectiveContrast === 'dark') {
+      root.setAttribute('data-a11y-contrast', effectiveContrast);
     } else {
       root.removeAttribute('data-a11y-contrast');
+    }
+
+    // Explicitly declare light-only vs dark color-scheme so PC/mobile browser Auto-Dark never force-inverts paper surfaces
+    const resolvedScheme = effectiveContrast === 'dark' ? 'dark' : 'light only';
+    root.style.colorScheme = resolvedScheme;
+    const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
+    if (colorSchemeMeta) {
+      colorSchemeMeta.setAttribute('content', resolvedScheme);
+    }
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute(
+        'content',
+        effectiveContrast === 'dark'
+          ? '#151412'
+          : effectiveContrast === 'high'
+            ? '#FFFFFF'
+            : effectiveContrast === 'warm'
+              ? '#F4EBDA'
+              : '#FAF8F4'
+      );
     }
 
     if (norm.boldText) {
@@ -555,7 +599,7 @@ export default function App() {
     } catch {
       // ignore storage quota errors
     }
-  }, [a11y]);
+  }, [a11y, systemPrefersDark]);
 
   // Persist public offline caches (NOTE: privatePiiMap is NEVER persisted to localStorage!)
   useEffect(() => {
@@ -2769,7 +2813,7 @@ export default function App() {
   };
 
   const handleCreateRelative = (anchor: Member, role: RelativeCreationRole) => {
-    const draft = buildNewRelativeDraft(anchor, role, members, marriages);
+    const draft = buildNewRelativeDraft(anchor, role, members, marriages, lineageMap);
     setPendingRelativeDraft(draft);
     setAdminModalState({ open: true, tab: 'member', editingMember: null });
   };

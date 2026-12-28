@@ -239,16 +239,16 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   return (
     <div className="min-h-screen flex bg-[#FAF8F4] text-[#1C1917]">
-      {/* Desktop Left Sidebar (Collapsible 248px / 72px rail) */}
+      {/* Desktop Left Sidebar (Collapsible 248px / 72px rail) — z-30 keeps it cleanly above Home background artwork */}
       <aside
         aria-label="Điều hướng ứng dụng"
-        className={`hidden md:flex flex-col shrink-0 sticky top-0 h-screen bg-white border-r border-[#E7E2D8] transition-all duration-200 no-print ${
+        className={`relative z-30 hidden md:flex flex-col shrink-0 sticky top-0 h-screen bg-white border-r border-[#DCD6CA] shadow-[1px_0_12px_rgba(28,25,23,0.04)] transition-all duration-200 no-print ${
           sidebarCollapsed ? 'w-[72px]' : 'w-[248px]'
         }`}
       >
         {/* Brand Header */}
         <div
-          className={`h-14 border-b border-[#EFECE4] flex items-center ${
+          className={`h-14 border-b border-[#E7E2D8] flex items-center ${
             sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'
           }`}
         >
@@ -261,10 +261,10 @@ export const AppShell: React.FC<AppShellProps> = ({
             <ClanEmblem size="sm" />
             {!sidebarCollapsed && (
               <div className="text-left min-w-0">
-                <p className="font-serif text-[16px] font-semibold text-emerald-950 leading-none truncate">
+                <p className="font-serif text-[16px] font-bold text-emerald-950 leading-none truncate">
                   {clanName}
                 </p>
-                <p className="text-[11px] text-stone-400 mt-0.5 truncate">Phiên bản v5.4</p>
+                <p className="text-[11px] font-medium text-stone-600 mt-0.5 truncate">Phiên bản v5.4</p>
               </div>
             )}
           </button>
@@ -274,7 +274,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         <nav className="flex-1 overflow-y-auto py-4 px-2.5 space-y-5">
           <div className="space-y-0.5">
             {!sidebarCollapsed && (
-              <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+              <p className="px-3 pb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-stone-600">
                 Tra cứu &amp; Phả hệ
               </p>
             )}
@@ -289,17 +289,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                   onClick={() => (item.id === 'profile' ? onOpenMyProfile() : onNavigateTab(item.id))}
                   aria-current={active ? 'page' : undefined}
                   title={sidebarCollapsed ? item.label : undefined}
-                  className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
+                  className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13.5px] transition-colors cursor-pointer ${
                     sidebarCollapsed ? 'justify-center px-0' : 'px-3'
                   } ${
                     active
-                      ? 'bg-emerald-950/[0.07] text-emerald-950 font-semibold'
-                      : 'text-stone-600 hover:bg-[#FAF8F4] hover:text-stone-950'
+                      ? 'bg-emerald-950/[0.09] text-emerald-950 font-bold border border-emerald-900/15'
+                      : 'text-stone-800 font-medium hover:bg-[#F4F0E8] hover:text-stone-950'
                   }`}
                 >
                   <Icon
                     className={`w-[18px] h-[18px] shrink-0 ${
-                      active ? 'text-emerald-900' : 'text-stone-400'
+                      active ? 'text-emerald-900' : 'text-stone-600'
                     }`}
                     aria-hidden="true"
                   />
@@ -312,11 +312,11 @@ export const AppShell: React.FC<AppShellProps> = ({
           {heritageNav.length > 0 && (
             <div className="space-y-0.5">
               {!sidebarCollapsed ? (
-                <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                <p className="px-3 pb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-stone-600">
                   Di sản &amp; Sinh hoạt
                 </p>
               ) : (
-                <div className="mx-3 border-t border-[#EFECE4] my-2" />
+                <div className="mx-3 border-t border-[#E7E2D8] my-2" />
               )}
               {heritageNav.map((item) => {
                 const Icon = item.icon;
@@ -329,17 +329,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                     onClick={() => onNavigateTab(item.id)}
                     aria-current={active ? 'page' : undefined}
                     title={sidebarCollapsed ? item.label : undefined}
-                    className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
+                    className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13.5px] transition-colors cursor-pointer ${
                       sidebarCollapsed ? 'justify-center px-0' : 'px-3'
                     } ${
                       active
-                        ? 'bg-emerald-950/[0.07] text-emerald-950 font-semibold'
-                        : 'text-stone-600 hover:bg-[#FAF8F4] hover:text-stone-950'
+                        ? 'bg-emerald-950/[0.09] text-emerald-950 font-bold border border-emerald-900/15'
+                        : 'text-stone-800 font-medium hover:bg-[#F4F0E8] hover:text-stone-950'
                     }`}
                   >
                     <Icon
                       className={`w-[18px] h-[18px] shrink-0 ${
-                        active ? 'text-emerald-900' : 'text-stone-400'
+                        active ? 'text-emerald-900' : 'text-stone-600'
                       }`}
                       aria-hidden="true"
                     />
@@ -353,11 +353,11 @@ export const AppShell: React.FC<AppShellProps> = ({
           {communityToolsNav.length > 0 && (
             <div className="space-y-0.5">
               {!sidebarCollapsed ? (
-                <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                <p className="px-3 pb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-stone-600">
                   Cộng đồng &amp; Tiện ích
                 </p>
               ) : (
-                <div className="mx-3 border-t border-[#EFECE4] my-2" />
+                <div className="mx-3 border-t border-[#E7E2D8] my-2" />
               )}
               {communityToolsNav.map((item) => {
                 const Icon = item.icon;
@@ -371,17 +371,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                     onClick={() => onNavigateTab(item.id)}
                     aria-current={active ? 'page' : undefined}
                     title={sidebarCollapsed ? item.label : undefined}
-                    className={`relative w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
+                    className={`relative w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13.5px] transition-colors cursor-pointer ${
                       sidebarCollapsed ? 'justify-center px-0' : 'px-3'
                     } ${
                       active
-                        ? 'bg-emerald-950/[0.07] text-emerald-950 font-semibold'
-                        : 'text-stone-600 hover:bg-[#FAF8F4] hover:text-stone-950'
+                        ? 'bg-emerald-950/[0.09] text-emerald-950 font-bold border border-emerald-900/15'
+                        : 'text-stone-800 font-medium hover:bg-[#F4F0E8] hover:text-stone-950'
                     }`}
                   >
                     <Icon
                       className={`w-[18px] h-[18px] shrink-0 ${
-                        active ? 'text-emerald-900' : 'text-stone-400'
+                        active ? 'text-emerald-900' : 'text-stone-600'
                       }`}
                       aria-hidden="true"
                     />
@@ -407,17 +407,17 @@ export const AppShell: React.FC<AppShellProps> = ({
         </nav>
 
         {/* Sidebar Footer: Admin + Live GAS Backup Link + Collapse Toggle (No Classic v4) */}
-        <div className="p-2.5 border-t border-[#EFECE4] space-y-1">
+        <div className="p-2.5 border-t border-[#E7E2D8] space-y-1">
           <button
             type="button"
             onClick={onOpenAdmin}
             data-testid="sidebar-admin-btn"
             title={sidebarCollapsed ? 'Quản trị & Phân quyền' : undefined}
-            className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13px] font-medium text-stone-600 hover:bg-[#FAF8F4] hover:text-stone-950 transition-colors cursor-pointer ${
+            className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13.5px] font-medium text-stone-800 hover:bg-[#F4F0E8] hover:text-stone-950 transition-colors cursor-pointer ${
               sidebarCollapsed ? 'justify-center px-0' : 'px-3'
             }`}
           >
-            <Settings className="w-[18px] h-[18px] text-stone-400 shrink-0" aria-hidden="true" />
+            <Settings className="w-[18px] h-[18px] text-stone-600 shrink-0" aria-hidden="true" />
             {!sidebarCollapsed && (
               <span className="truncate">
                 {canManage ? 'Quản trị & Phân quyền' : 'Tài khoản & Dữ liệu'}
@@ -432,7 +432,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               rel="noopener noreferrer"
               data-testid="open-legacy-gas-link"
               title="Mở trực tiếp Bản cũ đang chạy dự phòng trên Google Apps Script"
-              className={`w-full min-h-[36px] flex items-center gap-3 rounded-xl text-xs font-medium text-emerald-900 hover:bg-emerald-50 hover:text-emerald-950 transition-colors cursor-pointer ${
+              className={`w-full min-h-[36px] flex items-center gap-3 rounded-xl text-xs font-semibold text-emerald-900 hover:bg-emerald-50 hover:text-emerald-950 transition-colors cursor-pointer ${
                 sidebarCollapsed ? 'justify-center px-0' : 'px-3'
               }`}
             >
@@ -445,7 +445,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             type="button"
             onClick={onToggleSidebar}
             aria-label={sidebarCollapsed ? 'Mở rộng thanh bên trái' : 'Thu gọn thanh bên trái'}
-            className={`w-full min-h-[36px] flex items-center gap-3 rounded-xl text-xs text-stone-400 hover:text-stone-700 hover:bg-[#FAF8F4] transition-colors cursor-pointer ${
+            className={`w-full min-h-[36px] flex items-center gap-3 rounded-xl text-xs font-medium text-stone-600 hover:text-stone-950 hover:bg-[#F4F0E8] transition-colors cursor-pointer ${
               sidebarCollapsed ? 'justify-center px-0' : 'px-3'
             }`}
           >
@@ -464,7 +464,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
         {/* Single-Tier Top Header Bar with iOS Dynamic Island / Notch Safe-Area Clearance */}
-        <header className="a11y-chrome-clamp sticky top-0 z-30 pt-safe px-safe bg-[#FAF8F4]/95 backdrop-blur-md border-b border-[#E7E2D8] no-print">
+        <header className="a11y-chrome-clamp sticky top-0 z-40 pt-safe px-safe bg-[#FAF8F4]/98 backdrop-blur-md border-b border-[#DCD6CA] no-print">
           <div className="min-h-[52px] md:min-h-[56px] px-3 sm:px-5 py-1.5 flex items-center justify-between gap-2">
             {/* Left: Mobile Brand / Active Page Label or Desktop Contextual Page Title */}
             <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -852,7 +852,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }}
                 aria-current={active ? 'page' : undefined}
                 className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] cursor-pointer ${
-                  active ? 'text-emerald-950 font-semibold' : 'text-stone-500'
+                  active ? 'text-emerald-950 font-bold' : 'text-stone-700 font-medium'
                 }`}
               >
                 {active && (

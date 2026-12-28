@@ -1,4 +1,4 @@
-import type { Gender, Marriage, Member } from '../types/genealogy';
+import type { Gender, LineageInfo, Marriage, Member } from '../types/genealogy';
 import { convertSolar2Lunar } from './lunar';
 import { normalizeVietnamese } from './genealogy';
 import { LIMITS } from './validation';
@@ -222,7 +222,7 @@ export function packZaloAndNotes(zalo: string, notes: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Smart Father auto-suggestion (Đời, Chi nhánh, và Mẹ nếu Cha chỉ có 1 vợ)
+// Smart GAS-aligned Auto-Inference (Đời, Chi nhánh, Con thứ, Cha/Mẹ đồng cặp)
 // ---------------------------------------------------------------------------
 
 export interface FatherAutoSuggestion {
@@ -232,55 +232,317 @@ export interface FatherAutoSuggestion {
   suggestedMotherName?: string;
 }
 
-export function computeFatherAutoSuggestions(
-  fatherId: string,
-  members: Member[],
+export interface RelativeAutoInferenceInput {
+  fatherId?: string;
+  motherId?: string;
+  spouseId?: string;
+  existingSpouseIds?: string[];
+  linkedChildIds?: string[];
+  attachAsParentOfId?: string;
+  birthYear?: number;
+  editingMemberId?: string;
+  members: Member[];
+  marriages: Marriage[];
+  lineageMap?: Record<string, LineageInfo>;
+}
+
+export interface RelativeAutoInferenceResult {
+  hasLinkedSource: boolean;
+  suggestedGeneration?: number;
+  suggestedBranch?: string;
+  sourceRole?: 'father' | 'mother' | 'spouse' | 'child';
+  sourceMemberId?: string;
+  sourceMemberName?: string;
+  sourceDescription?: string;
+  suggestedMotherId?: string;
+  suggestedMotherName?: string;
+  suggestedFatherId?: string;
+  suggestedFatherName?: string;
+  suggestedBirthOrder?: number;
+  siblingCount: number;
+}
+
+function clampGeneration(val: number): number {
+  return Math.min(30, Math.max(1, Math.round(val)));
+}
+
+export function resolveEffectiveMemberGeneration(
+  member: Member,
+  lineageMap?: Record<string, LineageInfo>
+): number {
+  const lin = lineageMap?.[member.id];
+  const candidate =
+    lin?.effectiveDoi ??
+    lin?.doi ??
+    (member.generationOverride && member.generationOverride > 0
+      ? member.generationOverride
+      : undefined) ??
+    (member.generation > 0 ? member.generation : undefined) ??
+    1;
+  return clampGeneration(candidate);
+}
+
+export function resolveEffectiveMemberBranch(
+  member: Member,
+  lineageMap?: Record<string, LineageInfo>
+): string {
+  const direct = (member.branch ?? '').trim();
+  if (direct) return direct;
+  const clanName = (lineageMap?.[member.id]?.dongHoName ?? '').trim();
+  if (clanName) return clanName;
+  return '';
+}
+
+function getUniqueSpouseByGender(
+  member: Member,
+  targetGender: Gender,
+  activeById: Map<string, Member>,
   marriages: Marriage[]
-): FatherAutoSuggestion | null {
-  if (!fatherId) return null;
-  const activeById = new Map<string, Member>();
-  for (const m of members) {
-    if (!m.isDeleted) activeById.set(m.id, m);
-  }
-  const father = activeById.get(fatherId);
-  if (!father) return null;
-
-  const baseGen = father.generationOverride || father.generation || 1;
-  const suggestedGeneration = Math.min(30, Math.max(1, baseGen + 1));
-  const suggestedBranch = (father.branch ?? '').trim();
-
-  // Gather unique active female spouses of this father
+): Member | undefined {
   const spouseIdSet = new Set<string>();
-  for (const sid of father.spouseIds ?? []) {
+  for (const sid of member.spouseIds ?? []) {
     const sp = activeById.get(sid);
-    if (sp && sp.gender === 'female') spouseIdSet.add(sp.id);
+    if (sp && sp.gender === targetGender) spouseIdSet.add(sp.id);
   }
   for (const mr of marriages) {
-    if (mr.husbandId === father.id && activeById.has(mr.wifeId)) {
+    if (mr.husbandId === member.id && activeById.has(mr.wifeId)) {
       const sp = activeById.get(mr.wifeId)!;
-      if (sp.gender === 'female') spouseIdSet.add(sp.id);
-    } else if (mr.wifeId === father.id && activeById.has(mr.husbandId)) {
+      if (sp.gender === targetGender) spouseIdSet.add(sp.id);
+    } else if (mr.wifeId === member.id && activeById.has(mr.husbandId)) {
       const sp = activeById.get(mr.husbandId)!;
-      if (sp.gender === 'female') spouseIdSet.add(sp.id);
+      if (sp.gender === targetGender) spouseIdSet.add(sp.id);
+    }
+  }
+  if (spouseIdSet.size !== 1) return undefined;
+  return activeById.get(Array.from(spouseIdSet)[0]);
+}
+
+function extractSortableBirthYear(member: Member): number | undefined {
+  if (
+    typeof member.birthYear === 'number' &&
+    Number.isInteger(member.birthYear) &&
+    member.birthYear >= 1500 &&
+    member.birthYear <= 2150
+  ) {
+    return member.birthYear;
+  }
+  const parsed = parseFlexibleDateInput(member.birthDate ?? '');
+  return parsed.year;
+}
+
+/**
+ * Auto-detects `Con thứ` (`birthOrder`) from existing siblings sharing the same
+ * Father or Mother. When a valid `birthYear` is given and siblings have known
+ * birth years, computes the chronological birth rank; otherwise returns next rank.
+ */
+export function computeSuggestedBirthOrder(options: {
+  fatherId?: string;
+  motherId?: string;
+  birthYear?: number;
+  editingMemberId?: string;
+  members: Member[];
+}): { suggestedBirthOrder?: number; siblingCount: number } {
+  const { fatherId, motherId, birthYear, editingMemberId, members } = options;
+  if (!fatherId && !motherId) {
+    return { suggestedBirthOrder: undefined, siblingCount: 0 };
+  }
+
+  const siblings = members.filter((m) => {
+    if (m.isDeleted) return false;
+    if (editingMemberId && m.id === editingMemberId) return false;
+    const sameFather = Boolean(fatherId && m.fatherId === fatherId);
+    const sameMother = Boolean(motherId && m.motherId === motherId);
+    return sameFather || sameMother;
+  });
+
+  if (siblings.length === 0) {
+    return { suggestedBirthOrder: 1, siblingCount: 0 };
+  }
+
+  const validBirthYear =
+    typeof birthYear === 'number' &&
+    Number.isInteger(birthYear) &&
+    birthYear >= 1500 &&
+    birthYear <= 2150
+      ? birthYear
+      : undefined;
+
+  if (validBirthYear !== undefined) {
+    const siblingYears = siblings.map((s) => extractSortableBirthYear(s));
+    if (siblingYears.every((y): y is number => y !== undefined)) {
+      const olderCount = siblingYears.filter((y) => y < validBirthYear).length;
+      return {
+        suggestedBirthOrder: Math.min(30, olderCount + 1),
+        siblingCount: siblings.length,
+      };
     }
   }
 
-  let suggestedMotherId: string | undefined;
-  let suggestedMotherName: string | undefined;
-  if (spouseIdSet.size === 1) {
-    const onlyMotherId = Array.from(spouseIdSet)[0];
-    const mother = activeById.get(onlyMotherId);
-    if (mother) {
-      suggestedMotherId = mother.id;
-      suggestedMotherName = mother.fullName;
+  const maxOrder = siblings.reduce(
+    (max, s) => Math.max(max, typeof s.birthOrder === 'number' && s.birthOrder > 0 ? s.birthOrder : 0),
+    0
+  );
+  return {
+    suggestedBirthOrder: Math.min(30, Math.max(siblings.length, maxOrder) + 1),
+    siblingCount: siblings.length,
+  };
+}
+
+/**
+ * Unified GAS-parity auto-inference engine:
+ * Priority: Father (+1) -> Mother (+1) -> Spouse (same gen) -> Linked Children (-1).
+ * Infers generation, branch, paired parent (if unique spouse), and sibling birth order.
+ */
+export function computeRelativeAutoInference(
+  input: RelativeAutoInferenceInput
+): RelativeAutoInferenceResult {
+  const activeById = new Map<string, Member>();
+  for (const m of input.members) {
+    if (!m.isDeleted) activeById.set(m.id, m);
+  }
+
+  const father = input.fatherId ? activeById.get(input.fatherId) : undefined;
+  const mother = input.motherId ? activeById.get(input.motherId) : undefined;
+  const spouseCandidateId =
+    input.spouseId ||
+    (input.existingSpouseIds ?? []).find((sid) => activeById.has(sid));
+  const spouse = spouseCandidateId ? activeById.get(spouseCandidateId) : undefined;
+
+  const childIdSet = new Set<string>();
+  if (input.attachAsParentOfId && activeById.has(input.attachAsParentOfId)) {
+    childIdSet.add(input.attachAsParentOfId);
+  }
+  for (const cid of input.linkedChildIds ?? []) {
+    if (activeById.has(cid)) childIdSet.add(cid);
+  }
+  const linkedChildren = Array.from(childIdSet)
+    .map((cid) => activeById.get(cid)!)
+    .filter(Boolean);
+
+  const birthOrderInfo = computeSuggestedBirthOrder({
+    fatherId: father?.id,
+    motherId: mother?.id,
+    birthYear: input.birthYear,
+    editingMemberId: input.editingMemberId,
+    members: input.members,
+  });
+
+  // Auto-suggest paired spouse when only Father or only Mother is chosen
+  const suggestedMother = father
+    ? getUniqueSpouseByGender(father, 'female', activeById, input.marriages)
+    : undefined;
+  const suggestedFather = !father && mother
+    ? getUniqueSpouseByGender(mother, 'male', activeById, input.marriages)
+    : undefined;
+
+  if (father) {
+    const fGen = resolveEffectiveMemberGeneration(father, input.lineageMap);
+    const fBranch =
+      resolveEffectiveMemberBranch(father, input.lineageMap) ||
+      (mother ? resolveEffectiveMemberBranch(mother, input.lineageMap) : '');
+    return {
+      hasLinkedSource: true,
+      suggestedGeneration: clampGeneration(fGen + 1),
+      suggestedBranch: fBranch || undefined,
+      sourceRole: 'father',
+      sourceMemberId: father.id,
+      sourceMemberName: father.fullName,
+      sourceDescription: `theo Cha (${father.fullName})`,
+      suggestedMotherId: suggestedMother?.id,
+      suggestedMotherName: suggestedMother?.fullName,
+      suggestedBirthOrder: birthOrderInfo.suggestedBirthOrder,
+      siblingCount: birthOrderInfo.siblingCount,
+    };
+  }
+
+  if (mother) {
+    const mGen = resolveEffectiveMemberGeneration(mother, input.lineageMap);
+    const mBranch = resolveEffectiveMemberBranch(mother, input.lineageMap);
+    return {
+      hasLinkedSource: true,
+      suggestedGeneration: clampGeneration(mGen + 1),
+      suggestedBranch: mBranch || undefined,
+      sourceRole: 'mother',
+      sourceMemberId: mother.id,
+      sourceMemberName: mother.fullName,
+      sourceDescription: `theo Mẹ (${mother.fullName})`,
+      suggestedFatherId: suggestedFather?.id,
+      suggestedFatherName: suggestedFather?.fullName,
+      suggestedBirthOrder: birthOrderInfo.suggestedBirthOrder,
+      siblingCount: birthOrderInfo.siblingCount,
+    };
+  }
+
+  if (spouse) {
+    const sGen = resolveEffectiveMemberGeneration(spouse, input.lineageMap);
+    const sBranch = resolveEffectiveMemberBranch(spouse, input.lineageMap);
+    return {
+      hasLinkedSource: true,
+      suggestedGeneration: clampGeneration(sGen),
+      suggestedBranch: sBranch || undefined,
+      sourceRole: 'spouse',
+      sourceMemberId: spouse.id,
+      sourceMemberName: spouse.fullName,
+      sourceDescription: `theo Vợ/Chồng (${spouse.fullName})`,
+      suggestedBirthOrder: birthOrderInfo.suggestedBirthOrder,
+      siblingCount: birthOrderInfo.siblingCount,
+    };
+  }
+
+  if (linkedChildren.length > 0) {
+    let minChildGen = 30;
+    let firstChildWithBranch: Member | undefined;
+    for (const ch of linkedChildren) {
+      const cGen = resolveEffectiveMemberGeneration(ch, input.lineageMap);
+      if (cGen < minChildGen) minChildGen = cGen;
+      if (!firstChildWithBranch && resolveEffectiveMemberBranch(ch, input.lineageMap)) {
+        firstChildWithBranch = ch;
+      }
     }
+    const anchorChild = linkedChildren[0];
+    const cBranch = firstChildWithBranch
+      ? resolveEffectiveMemberBranch(firstChildWithBranch, input.lineageMap)
+      : '';
+    return {
+      hasLinkedSource: true,
+      suggestedGeneration: clampGeneration(minChildGen - 1),
+      suggestedBranch: cBranch || undefined,
+      sourceRole: 'child',
+      sourceMemberId: anchorChild.id,
+      sourceMemberName: anchorChild.fullName,
+      sourceDescription: `theo Con (${anchorChild.fullName})`,
+      suggestedBirthOrder: birthOrderInfo.suggestedBirthOrder,
+      siblingCount: birthOrderInfo.siblingCount,
+    };
   }
 
   return {
-    suggestedGeneration,
-    suggestedBranch,
-    suggestedMotherId,
-    suggestedMotherName,
+    hasLinkedSource: false,
+    suggestedBirthOrder: birthOrderInfo.suggestedBirthOrder,
+    siblingCount: birthOrderInfo.siblingCount,
+  };
+}
+
+export function computeFatherAutoSuggestions(
+  fatherId: string,
+  members: Member[],
+  marriages: Marriage[],
+  lineageMap?: Record<string, LineageInfo>
+): FatherAutoSuggestion | null {
+  if (!fatherId) return null;
+  const inferred = computeRelativeAutoInference({
+    fatherId,
+    members,
+    marriages,
+    lineageMap,
+  });
+  if (!inferred.hasLinkedSource || inferred.sourceRole !== 'father') return null;
+
+  return {
+    suggestedGeneration: inferred.suggestedGeneration ?? 1,
+    suggestedBranch: inferred.suggestedBranch ?? '',
+    suggestedMotherId: inferred.suggestedMotherId,
+    suggestedMotherName: inferred.suggestedMotherName,
   };
 }
 

@@ -17,6 +17,7 @@ import {
   Send,
   Settings2,
   ShieldCheck,
+  Smile,
   SquarePen,
   Trash2,
   UserCheck,
@@ -54,7 +55,9 @@ import {
   type ResolvedUserIdentity,
 } from '../utils/rbacTools';
 import { normalizeTextVi } from '../utils/lineage';
+import { formatMessagePreview, isEmojiOnlyMessage } from '../utils/emojiStickers';
 import { ClanEmblem } from './ClanEmblem';
+import { ChatRichMessageBubble, EmojiStickerPicker } from './EmojiStickerPicker';
 import { MemberAvatar } from './MemberAvatar';
 
 interface CommunityHubViewProps {
@@ -332,6 +335,35 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   const [replyDraft, setReplyDraft] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
 
+  // Zalo-style Emoji & Heritage Sticker Picker state (shared across all 3 chat composers)
+  const [emojiPickerTarget, setEmojiPickerTarget] = useState<null | 'group' | 'thread' | 'dm_draft'>(null);
+  const groupTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const dmDraftTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const insertEmojiIntoDraft = (
+    emoji: string,
+    currentVal: string,
+    setVal: React.Dispatch<React.SetStateAction<string>>,
+    ref: React.RefObject<HTMLTextAreaElement | null>,
+    maxLen: number
+  ) => {
+    const el = ref.current;
+    if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const next = (currentVal.slice(0, start) + emoji + currentVal.slice(end)).slice(0, maxLen);
+      setVal(next);
+      requestAnimationFrame(() => {
+        el.focus();
+        const pos = Math.min(next.length, start + emoji.length);
+        el.setSelectionRange(pos, pos);
+      });
+    } else {
+      setVal((prev) => (prev + emoji).slice(0, maxLen));
+    }
+  };
+
   // New Private Message Modal / Registered Account Picker
   const [composeModalOpen, setComposeModalOpen] = useState(false);
   const [composeTab, setComposeTab] = useState<'dm' | 'bqt'>('dm');
@@ -606,6 +638,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   const openConversation = (next: ActiveConversation) => {
     setActiveConv(next);
     setMobileShowChat(true);
+    setEmojiPickerTarget(null);
     setGroupToast(null);
     setInboxNotice(null);
     if (next.kind === 'thread') {
@@ -640,11 +673,12 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     }
   };
 
-  // Send first message in a brand-new 1-on-1 DM conversation
-  const handleSendFirstDmMessage = async (e?: React.FormEvent) => {
+  // Send first message in a brand-new 1-on-1 DM conversation (supports instant 1-tap sticker)
+  const handleSendFirstDmMessage = async (e?: React.FormEvent, overrideContent?: string) => {
     if (e) e.preventDefault();
     if (activeConv.kind !== 'dm_draft' || !isSignedIn) return;
-    const clean = sanitizeMessageText(replyDraft, 1000);
+    const rawInput = overrideContent ?? replyDraft;
+    const clean = sanitizeMessageText(rawInput, 1000);
     if (clean.length < 1) return;
     const target = activeConv.contact;
     setSendingReply(true);
@@ -656,13 +690,15 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
         toName: target.displayName,
         toMemberId: target.memberId,
       });
+      const codePointLen = Array.from(clean).length;
       const createdId = await onCreateInboxThread({
         senderName: defaultMemberName || 'Thành viên',
         contactInfo: dmContactInfo,
         subject: `Nhắn riêng với ${target.displayName}`,
-        message: clean.length >= 4 ? clean : `${clean}   `,
+        message: codePointLen >= 4 ? clean : `${clean}${' '.repeat(4 - codePointLen)}`,
       });
-      setReplyDraft('');
+      if (!overrideContent) setReplyDraft('');
+      setEmojiPickerTarget(null);
       if (typeof createdId === 'string' && createdId) {
         openConversation({ kind: 'thread', threadId: createdId });
       }
@@ -671,8 +707,8 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     }
   };
 
-  // Submit group chat message
-  const handleSendGroupMessage = async (e?: React.FormEvent) => {
+  // Submit group chat message (supports instant 1-tap sticker & 1-emoji messages)
+  const handleSendGroupMessage = async (e?: React.FormEvent, overrideContent?: string) => {
     if (e) e.preventDefault();
     setGroupToast(null);
 
@@ -687,8 +723,11 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     const senderName = isSignedIn
       ? defaultMemberName || 'Thành viên'
       : sanitizeMessageText(guestName, 80) || 'Khách thăm';
-    const content = sanitizeMessageText(groupDraft, maxMsgLen);
-    if (content.length < 2) return;
+    const rawContent = sanitizeMessageText(overrideContent ?? groupDraft, maxMsgLen);
+    const isShortEmoji = isEmojiOnlyMessage(rawContent);
+    if (rawContent.length < 2 && !isShortEmoji) return;
+    // Pad single-codepoint emoji with 1 space to satisfy Firestore rule content.size() >= 2
+    const content = Array.from(rawContent).length < 2 ? `${rawContent} ` : rawContent;
 
     if (!isSignedIn && cooldownMs > 0) {
       const cd = checkGuestCooldown('chat', cooldownMs);
@@ -709,7 +748,8 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
         isPinned: canManage && pinNewMsg,
       });
       if (!isSignedIn) markGuestPostTimestamp('chat');
-      setGroupDraft('');
+      if (!overrideContent) setGroupDraft('');
+      setEmojiPickerTarget(null);
       setPinNewMsg(false);
       setEditingGuestName(false);
       if (!isSignedIn) {
@@ -809,16 +849,19 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     }
   };
 
-  // Send reply inside an active private thread
-  const handleSendThreadReply = async (e?: React.FormEvent) => {
+  // Send reply inside an active private thread (supports instant 1-tap sticker & 1-emoji replies)
+  const handleSendThreadReply = async (e?: React.FormEvent, overrideContent?: string) => {
     if (e) e.preventDefault();
     if (!activeThread) return;
-    const clean = sanitizeMessageText(replyDraft, 500);
-    if (clean.length < 2) return;
+    const rawClean = sanitizeMessageText(overrideContent ?? replyDraft, 500);
+    const isShortEmoji = isEmojiOnlyMessage(rawClean);
+    if (rawClean.length < 2 && !isShortEmoji) return;
+    const clean = Array.from(rawClean).length < 2 ? `${rawClean} ` : rawClean;
     setSendingReply(true);
     try {
       await onReplyInboxThread(activeThread.id, clean);
-      setReplyDraft('');
+      if (!overrideContent) setReplyDraft('');
+      setEmojiPickerTarget(null);
     } finally {
       setSendingReply(false);
     }
@@ -1131,7 +1174,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                         <span className="text-stone-700 font-medium">
                           {getShortFirstName(latestGroupMessage.senderName)}:
                         </span>{' '}
-                        {latestGroupMessage.content}
+                        {formatMessagePreview(latestGroupMessage.content)}
                       </>
                     ) : (
                       'Không gian trò chuyện & lưu bút chung cả họ'
@@ -1257,7 +1300,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                         isUnread ? 'font-semibold text-stone-900' : 'text-stone-500'
                       }`}
                     >
-                      {previewSender}: {previewText}
+                      {previewSender}: {formatMessagePreview(previewText)}
                     </p>
                   </div>
                 </button>
@@ -1419,14 +1462,17 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                         Thông báo ghim ({pinnedGroupMessages.length}):{' '}
                       </span>
                       <span className="text-stone-700">
-                        {pinnedExpanded
-                          ? pinnedGroupMessages[0].content
-                          : pinnedGroupMessages[0].content.slice(0, 110) +
-                            (pinnedGroupMessages[0].content.length > 110 ? '…' : '')}
+                        {(() => {
+                          const preview = formatMessagePreview(pinnedGroupMessages[0].content);
+                          return pinnedExpanded
+                            ? preview
+                            : preview.slice(0, 110) + (preview.length > 110 ? '…' : '');
+                        })()}
                       </span>
                     </div>
                   </div>
-                  {(pinnedGroupMessages.length > 1 || pinnedGroupMessages[0].content.length > 110) && (
+                  {(pinnedGroupMessages.length > 1 ||
+                    formatMessagePreview(pinnedGroupMessages[0].content).length > 110) && (
                     <button
                       type="button"
                       onClick={() => setPinnedExpanded((v) => !v)}
@@ -1446,7 +1492,8 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                   <div className="mt-2 pt-2 border-t border-[#F2EFE9] space-y-1.5 pl-5">
                     {pinnedGroupMessages.slice(1).map((pm) => (
                       <p key={pm.id} className="text-xs text-stone-700">
-                        <strong className="text-stone-900">{pm.senderName}:</strong> {pm.content}
+                        <strong className="text-stone-900">{pm.senderName}:</strong>{' '}
+                        {formatMessagePreview(pm.content)}
                       </p>
                     ))}
                   </div>
@@ -1551,30 +1598,25 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                             </div>
                           )}
 
-                          {/* Chat Bubble */}
-                          <div
-                            className={`${
-                              communitySettings.compactBubbles
-                                ? 'px-3 py-1.5 text-[13px] leading-snug'
-                                : 'px-3.5 py-2.5 text-[14px] leading-relaxed'
-                            } whitespace-pre-line break-words ${
-                              isOwn
-                                ? 'bg-[#065039] text-white rounded-2xl rounded-br-sm shadow-2xs'
-                                : 'bg-white text-stone-800 border border-[#E7E2D8] rounded-2xl rounded-bl-sm shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
-                            } ${msg.isPinned ? 'ring-1 ring-amber-400/70' : ''}`}
-                          >
-                            {msg.isPinned && (
-                              <div
-                                className={`flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider mb-1 ${
-                                  isOwn ? 'text-amber-200' : 'text-amber-800'
-                                }`}
-                              >
-                                <Pin className="w-3 h-3" aria-hidden="true" />
-                                <span>Thông báo ghim</span>
-                              </div>
-                            )}
-                            {msg.content}
-                          </div>
+                          {/* Chat Bubble (Supports Heritage Stickers, Enlarged Emojis & Text) */}
+                          <ChatRichMessageBubble
+                            text={msg.content}
+                            isOwn={isOwn}
+                            compact={communitySettings.compactBubbles}
+                            isPinned={Boolean(msg.isPinned)}
+                            pinnedHeader={
+                              msg.isPinned ? (
+                                <div
+                                  className={`flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider mb-1 ${
+                                    isOwn ? 'text-amber-200' : 'text-amber-800'
+                                  }`}
+                                >
+                                  <Pin className="w-3 h-3" aria-hidden="true" />
+                                  <span>Thông báo ghim</span>
+                                </div>
+                              ) : undefined
+                            }
+                          />
 
                           {/* Timestamp + Moderation Action Row */}
                           <div
@@ -1668,11 +1710,23 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
               </div>
             )}
 
-            {/* Clean Single-Row Messenger / Zalo Bottom Composer (No confusing stacked inputs!) */}
+            {/* Clean Single-Row Messenger / Zalo Bottom Composer (with Emoji & Heritage Sticker Picker) */}
             <form
               onSubmit={handleSendGroupMessage}
-              className="px-3 sm:px-4 py-2.5 bg-white border-t border-[#E7E2D8] shrink-0"
+              className="relative px-3 sm:px-4 py-2.5 bg-white border-t border-[#E7E2D8] shrink-0"
             >
+              <EmojiStickerPicker
+                open={emojiPickerTarget === 'group'}
+                onClose={() => setEmojiPickerTarget(null)}
+                disabled={sendingGroup || (!isSignedIn && !communitySettings.allowGuestChat)}
+                onSelectEmoji={(em) =>
+                  insertEmojiIntoDraft(em, groupDraft, setGroupDraft, groupTextareaRef, maxMsgLen)
+                }
+                onSelectSticker={(token) => {
+                  void handleSendGroupMessage(undefined, token);
+                }}
+              />
+
               {!isSignedIn && editingGuestName && (
                 <div className="mb-2 flex items-center gap-2 text-xs">
                   <input
@@ -1704,15 +1758,36 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                     className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                       pinNewMsg
                         ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-400'
-                        : 'bg-[#F3F1EC] text-stone-500 hover:text-stone-800'
+                        : 'bg-[#F3F1EC] text-stone-600 hover:text-stone-900'
                     }`}
                   >
                     <Pin className="w-4 h-4" aria-hidden="true" />
                   </button>
                 )}
 
+                <button
+                  type="button"
+                  data-emoji-picker-trigger="true"
+                  data-testid="group-emoji-trigger"
+                  disabled={sendingGroup || (!isSignedIn && !communitySettings.allowGuestChat)}
+                  onClick={() =>
+                    setEmojiPickerTarget((cur) => (cur === 'group' ? null : 'group'))
+                  }
+                  title="Chọn biểu tượng cảm xúc & Sticker dòng họ"
+                  aria-label="Chọn biểu tượng cảm xúc và sticker"
+                  aria-expanded={emojiPickerTarget === 'group'}
+                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${
+                    emojiPickerTarget === 'group'
+                      ? 'bg-emerald-900 text-white'
+                      : 'bg-[#F3F1EC] text-stone-600 hover:text-emerald-900 hover:bg-[#E7E2D8]'
+                  }`}
+                >
+                  <Smile className="w-5 h-5" aria-hidden="true" />
+                </button>
+
                 <div className="flex-1 bg-[#F3F1EC] rounded-3xl px-4 py-2 flex items-center gap-2 focus-within:ring-2 focus-within:ring-emerald-900/20">
                   <textarea
+                    ref={groupTextareaRef}
                     rows={1}
                     value={groupDraft}
                     onChange={(e) => setGroupDraft(e.target.value)}
@@ -1747,7 +1822,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                   type="submit"
                   disabled={
                     sendingGroup ||
-                    groupDraft.trim().length < 2 ||
+                    (groupDraft.trim().length < 2 && !isEmojiOnlyMessage(groupDraft)) ||
                     (!isSignedIn && !communitySettings.allowGuestChat)
                   }
                   aria-label="Gửi tin nhắn"
@@ -1968,15 +2043,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                           {activeThread.senderName}
                         </span>
                       )}
-                      <div
-                        className={`px-3.5 py-2.5 text-[14px] leading-relaxed whitespace-pre-line break-words ${
-                          isMine
-                            ? 'bg-[#065039] text-white rounded-2xl rounded-br-sm'
-                            : 'bg-white text-stone-800 border border-[#E7E2D8] rounded-2xl rounded-bl-sm'
-                        }`}
-                      >
-                        {activeThread.message}
-                      </div>
+                      <ChatRichMessageBubble text={activeThread.message} isOwn={isMine} />
                       <span className="px-1 text-[10px] text-stone-400 tabular-nums inline-flex items-center gap-1">
                         <span>
                           {formatDayDivider(activeThread.createdAt)} ·{' '}
@@ -2036,15 +2103,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                             : ''}
                         </span>
                       )}
-                      <div
-                        className={`px-3.5 py-2.5 text-[14px] leading-relaxed whitespace-pre-line break-words ${
-                          isMine
-                            ? 'bg-[#065039] text-white rounded-2xl rounded-br-sm'
-                            : 'bg-white text-stone-800 border border-[#E7E2D8] rounded-2xl rounded-bl-sm'
-                        }`}
-                      >
-                        {rep.text}
-                      </div>
+                      <ChatRichMessageBubble text={rep.text} isOwn={isMine} />
                       <span className="px-1 text-[10px] text-stone-400 tabular-nums inline-flex items-center gap-1">
                         <span>{formatBubbleTime(rep.createdAtIso)}</span>
                         {isMine && idx === activeThread.replies.length - 1 && (
@@ -2060,14 +2119,45 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
               })}
             </div>
 
-            {/* Thread Reply Composer (Single clean row) */}
+            {/* Thread Reply Composer (Single clean row with Emoji & Sticker Picker) */}
             {canManage || threadInfo.isDm || (activeThread.senderType === 'member' && activeThread.status !== 'resolved') ? (
               <form
                 onSubmit={handleSendThreadReply}
-                className="px-3 sm:px-4 py-2.5 bg-white border-t border-[#E7E2D8] flex items-end gap-2 shrink-0"
+                className="relative px-3 sm:px-4 py-2.5 bg-white border-t border-[#E7E2D8] flex items-end gap-2 shrink-0"
               >
+                <EmojiStickerPicker
+                  open={emojiPickerTarget === 'thread'}
+                  onClose={() => setEmojiPickerTarget(null)}
+                  disabled={sendingReply}
+                  onSelectEmoji={(em) =>
+                    insertEmojiIntoDraft(em, replyDraft, setReplyDraft, replyTextareaRef, 500)
+                  }
+                  onSelectSticker={(token) => {
+                    void handleSendThreadReply(undefined, token);
+                  }}
+                />
+                <button
+                  type="button"
+                  data-emoji-picker-trigger="true"
+                  data-testid="thread-emoji-trigger"
+                  disabled={sendingReply}
+                  onClick={() =>
+                    setEmojiPickerTarget((cur) => (cur === 'thread' ? null : 'thread'))
+                  }
+                  title="Chọn biểu tượng cảm xúc & Sticker dòng họ"
+                  aria-label="Chọn biểu tượng cảm xúc và sticker"
+                  aria-expanded={emojiPickerTarget === 'thread'}
+                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${
+                    emojiPickerTarget === 'thread'
+                      ? 'bg-emerald-900 text-white'
+                      : 'bg-[#F3F1EC] text-stone-600 hover:text-emerald-900 hover:bg-[#E7E2D8]'
+                  }`}
+                >
+                  <Smile className="w-5 h-5" aria-hidden="true" />
+                </button>
                 <div className="flex-1 bg-[#F3F1EC] rounded-3xl px-4 py-2 flex items-center focus-within:ring-2 focus-within:ring-emerald-900/20">
                   <textarea
+                    ref={replyTextareaRef}
                     rows={1}
                     value={replyDraft}
                     onChange={(e) => setReplyDraft(e.target.value)}
@@ -2089,7 +2179,10 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                 </div>
                 <button
                   type="submit"
-                  disabled={sendingReply || replyDraft.trim().length < 2}
+                  disabled={
+                    sendingReply ||
+                    (replyDraft.trim().length < 2 && !isEmojiOnlyMessage(replyDraft))
+                  }
                   aria-label="Gửi phản hồi"
                   className="w-10 h-10 rounded-full bg-[#065039] text-white hover:bg-emerald-800 disabled:opacity-40 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                 >
@@ -2196,10 +2289,41 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
 
               <form
                 onSubmit={handleSendFirstDmMessage}
-                className="px-3 sm:px-4 py-2.5 bg-white border-t border-[#E7E2D8] flex items-end gap-2 shrink-0"
+                className="relative px-3 sm:px-4 py-2.5 bg-white border-t border-[#E7E2D8] flex items-end gap-2 shrink-0"
               >
+                <EmojiStickerPicker
+                  open={emojiPickerTarget === 'dm_draft'}
+                  onClose={() => setEmojiPickerTarget(null)}
+                  disabled={sendingReply}
+                  onSelectEmoji={(em) =>
+                    insertEmojiIntoDraft(em, replyDraft, setReplyDraft, dmDraftTextareaRef, 500)
+                  }
+                  onSelectSticker={(token) => {
+                    void handleSendFirstDmMessage(undefined, token);
+                  }}
+                />
+                <button
+                  type="button"
+                  data-emoji-picker-trigger="true"
+                  data-testid="dm-draft-emoji-trigger"
+                  disabled={sendingReply}
+                  onClick={() =>
+                    setEmojiPickerTarget((cur) => (cur === 'dm_draft' ? null : 'dm_draft'))
+                  }
+                  title="Chọn biểu tượng cảm xúc & Sticker dòng họ"
+                  aria-label="Chọn biểu tượng cảm xúc và sticker"
+                  aria-expanded={emojiPickerTarget === 'dm_draft'}
+                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${
+                    emojiPickerTarget === 'dm_draft'
+                      ? 'bg-emerald-900 text-white'
+                      : 'bg-[#F3F1EC] text-stone-600 hover:text-emerald-900 hover:bg-[#E7E2D8]'
+                  }`}
+                >
+                  <Smile className="w-5 h-5" aria-hidden="true" />
+                </button>
                 <div className="flex-1 bg-[#F3F1EC] rounded-3xl px-4 py-2 flex items-center focus-within:ring-2 focus-within:ring-emerald-900/20">
                   <textarea
+                    ref={dmDraftTextareaRef}
                     rows={1}
                     value={replyDraft}
                     onChange={(e) => setReplyDraft(e.target.value)}

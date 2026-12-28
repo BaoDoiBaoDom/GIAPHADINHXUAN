@@ -1,11 +1,16 @@
 import type {
   Gender,
+  LineageInfo,
   Marriage,
   MarriageStatus,
   Member,
   ParentRelationType,
 } from '../types/genealogy';
 import { getChildren, getMemberById, getMemberMarriages } from './genealogy';
+import {
+  resolveEffectiveMemberBranch,
+  resolveEffectiveMemberGeneration,
+} from './memberFormTools';
 import { sanitizeId, validateMemberGraphIntegrity } from './validation';
 
 // ============================================================================
@@ -21,7 +26,7 @@ export interface RelativeCreationDraft {
   suggestedGender: Gender;
   suggestedGeneration: number;
   suggestedBranch: string;
-  suggestedBirthOrder: number;
+  suggestedBirthOrder?: number;
   suggestedFatherId?: string;
   suggestedMotherId?: string;
   suggestedSpouseId?: string;
@@ -38,11 +43,15 @@ export function buildNewRelativeDraft(
   anchor: Member,
   role: RelativeCreationRole,
   members: Member[],
-  marriages: Marriage[]
+  marriages: Marriage[],
+  lineageMap?: Record<string, LineageInfo>
 ): RelativeCreationDraft {
   const activeMembers = members.filter((m) => !m.isDeleted);
   const existingChildren = getChildren(anchor.id, activeMembers);
   const anchorMarriages = getMemberMarriages(anchor, activeMembers, marriages);
+  const anchorGen = resolveEffectiveMemberGeneration(anchor, lineageMap);
+  const anchorBranch =
+    resolveEffectiveMemberBranch(anchor, lineageMap) || 'Chi Trưởng';
 
   if (role === 'child') {
     // Auto-fill the other parent if anchor has an active marriage
@@ -57,14 +66,27 @@ export function buildNewRelativeDraft(
       0
     );
 
+    const fatherRef =
+      anchor.gender === 'male'
+        ? anchor
+        : otherParent?.gender === 'male'
+          ? otherParent
+          : undefined;
+    const childBranch =
+      (fatherRef ? resolveEffectiveMemberBranch(fatherRef, lineageMap) : '') ||
+      anchorBranch;
+    const childBaseGen = fatherRef
+      ? resolveEffectiveMemberGeneration(fatherRef, lineageMap)
+      : anchorGen;
+
     return {
       role,
       anchorMemberId: anchor.id,
       anchorMemberName: anchor.fullName,
       suggestedGender: 'male',
-      suggestedGeneration: Math.min(30, anchor.generation + 1),
-      suggestedBranch: anchor.branch,
-      suggestedBirthOrder: maxBirthOrder + 1,
+      suggestedGeneration: Math.min(30, childBaseGen + 1),
+      suggestedBranch: childBranch,
+      suggestedBirthOrder: Math.max(existingChildren.length, maxBirthOrder) + 1,
       suggestedFatherId:
         anchor.gender === 'male'
           ? anchor.id
@@ -86,9 +108,8 @@ export function buildNewRelativeDraft(
       anchorMemberId: anchor.id,
       anchorMemberName: anchor.fullName,
       suggestedGender: 'male',
-      suggestedGeneration: Math.max(1, anchor.generation - 1),
-      suggestedBranch: anchor.branch,
-      suggestedBirthOrder: 1,
+      suggestedGeneration: Math.max(1, anchorGen - 1),
+      suggestedBranch: anchorBranch,
       suggestedSpouseId: anchor.motherId || undefined,
       attachAsParentOfId: anchor.id,
       attachAsParentRole: 'father',
@@ -101,9 +122,8 @@ export function buildNewRelativeDraft(
       anchorMemberId: anchor.id,
       anchorMemberName: anchor.fullName,
       suggestedGender: 'female',
-      suggestedGeneration: Math.max(1, anchor.generation - 1),
-      suggestedBranch: anchor.branch,
-      suggestedBirthOrder: 1,
+      suggestedGeneration: Math.max(1, anchorGen - 1),
+      suggestedBranch: anchorBranch,
       suggestedSpouseId: anchor.fatherId || undefined,
       attachAsParentOfId: anchor.id,
       attachAsParentRole: 'mother',
@@ -116,9 +136,8 @@ export function buildNewRelativeDraft(
       anchorMemberId: anchor.id,
       anchorMemberName: anchor.fullName,
       suggestedGender: anchor.gender === 'male' ? 'female' : 'male',
-      suggestedGeneration: anchor.generation,
-      suggestedBranch: anchor.branch,
-      suggestedBirthOrder: 1,
+      suggestedGeneration: anchorGen,
+      suggestedBranch: anchorBranch,
       suggestedSpouseId: anchor.id,
     };
   }
@@ -130,7 +149,8 @@ export function buildNewRelativeDraft(
       ((anchor.fatherId && m.fatherId === anchor.fatherId) ||
         (anchor.motherId && m.motherId === anchor.motherId))
   );
-  const maxOrder = [anchor, ...siblings].reduce(
+  const allSiblings = [anchor, ...siblings];
+  const maxOrder = allSiblings.reduce(
     (max, m) => Math.max(max, m.birthOrder ?? 0),
     0
   );
@@ -139,9 +159,9 @@ export function buildNewRelativeDraft(
     anchorMemberId: anchor.id,
     anchorMemberName: anchor.fullName,
     suggestedGender: 'male',
-    suggestedGeneration: anchor.generation,
-    suggestedBranch: anchor.branch,
-    suggestedBirthOrder: maxOrder + 1,
+    suggestedGeneration: anchorGen,
+    suggestedBranch: anchorBranch,
+    suggestedBirthOrder: Math.max(allSiblings.length, maxOrder) + 1,
     suggestedFatherId: anchor.fatherId || undefined,
     suggestedMotherId: anchor.motherId || undefined,
   };

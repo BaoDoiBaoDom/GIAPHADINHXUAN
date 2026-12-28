@@ -22,6 +22,11 @@ import {
   HOME_BACKGROUND_PRESETS,
   parseHomeCustomization,
 } from './rbacTools';
+import {
+  DEFAULT_A11Y_CONFIG,
+  isA11yModified,
+  normalizeA11yConfig,
+} from '../components/AccessibilityModal';
 
 test('Chronicle Theme: ships 4 complete presets, 7 BorderStyleId borders, 8 WatermarkStyleId watermarks, 6 font presets, and 14 calligraphy font choices', () => {
   assert.equal(CHRONICLE_THEME_PRESETS.length, 4);
@@ -240,4 +245,28 @@ test('Fine-art watercolor backgrounds & inherited Home Studio customization pars
   assert.equal(parsedHome.mottoFont, 'utm-thuphap-thien-an');
   assert.equal(parsedHome.bannerFont, DEFAULT_HOME_CUSTOMIZATION.bannerFont);
 });
+
+test('Accessibility Auto-Contrast: supports dark mode, autoDarkMode default, and legacy highContrast migration', () => {
+  const fresh = normalizeA11yConfig(null);
+  assert.equal(fresh.contrastMode, 'paper');
+  assert.equal(fresh.autoDarkMode, true);
+  assert.equal(isA11yModified(DEFAULT_A11Y_CONFIG), false);
+
+  const dark = normalizeA11yConfig({ contrastMode: 'dark', fontSize: 'xlarge' });
+  assert.equal(dark.contrastMode, 'dark');
+  assert.equal(dark.highContrast, false);
+  assert.equal(dark.autoDarkMode, true);
+  assert.equal(isA11yModified(dark), true);
+
+  const manualLight = normalizeA11yConfig({ contrastMode: 'paper', autoDarkMode: false });
+  assert.equal(manualLight.contrastMode, 'paper');
+  assert.equal(manualLight.autoDarkMode, false);
+  assert.equal(isA11yModified(manualLight), true);
+
+  const legacyHigh = normalizeA11yConfig({ highContrast: true });
+  assert.equal(legacyHigh.contrastMode, 'high');
+  assert.equal(legacyHigh.highContrast, true);
+  assert.equal(legacyHigh.autoDarkMode, true);
+});
+
 
