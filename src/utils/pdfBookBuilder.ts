@@ -1,9 +1,16 @@
 import type {
   ChronicleChapter,
   ClanEvent,
+  LineageInfo,
+  Marriage,
   Member,
   ScholarshipAward,
 } from '../types/genealogy';
+import {
+  classifyAllMembersKinship,
+  matchesKinshipScope,
+  type TimelineKinshipScope,
+} from './statsAnalytics';
 import { escapeHtml, formatVnd, SCHOLARSHIP_LEVEL_LABELS } from './v54Tools';
 
 export interface GenealogyBookOptions {
@@ -19,32 +26,62 @@ export interface GenealogyBookOptions {
   includeScholarships: boolean;
   branchFilter: string; // 'all' or specific branch
   maxGeneration?: number | 'all';
+  kinshipScope?: TimelineKinshipScope;
 }
 
 export function buildGenealogyBookHtml(params: {
   options: GenealogyBookOptions;
   members: Member[];
+  marriages?: Marriage[];
+  lineageMap?: Record<string, LineageInfo>;
   chronicles: ChronicleChapter[];
   events: ClanEvent[];
   awards: ScholarshipAward[];
 }): string {
-  const { options, chronicles, events, awards } = params;
+  const { options, chronicles, events, awards, marriages = [], lineageMap = {} } = params;
+  const kinshipMap = classifyAllMembersKinship(params.members, marriages, lineageMap);
+  const scope: TimelineKinshipScope = options.kinshipScope ?? 'clan_family';
+
+  const getBookGen = (m: Member): number => {
+    const lin = lineageMap[m.id];
+    if (lin?.effectiveDoi && lin.effectiveDoi > 0) return lin.effectiveDoi;
+    if (lin?.maternalDoi && lin.maternalDoi > 0) return lin.maternalDoi;
+    return m.generation > 0 ? m.generation : 0;
+  };
+
   const activeMembers = params.members
     .filter((m) => !m.isDeleted)
-    .filter((m) => options.branchFilter === 'all' || m.branch === options.branchFilter)
-    .filter((m) => options.maxGeneration === 'all' || !options.maxGeneration || m.generation <= options.maxGeneration);
+    .filter((m) => {
+      if (scope === 'all_records') return true;
+      const k = kinshipMap[m.id];
+      return k ? matchesKinshipScope(k.role, scope) : true;
+    })
+    .filter((m) => {
+      if (options.branchFilter === 'all') return true;
+      const k = kinshipMap[m.id];
+      return m.branch === options.branchFilter || k?.safeBranchLabel === options.branchFilter;
+    })
+    .filter((m) => {
+      if (options.maxGeneration === 'all' || !options.maxGeneration) return true;
+      const g = getBookGen(m);
+      return g === 0 || g <= options.maxGeneration;
+    });
 
   const memberById = new Map<string, Member>();
   for (const m of params.members) memberById.set(m.id, m);
 
   const byGen = new Map<number, Member[]>();
   for (const m of activeMembers) {
-    const g = m.generation || 1;
+    const g = getBookGen(m);
     const arr = byGen.get(g) ?? [];
     arr.push(m);
     byGen.set(g, arr);
   }
-  const sortedGens = Array.from(byGen.keys()).sort((a, b) => a - b);
+  const sortedGens = Array.from(byGen.keys()).sort((a, b) => {
+    if (a === 0) return 1;
+    if (b === 0) return -1;
+    return a - b;
+  });
 
   const livingCount = activeMembers.filter((m) => m.isLiving).length;
   const deceasedCount = activeMembers.length - livingCount;
@@ -111,21 +148,21 @@ export function buildGenealogyBookHtml(params: {
                 const females = list.length - males;
                 const liv = list.filter((m) => m.isLiving).length;
                 return `
-                  <tr>
-                    <td><strong>Đời thứ ${g}</strong></td>
-                    <td class="num">${list.length}</td>
-                    <td class="num">${males}</td>
-                    <td class="num">${females}</td>
-                    <td class="num">${liv}</td>
-                    <td class="num">${list.length - liv}</td>
-                  </tr>
-                `;
-              })
-              .join('')}
-          </tbody>
-        </table>
-      </section>`
-    : '';
+                    <tr>
+                      <td><strong>${g === 0 ? 'Thông gia / Hệ ngoại liên kết' : `Đời thứ ${g}`}</strong></td>
+                      <td class="num">${list.length}</td>
+                      <td class="num">${males}</td>
+                      <td class="num">${females}</td>
+                      <td class="num">${liv}</td>
+                      <td class="num">${list.length - liv}</td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </section>`
+      : '';
 
   const directoryHtml = options.includeMemberDirectory
     ? `
@@ -139,10 +176,11 @@ export function buildGenealogyBookHtml(params: {
             );
             return `
               <div class="gen-block">
-                <h3 class="gen-heading">Đời thứ ${g} <span class="gen-count">(${list.length} vị)</span></h3>
+                <h3 class="gen-heading">${g === 0 ? 'Thông gia &amp; Hệ ngoại liên kết' : `Đời thứ ${g}`} <span class="gen-count">(${list.length} vị)</span></h3>
                 <div class="member-list">
                   ${list
                     .map((m) => {
+                      const kInfo = kinshipMap[m.id];
                       const father = m.fatherId ? memberById.get(m.fatherId) : undefined;
                       const mother = m.motherId ? memberById.get(m.motherId) : undefined;
                       const spouses = (m.spouseIds ?? [])
@@ -159,6 +197,15 @@ export function buildGenealogyBookHtml(params: {
                           ]
                             .filter(Boolean)
                             .join(' · ');
+                      const roleMeta = [
+                        m.gender === 'male' ? 'Nam' : 'Nữ',
+                        kInfo?.safeDoiLabel,
+                        kInfo?.safeBranchLabel,
+                        kInfo?.isMarriedOutDaughter ? 'Nội tộc · Xuất giá' : '',
+                        lifeSpan,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
 
                       return `
                         <div class="member-card">
@@ -168,7 +215,7 @@ export function buildGenealogyBookHtml(params: {
                             <span class="member-id">${escapeHtml(m.id)}</span>
                           </div>
                           <div class="member-meta">
-                            ${m.gender === 'male' ? 'Nam' : 'Nữ'} · ${escapeHtml(m.branch)} · ${escapeHtml(lifeSpan)}
+                            ${escapeHtml(roleMeta)}
                           </div>
                           ${
                             father || mother

@@ -8,7 +8,12 @@ import {
   Search,
   Users,
 } from 'lucide-react';
-import type { Member } from '../types/genealogy';
+import type { LineageInfo, Marriage, Member } from '../types/genealogy';
+import {
+  classifyAllMembersKinship,
+  matchesKinshipScope,
+  type TimelineKinshipScope,
+} from '../utils/statsAnalytics';
 import {
   VIETNAM_MAP_REGIONS,
   aggregateClanGeography,
@@ -17,6 +22,8 @@ import {
 
 interface ClanMapViewProps {
   members: Member[];
+  marriages?: Marriage[];
+  lineageMap?: Record<string, LineageInfo>;
   clanName: string;
   ancestralHallAddress?: string;
   onSelectProfile: (memberId: string) => void;
@@ -24,15 +31,31 @@ interface ClanMapViewProps {
 
 export const ClanMapView: React.FC<ClanMapViewProps> = ({
   members,
+  marriages = [],
+  lineageMap = {},
   clanName,
   ancestralHallAddress,
   onSelectProfile,
 }) => {
   const [layer, setLayer] = useState<'all' | 'living' | 'burial'>('all');
+  const [kinshipScope, setKinshipScope] = useState<TimelineKinshipScope>('clan_family');
   const [selectedRegionKey, setSelectedRegionKey] = useState<string | null>(null);
   const [burialSearch, setBurialSearch] = useState('');
 
-  const geo = useMemo(() => aggregateClanGeography(members), [members]);
+  const kinshipMap = useMemo(
+    () => classifyAllMembersKinship(members, marriages, lineageMap),
+    [members, marriages, lineageMap]
+  );
+
+  const scopedMembers = useMemo(() => {
+    if (kinshipScope === 'all_records') return members;
+    return members.filter((m) => {
+      const k = kinshipMap[m.id];
+      return k ? matchesKinshipScope(k.role, kinshipScope) : true;
+    });
+  }, [members, kinshipMap, kinshipScope]);
+
+  const geo = useMemo(() => aggregateClanGeography(scopedMembers), [scopedMembers]);
 
   const regionByKey = useMemo(() => {
     const map = new Map(geo.regions.map((r) => [r.point.key, r]));
@@ -82,28 +105,58 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
           </p>
         </div>
 
-        {/* Layer switcher */}
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EFECE4] border border-[#E7E2D8] self-start md:self-auto">
-          {(
-            [
-              { id: 'all', label: 'Toàn bộ' },
-              { id: 'living', label: `Con cháu (${totalMappedLiving})` },
-              { id: 'burial', label: `Mộ phần (${totalMappedBurials})` },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setLayer(item.id)}
-              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                layer === item.id
-                  ? 'bg-white text-emerald-950 shadow-sm'
-                  : 'text-stone-600 hover:text-stone-900'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+        {/* Layer & Kinship Scope Switchers */}
+        <div className="flex flex-col items-start md:items-end gap-2">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EFECE4] border border-[#E7E2D8]">
+            {(
+              [
+                { id: 'all', label: 'Toàn bộ' },
+                { id: 'living', label: `Con cháu (${totalMappedLiving})` },
+                { id: 'burial', label: `Mộ phần (${totalMappedBurials})` },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setLayer(item.id)}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  layer === item.id
+                    ? 'bg-white text-emerald-950 shadow-sm'
+                    : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Phạm vi dòng họ trên bản đồ"
+            className="flex flex-wrap items-center gap-1"
+          >
+            {(
+              [
+                { id: 'clan_family', label: 'Nội tộc & Dâu/Rể' },
+                { id: 'clan_plus_maternal', label: '+ Cháu ngoại' },
+                { id: 'clan_plus_close_ext', label: '+ Thông gia' },
+                { id: 'all_records', label: 'Toàn sổ' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setKinshipScope(opt.id)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  kinshipScope === opt.id
+                    ? 'bg-emerald-900 text-white'
+                    : 'bg-white border border-[#E7E2D8] text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -369,38 +422,42 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                       <span>Mộ phần tổ tiên ({activeRegion.burialMembers.length})</span>
                     </h4>
                     <div className="divide-y divide-[#EFECE4] border border-[#EFECE4] rounded-xl overflow-hidden">
-                      {activeRegion.burialMembers.map((m) => (
-                        <div
-                          key={m.id}
-                          className="p-3 bg-[#FAF8F4]/60 flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <button
-                              type="button"
-                              onClick={() => onSelectProfile(m.id)}
-                              className="text-sm font-semibold text-stone-900 hover:text-emerald-900 hover:underline text-left truncate block cursor-pointer"
-                            >
-                              {m.fullName}
-                            </button>
-                            <p className="text-xs text-stone-500 truncate">
-                              Đời {m.generation}
-                              {m.burialPlace ? ` · ${m.burialPlace}` : ''}
-                            </p>
+                      {activeRegion.burialMembers.map((m) => {
+                        const kInfo = kinshipMap[m.id];
+                        return (
+                          <div
+                            key={m.id}
+                            className="p-3 bg-[#FAF8F4]/60 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => onSelectProfile(m.id)}
+                                className="text-sm font-semibold text-stone-900 hover:text-emerald-900 hover:underline text-left truncate block cursor-pointer"
+                              >
+                                {m.fullName}
+                              </button>
+                              <p className="text-xs text-stone-500 truncate">
+                                {kInfo?.safeDoiLabel ?? `Đời ${m.generation}`}
+                                {kInfo?.safeBranchLabel ? ` · ${kInfo.safeBranchLabel}` : ''}
+                                {m.burialPlace ? ` · ${m.burialPlace}` : ''}
+                              </p>
+                            </div>
+                            {m.burialPlace && (
+                              <a
+                                href={buildGoogleMapsSearchUrl(m.burialPlace)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Mở chỉ đường Google Maps"
+                                className="min-h-[32px] px-2.5 rounded-lg border border-emerald-900/20 bg-white text-emerald-900 text-xs font-medium inline-flex items-center gap-1 shrink-0 hover:bg-emerald-50"
+                              >
+                                <Navigation className="w-3 h-3" aria-hidden="true" />
+                                <span>Chỉ đường</span>
+                              </a>
+                            )}
                           </div>
-                          {m.burialPlace && (
-                            <a
-                              href={buildGoogleMapsSearchUrl(m.burialPlace)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title="Mở chỉ đường Google Maps"
-                              className="min-h-[32px] px-2.5 rounded-lg border border-emerald-900/20 bg-white text-emerald-900 text-xs font-medium inline-flex items-center gap-1 shrink-0 hover:bg-emerald-50"
-                            >
-                              <Navigation className="w-3 h-3" aria-hidden="true" />
-                              <span>Chỉ đường</span>
-                            </a>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -412,27 +469,31 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                       <span>Con cháu đang sinh sống ({activeRegion.livingMembers.length})</span>
                     </h4>
                     <div className="divide-y divide-[#EFECE4] border border-[#EFECE4] rounded-xl overflow-hidden">
-                      {activeRegion.livingMembers.map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => onSelectProfile(m.id)}
-                          className="w-full p-3 text-left hover:bg-[#FAF8F4] flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-sm font-medium text-stone-900 truncate">
-                              {m.fullName}
-                            </p>
-                            <p className="text-xs text-stone-500 truncate">
-                              Đời {m.generation} · {m.branch}
-                              {m.birthYear ? ` · SN ${m.birthYear}` : ''}
-                            </p>
-                          </div>
-                          <span className="text-xs text-emerald-900 font-medium shrink-0">
-                            Xem hồ sơ →
-                          </span>
-                        </button>
-                      ))}
+                      {activeRegion.livingMembers.map((m) => {
+                        const kInfo = kinshipMap[m.id];
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => onSelectProfile(m.id)}
+                            className="w-full p-3 text-left hover:bg-[#FAF8F4] flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-stone-900 truncate">
+                                {m.fullName}
+                              </p>
+                              <p className="text-xs text-stone-500 truncate">
+                                {kInfo?.safeDoiLabel ?? `Đời ${m.generation}`}
+                                {kInfo?.safeBranchLabel ? ` · ${kInfo.safeBranchLabel}` : ''}
+                                {m.birthYear ? ` · SN ${m.birthYear}` : ''}
+                              </p>
+                            </div>
+                            <span className="text-xs text-emerald-900 font-medium shrink-0">
+                              Xem hồ sơ →
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -490,16 +551,19 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                   </div>
                   <p className="text-xs text-stone-500">{site.regionLabel}</p>
                   <div className="pt-1 flex flex-wrap gap-1.5">
-                    {site.members.slice(0, 5).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => onSelectProfile(m.id)}
-                        className="text-xs text-emerald-900 hover:underline cursor-pointer"
-                      >
-                        {m.fullName} (Đ.{m.generation})
-                      </button>
-                    ))}
+                    {site.members.slice(0, 5).map((m) => {
+                      const kInfo = kinshipMap[m.id];
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => onSelectProfile(m.id)}
+                          className="text-xs text-emerald-900 hover:underline cursor-pointer"
+                        >
+                          {m.fullName} ({kInfo?.safeDoiLabel ?? `Đ.${m.generation}`})
+                        </button>
+                      );
+                    })}
                     {site.members.length > 5 && (
                       <span className="text-xs text-stone-400">
                         +{site.members.length - 5} vị khác

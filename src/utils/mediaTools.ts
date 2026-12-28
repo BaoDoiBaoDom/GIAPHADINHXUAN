@@ -3,6 +3,7 @@ import type {
   ClanEvent,
   ClanSetting,
   LineageInfo,
+  Marriage,
   MediaItem,
   MediaSource,
   MediaType,
@@ -22,10 +23,17 @@ import {
 } from './phase3Tools';
 import { sanitizeExternalUrl } from './validation';
 import {
-  getDisplayBranchLabel,
+  getMemberBirthYear,
+  getMemberDeathYear,
   hasIdentifiedDinhXuanClan,
   normalizeTextVi,
 } from './lineage';
+import {
+  classifyAllMembersKinship,
+  matchesKinshipScope,
+  type MemberKinshipRole,
+  type TimelineKinshipScope,
+} from './statsAnalytics';
 
 // ============================================================================
 // 1. Storage Settings Keys (GAS Parity: R2 Public Base + Optional Upload Bridge)
@@ -895,6 +903,9 @@ export interface YearlyCalendarEntry {
   subtitle: string;
   location?: string;
   relatedMemberId?: string;
+  kinshipRole?: MemberKinshipRole;
+  kinshipBadge?: string;
+  relationNote?: string;
 }
 
 export interface YearlyCalendarMonthGroup {
@@ -915,8 +926,10 @@ function parseDayMonth(raw?: string): { day: number; month: number } | null {
 
 /**
  * Builds the 12-month Yearly Clan Calendar matching the legacy GAS Timeline/Calendar hub:
- * merges explicit `ClanEvent` records + all deceased member memorial dates (`NgayMat_Am`)
- * + living member solar birthdays (`NgaySinh` when full dd/mm/yyyy is recorded).
+ * merges explicit `ClanEvent` records + deceased member memorial dates (`NgayMat_Am`)
+ * + living member solar birthdays (`NgaySinh` when full dd/mm/yyyy is recorded),
+ * cleanly scoped by Nội tộc / Dâu-Rể / Cháu ngoại & Thông gia so distant external relatives
+ * never clutter the clan calendar.
  */
 export function buildYearlyCalendarMonths(
   events: ClanEvent[],
@@ -925,16 +938,40 @@ export function buildYearlyCalendarMonths(
   options?: {
     kindFilter?: 'ALL' | YearlyCalendarEntryKind;
     calendarFilter?: 'ALL' | 'lunar' | 'solar';
+    marriages?: Marriage[];
+    kinshipScope?: TimelineKinshipScope;
   }
 ): YearlyCalendarMonthGroup[] {
   const activeMembers = members.filter((m) => !m.isDeleted);
   const allEntries: YearlyCalendarEntry[] = [];
   const memorialMemberIdsInEvents = new Set<string>();
+  const safeLineageMap = lineageMap ?? {};
+  const hasDxClan = hasIdentifiedDinhXuanClan(safeLineageMap);
+  const kinshipScope: TimelineKinshipScope =
+    options?.kinshipScope ?? (hasDxClan ? 'clan_family' : 'all_records');
+  const kinshipMap = classifyAllMembersKinship(
+    activeMembers,
+    options?.marriages ?? [],
+    safeLineageMap
+  );
 
   for (const ev of events) {
     if (ev.relatedMemberId && (ev.category === 'CLAN_MEMORIAL' || ev.category === 'MEMORIAL')) {
       memorialMemberIdsInEvents.add(ev.relatedMemberId);
     }
+    const relInfo = ev.relatedMemberId ? kinshipMap[ev.relatedMemberId] : undefined;
+    // Explicit CLAN_MEMORIAL and clan-wide events (no relatedMemberId) are always kept;
+    // member-specific non-clan events follow kinshipScope
+    if (
+      hasDxClan &&
+      ev.relatedMemberId &&
+      ev.category !== 'CLAN_MEMORIAL' &&
+      relInfo &&
+      !matchesKinshipScope(relInfo.role, kinshipScope)
+    ) {
+      continue;
+    }
+
     const isLunar = ev.calendarType !== 'solar' && Boolean(ev.lunarDate);
     const dateLabel = isLunar
       ? `${ev.lunarDate || `${ev.day}/${ev.month}`} ÂL${ev.isLunarLeap ? ' (Nhuận)' : ''}`
@@ -949,17 +986,29 @@ export function buildYearlyCalendarMonths(
       dateLabel,
       kind: ev.category,
       title: ev.title,
-      subtitle: ev.description || (ev.category === 'CLAN_MEMORIAL' ? 'Giỗ chung dòng họ' : 'Sự kiện dòng họ'),
+      subtitle:
+        ev.description ||
+        (ev.category === 'CLAN_MEMORIAL' ? 'Giỗ chung dòng họ' : 'Sự kiện dòng họ'),
       location: ev.location,
       relatedMemberId: ev.relatedMemberId,
+      kinshipRole: relInfo?.role,
+      kinshipBadge: relInfo?.badgeLabel,
+      relationNote: relInfo?.relationNote,
     });
   }
 
-  const hasDxClan = hasIdentifiedDinhXuanClan(lineageMap);
   for (const m of activeMembers) {
-    const doiLabel = lineageMap?.[m.id]?.doiLabel ?? `Đời ${m.generation}`;
-    const displayBranch = getDisplayBranchLabel(m, lineageMap?.[m.id], hasDxClan);
-    const branchSuffix = displayBranch ? ` · ${displayBranch}` : '';
+    const info = kinshipMap[m.id];
+    const role: MemberKinshipRole = info?.role ?? 'blood';
+    if (hasDxClan && !matchesKinshipScope(role, kinshipScope)) {
+      continue;
+    }
+
+    const safeDoi = info?.safeDoiLabel ?? `Đời ${m.generation}`;
+    const safeBranch = info?.safeBranchLabel ?? '';
+    const branchSuffix = safeBranch ? ` · ${safeBranch}` : '';
+    const deathYear = getMemberDeathYear(m);
+    const birthYear = getMemberBirthYear(m);
 
     // Deceased members with recorded lunar memorial day
     if (!m.isLiving && m.lunarMemorialDate && !memorialMemberIdsInEvents.has(m.id)) {
@@ -976,9 +1025,12 @@ export function buildYearlyCalendarMonths(
           }`,
           kind: m.isClanMemorial ? 'CLAN_MEMORIAL' : 'MEMORIAL',
           title: `${m.isClanMemorial ? 'Giỗ dòng họ' : 'Ngày giỗ'}: ${m.fullName}`,
-          subtitle: `${doiLabel}${branchSuffix}${m.deathYear ? ` · Mất năm ${m.deathYear}` : ''}`,
+          subtitle: `${safeDoi}${branchSuffix}${deathYear ? ` · Mất năm ${deathYear}` : ''}`,
           location: m.burialPlace ? m.burialPlace.split('|')[0].trim() : undefined,
           relatedMemberId: m.id,
+          kinshipRole: role,
+          kinshipBadge: info?.badgeLabel,
+          relationNote: info?.relationNote,
         });
       }
     }
@@ -995,8 +1047,11 @@ export function buildYearlyCalendarMonths(
           dateLabel: `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} DL`,
           kind: 'BIRTHDAY',
           title: `Sinh nhật: ${m.fullName}`,
-          subtitle: `${doiLabel}${branchSuffix}${m.birthYear ? ` · Sinh ${m.birthYear}` : ''}`,
+          subtitle: `${safeDoi}${branchSuffix}${birthYear ? ` · Sinh ${birthYear}` : ''}`,
           relatedMemberId: m.id,
+          kinshipRole: role,
+          kinshipBadge: info?.badgeLabel,
+          relationNote: info?.relationNote,
         });
       }
     }

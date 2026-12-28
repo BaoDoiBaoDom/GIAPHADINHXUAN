@@ -14,6 +14,7 @@ import { formatLunarShort } from '../utils/alerts';
 import { getChildren, getMemberById, getSpouses } from '../utils/genealogy';
 import { analyzeKinshipV6 } from '../utils/kinship';
 import { getDisplayBranchLabel, hasIdentifiedDinhXuanClan } from '../utils/lineage';
+import { classifyAllMembersKinship } from '../utils/statsAnalytics';
 import { MemberAvatar } from './MemberAvatar';
 
 function formatMemberYears(member: Member): string {
@@ -126,12 +127,18 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
   }, [members, marriages, member, myMemberId]);
 
   const hasDinhXuanClan = useMemo(() => hasIdentifiedDinhXuanClan(lineageMap), [lineageMap]);
+  const kinshipMap = useMemo(
+    () => classifyAllMembersKinship(members, marriages, lineageMap),
+    [members, marriages, lineageMap]
+  );
 
   if (!member) return null;
 
   const info = lineageMap[member.id];
-  const doiLabel = info?.doiLabel ?? `Đời ${member.generation}`;
-  const displayBranch = getDisplayBranchLabel(member, info, hasDinhXuanClan);
+  const kInfo = kinshipMap[member.id];
+  const doiLabel = kInfo?.safeDoiLabel ?? info?.doiLabel ?? `Đời ${member.generation}`;
+  const displayBranch =
+    kInfo?.safeBranchLabel?.trim() || getDisplayBranchLabel(member, info, hasDinhXuanClan);
   const lifespan = formatMemberYears(member);
   const locationLabel =
     member.hometown &&
@@ -197,12 +204,27 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
             </div>
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
-                <span className="font-semibold text-emerald-900">{doiLabel}</span>
+                <span
+                  className={`font-semibold ${
+                    kInfo?.role === 'former_in_law'
+                      ? 'text-stone-500'
+                      : kInfo?.role === 'in_law'
+                        ? 'text-amber-900'
+                        : 'text-emerald-900'
+                  }`}
+                >
+                  {doiLabel}
+                </span>
                 {displayBranch && (
                   <>
                     <span className="text-stone-300">·</span>
                     <span className="text-stone-600 truncate max-w-full">{displayBranch}</span>
                   </>
+                )}
+                {kInfo?.isMarriedOutDaughter && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-950/[0.08] text-emerald-900 text-[10.5px] font-semibold">
+                    Xuất giá
+                  </span>
                 )}
               </div>
               <h2
@@ -211,6 +233,11 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
               >
                 {member.fullName}
               </h2>
+              {kInfo && kInfo.role !== 'blood' && kInfo.relationNote && (
+                <p className="text-[11.5px] text-stone-500 break-words leading-snug">
+                  {kInfo.relationNote}
+                </p>
+              )}
               {member.otherName && (
                 <p className="text-xs text-stone-500 break-words">
                   Tên húy / Tự: {member.otherName}

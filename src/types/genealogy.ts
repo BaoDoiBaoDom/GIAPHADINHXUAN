@@ -198,6 +198,7 @@ export interface LineageInfo {
   isMaternalDinhXuan: boolean;
   maternalDoi: number | null;
   isInLawDinhXuan: boolean;
+  isFormerInLawDinhXuan?: boolean;
   isInLawOnly: boolean;
   inLawLabel: string;
   inLawDoi: number | null;

@@ -53,6 +53,7 @@ import { formatLunarShort, type AlertItem } from '../utils/alerts';
 import { getMemberById, normalizeVietnamese } from '../utils/genealogy';
 import { analyzeKinshipV6 } from '../utils/kinship';
 import { getDisplayBranchLabel, hasIdentifiedDinhXuanClan } from '../utils/lineage';
+import { classifyAllMembersKinship } from '../utils/statsAnalytics';
 import {
   buildFamilyRelationIndex,
   buildSmartQuickChips,
@@ -252,6 +253,11 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
     () => buildFamilyRelationIndex(members, marriages),
     [members, marriages]
   );
+  const kinshipMap = useMemo(
+    () => classifyAllMembersKinship(members, marriages, lineageMap),
+    [members, marriages, lineageMap]
+  );
+  const hasDinhXuanClan = useMemo(() => hasIdentifiedDinhXuanClan(lineageMap), [lineageMap]);
   const parsedQuery = useMemo(() => parseSmartSearchQuery(trimmed), [trimmed]);
   const quickChips = useMemo(() => buildSmartQuickChips(members), [members]);
 
@@ -2250,7 +2256,10 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
               <div className="bg-white border border-[#E7E2D8] rounded-2xl divide-y divide-[#EFECE4] overflow-hidden">
                 {visibleMembers.map(({ member, matchReason, highlightTerms }, idx) => {
                   const info = lineageMap[member.id];
-                  const doiLabel = info?.doiLabel ?? `Đời ${member.generation}`;
+                  const kInfo = kinshipMap[member.id];
+                  const doiLabel = kInfo?.safeDoiLabel ?? info?.doiLabel ?? `Đời ${member.generation}`;
+                  const safeBranch =
+                    kInfo?.safeBranchLabel || getDisplayBranchLabel(member, info, hasDinhXuanClan);
                   const kinshipLabel = kinshipLabelMap.get(member.id);
                   const lifespan = formatMemberYears(member);
                   const parentSummary = formatParentSummaryLine(member, memberById);
@@ -2279,6 +2288,19 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                                 query={highlightTerms.length > 0 ? highlightTerms : parsedQuery.textTokens}
                               />
                             </span>
+                            {kInfo?.isMarriedOutDaughter && (
+                              <span className="text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-emerald-950/[0.06] text-emerald-900 whitespace-nowrap">
+                                Xuất giá
+                              </span>
+                            )}
+                            {kInfo &&
+                              (kInfo.role === 'maternal' ||
+                                kInfo.role === 'in_law_parent' ||
+                                kInfo.role === 'former_in_law') && (
+                                <span className="text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-stone-100 text-stone-700 whitespace-nowrap">
+                                  {kInfo.badgeLabel}
+                                </span>
+                              )}
                             {kinshipLabel && (
                               <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-emerald-950/[0.06] text-emerald-900 whitespace-nowrap">
                                 {kinshipLabel}
@@ -2299,14 +2321,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                           </div>
                           <p className="text-[12.5px] text-stone-600 mt-0.5 truncate tabular-nums">
                             <span className="font-medium text-stone-800">{doiLabel}</span>
-                            {(() => {
-                              const b = getDisplayBranchLabel(
-                                member,
-                                lineageMap[member.id],
-                                hasIdentifiedDinhXuanClan(lineageMap)
-                              );
-                              return b ? ` · ${b}` : '';
-                            })()}
+                            {safeBranch ? ` · ${safeBranch}` : ''}
                             {lifespan ? ` · ${lifespan}` : ''}
                             {!member.isLiving && member.lunarMemorialDate
                               ? ` · Giỗ ${formatLunarShort(member.lunarMemorialDate, member.isLunarLeapDeath)}`

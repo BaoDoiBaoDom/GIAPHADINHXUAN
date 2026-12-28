@@ -58,6 +58,7 @@ import {
 } from '../utils/phase3Tools';
 import { parseChronicleRichSegments } from '../utils/phase4Tools';
 import { buildClanTimeline, type TimelineEntryKind } from '../utils/phase5Tools';
+import type { MemberKinshipRole, TimelineKinshipScope } from '../utils/statsAnalytics';
 import { sanitizeId } from '../utils/validation';
 import { PhotoPickerModal } from './PhotoPickerModal';
 import {
@@ -140,6 +141,51 @@ const YEARLY_KIND_LABELS: Record<'ALL' | YearlyCalendarEntryKind, string> = {
   BIRTHDAY: 'Sinh nhật',
 };
 
+const KINSHIP_SCOPE_OPTIONS: Array<{ id: TimelineKinshipScope; label: string; hint: string }> = [
+  {
+    id: 'clan_family',
+    label: 'Nội tộc & Dâu/Rể',
+    hint: 'Chỉ Chính tộc Đinh Xuân và Dâu/Rể trực tiếp (gọn sạch, đúng chuẩn dòng họ)',
+  },
+  {
+    id: 'clan_plus_maternal',
+    label: '+ Cháu ngoại',
+    hint: 'Gộp nhanh Cháu ngoại (hậu duệ mẫu hệ của con gái Đinh Xuân) cùng gia đình Nội tộc',
+  },
+  {
+    id: 'clan_plus_close_ext',
+    label: '+ Thông gia',
+    hint: 'Thêm Cháu ngoại và Ông bà Thông gia trực tiếp (tự động ẩn ngoại tộc xa & Cựu Dâu/Rể)',
+  },
+  {
+    id: 'all_records',
+    label: 'Toàn sổ',
+    hint: 'Hiển thị cả Cựu Dâu/Rể, ngoại tộc xa và hồ sơ chưa nối cây để Ban Quản trị đối soát',
+  },
+];
+
+function getKinshipRoleBadgeClass(role?: MemberKinshipRole): string {
+  switch (role) {
+    case 'blood':
+      return 'bg-emerald-950/[0.08] text-emerald-950 border-emerald-900/20';
+    case 'in_law':
+      return 'bg-amber-50 text-amber-950 border-amber-900/25';
+    case 'former_in_law':
+      return 'bg-stone-100 text-stone-600 border-stone-300';
+    case 'maternal':
+      return 'bg-sky-50 text-sky-950 border-sky-900/25';
+    case 'in_law_parent':
+      return 'bg-indigo-50 text-indigo-950 border-indigo-900/25';
+    case 'maternal_in_law':
+    case 'distant_external':
+      return 'bg-stone-100 text-stone-700 border-stone-300';
+    case 'unlinked':
+      return 'bg-rose-50 text-rose-900 border-rose-900/25';
+    default:
+      return 'bg-stone-100 text-stone-700 border-stone-200';
+  }
+}
+
 export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   chapters,
   members = [],
@@ -199,14 +245,16 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   const [imagePickerTarget, setImagePickerTarget] = useState<null | 'cover' | 'inline'>(null);
   const contentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Timeline (Biên niên sử) state
+  // Timeline (Biên niên sử) state — mặc định chỉ Nội tộc & Dâu/Rể để không rối ngoại tộc xa
   const [tlKind, setTlKind] = useState<'all' | TimelineEntryKind>('all');
+  const [tlScope, setTlScope] = useState<TimelineKinshipScope>('clan_family');
   const [tlBranch, setTlBranch] = useState<string>('all');
   const [tlOrder, setTlOrder] = useState<'asc' | 'desc'>('asc');
   const [tlSearch, setTlSearch] = useState('');
 
-  // Yearly 12-Month Calendar state
+  // Yearly 12-Month Calendar state — mặc định chỉ Nội tộc & Dâu/Rể
   const [calKind, setCalKind] = useState<'ALL' | YearlyCalendarEntryKind>('ALL');
+  const [calScope, setCalScope] = useState<TimelineKinshipScope>('clan_family');
   const [calSystem, setCalSystem] = useState<'ALL' | 'lunar' | 'solar'>('ALL');
   const [selectedMonth, setSelectedMonth] = useState<number | 'ALL'>('ALL');
   const currentSolarMonth = new Date().getMonth() + 1;
@@ -569,21 +617,41 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
     });
   };
 
-  // GAS-style chronological timeline entries grouped by decade
+  // GAS-style chronological timeline entries grouped by decade (strictly lineage-aware & scope-filtered)
+  const timelineUnfilteredByBranch = useMemo(
+    () =>
+      buildClanTimeline(members, marriages, chapters, {
+        kindFilter: tlKind,
+        branchFilter: 'all',
+        order: tlOrder,
+        lineageMap,
+        kinshipScope: tlScope,
+      }),
+    [members, marriages, chapters, tlKind, tlOrder, lineageMap, tlScope]
+  );
+
+  const timelineBranchOptions = useMemo(() => {
+    const unique = [
+      ...new Set(timelineUnfilteredByBranch.map((item) => item.branch).filter(Boolean)),
+    ] as string[];
+    return unique.sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [timelineUnfilteredByBranch]);
+
   const timelineEntries = useMemo(() => {
-    const raw = buildClanTimeline(members, marriages, chapters, {
-      kindFilter: tlKind,
-      branchFilter: tlBranch,
-      order: tlOrder,
-    });
+    const base =
+      tlBranch === 'all'
+        ? timelineUnfilteredByBranch
+        : timelineUnfilteredByBranch.filter(
+            (item) => item.kind === 'chronicle' || item.branch === tlBranch
+          );
     const q = normalizeVietnamese(tlSearch.trim());
-    if (!q) return raw;
-    return raw.filter((item) =>
+    if (!q) return base;
+    return base.filter((item) =>
       normalizeVietnamese(
-        `${item.year} ${item.title} ${item.subtitle} ${item.detail ?? ''} ${item.branch ?? ''}`
+        `${item.year} ${item.title} ${item.subtitle} ${item.detail ?? ''} ${item.branch ?? ''} ${item.kinshipBadge ?? ''}`
       ).includes(q)
     );
-  }, [members, marriages, chapters, tlKind, tlBranch, tlOrder, tlSearch]);
+  }, [timelineUnfilteredByBranch, tlBranch, tlSearch]);
 
   const timelineByDecade = useMemo(() => {
     const map = new Map<string, typeof timelineEntries>();
@@ -595,14 +663,16 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
     return [...map.entries()];
   }, [timelineEntries]);
 
-  // GAS-style 12-month yearly clan calendar
+  // GAS-style 12-month yearly clan calendar (strictly lineage-aware & scope-filtered)
   const yearlyMonths = useMemo(
     () =>
       buildYearlyCalendarMonths(events, members, lineageMap, {
         kindFilter: calKind,
         calendarFilter: calSystem,
+        marriages,
+        kinshipScope: calScope,
       }),
-    [events, members, lineageMap, calKind, calSystem]
+    [events, members, lineageMap, marriages, calKind, calSystem, calScope]
   );
 
   const totalYearlyEntries = useMemo(
@@ -1002,65 +1072,103 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         {activeView === 'timeline' && (
           <div className="flex-1 overflow-y-auto bg-[#FAF8F4]">
             {/* Filter Controls */}
-            <div className="px-4 sm:px-6 py-3 bg-white border-b border-[#EFECE4] flex flex-wrap items-center gap-2.5">
-              <div className="relative flex-1 min-w-[200px] max-w-xs">
-                <Search
-                  className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  aria-label="Tìm dấu mốc theo năm hoặc họ tên"
-                  value={tlSearch}
-                  onChange={(e) => setTlSearch(e.target.value)}
-                  placeholder="Tìm theo năm, họ tên, sự kiện..."
-                  className="w-full min-h-[36px] pl-8 pr-3 rounded-lg bg-[#FAF8F4] border border-[#D8D1C4] text-xs text-stone-900 focus:outline-none focus:border-emerald-800"
-                />
-              </div>
-
-              <div className="flex items-center gap-1 overflow-x-auto">
-                {(Object.keys(TIMELINE_KIND_LABELS) as Array<'all' | TimelineEntryKind>).map(
-                  (k) => (
+            <div className="px-4 sm:px-6 py-3 bg-white border-b border-[#EFECE4] space-y-2.5">
+              {/* Kinship Scope Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#F3EFE6]">
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Phạm vi huyết thống Dòng thời gian">
+                  <span className="text-[11px] font-semibold text-stone-500 uppercase tracking-wider mr-1">
+                    Phạm vi:
+                  </span>
+                  {KINSHIP_SCOPE_OPTIONS.map((opt) => (
                     <button
-                      key={k}
+                      key={opt.id}
                       type="button"
-                      onClick={() => setTlKind(k)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
-                        tlKind === k
+                      title={opt.hint}
+                      onClick={() => {
+                        setTlScope(opt.id);
+                        setTlBranch('all');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                        tlScope === opt.id
                           ? 'bg-emerald-900 text-white'
-                          : 'bg-[#F3EFE6] text-stone-700 hover:bg-stone-200'
+                          : 'bg-[#FAF8F4] border border-[#E6E1D6] text-stone-700 hover:border-emerald-800'
                       }`}
                     >
-                      {TIMELINE_KIND_LABELS[k]}
+                      {opt.label}
                     </button>
-                  )
-                )}
+                  ))}
+                </div>
+                <p className="text-[11px] text-stone-500">
+                  {tlScope === 'clan_family'
+                    ? 'Đã tách riêng Cháu ngoại, Thông gia & Cựu Dâu/Rể để tránh nhầm lẫn.'
+                    : tlScope === 'clan_plus_maternal'
+                      ? 'Gồm Nội tộc, Dâu/Rể và Cháu ngoại (hậu duệ mẫu hệ) · Ẩn Thông gia & ngoại tộc xa.'
+                      : tlScope === 'clan_plus_close_ext'
+                        ? 'Gồm thêm Cháu ngoại & Ông bà Thông gia · Tự động bỏ qua ngoại tộc xa & Cựu Dâu/Rể.'
+                        : 'Đang hiện toàn bộ sổ (gồm cả Cựu Dâu/Rể, ngoại tộc xa & hồ sơ chưa nối cây).'}
+                </p>
               </div>
 
-              {branches.length > 1 && (
-                <select
-                  aria-label="Lọc dòng thời gian theo chi nhánh"
-                  value={tlBranch}
-                  onChange={(e) => setTlBranch(e.target.value)}
-                  className="min-h-[36px] px-2.5 rounded-lg bg-[#FAF8F4] border border-[#D8D1C4] text-xs text-stone-800"
-                >
-                  <option value="all">Tất cả Chi</option>
-                  {branches.map((b) => (
-                    <option key={b} value={b}>
-                      {b}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative flex-1 min-w-[200px] max-w-xs">
+                  <Search
+                    className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    aria-label="Tìm dấu mốc theo năm hoặc họ tên"
+                    value={tlSearch}
+                    onChange={(e) => setTlSearch(e.target.value)}
+                    placeholder="Tìm theo năm, họ tên, sự kiện..."
+                    className="w-full min-h-[36px] pl-8 pr-3 rounded-lg bg-[#FAF8F4] border border-[#D8D1C4] text-xs text-stone-900 focus:outline-none focus:border-emerald-800"
+                  />
+                </div>
 
-              <button
-                type="button"
-                onClick={() => setTlOrder((o) => (o === 'asc' ? 'desc' : 'asc'))}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer ml-auto"
-              >
-                <ArrowDownUp className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                <span>{tlOrder === 'asc' ? 'Xưa → Nay' : 'Nay → Xưa'}</span>
-              </button>
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {(Object.keys(TIMELINE_KIND_LABELS) as Array<'all' | TimelineEntryKind>).map(
+                    (k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setTlKind(k)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
+                          tlKind === k
+                            ? 'bg-emerald-900 text-white'
+                            : 'bg-[#F3EFE6] text-stone-700 hover:bg-stone-200'
+                        }`}
+                      >
+                        {TIMELINE_KIND_LABELS[k]}
+                      </button>
+                    )
+                  )}
+                </div>
+
+                {timelineBranchOptions.length > 1 && (
+                  <select
+                    aria-label="Lọc dòng thời gian theo chi nhánh"
+                    value={tlBranch}
+                    onChange={(e) => setTlBranch(e.target.value)}
+                    className="min-h-[36px] px-2.5 rounded-lg bg-[#FAF8F4] border border-[#D8D1C4] text-xs text-stone-800"
+                  >
+                    <option value="all">Tất cả Chi / Họ</option>
+                    {timelineBranchOptions.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setTlOrder((o) => (o === 'asc' ? 'desc' : 'asc'))}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer ml-auto"
+                >
+                  <ArrowDownUp className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                  <span>{tlOrder === 'asc' ? 'Xưa → Nay' : 'Nay → Xưa'}</span>
+                </button>
+              </div>
             </div>
 
             {/* Decade-Grouped Chronological Stream */}
@@ -1118,12 +1226,19 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
 
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500">
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
                                   <span className="font-mono font-bold text-emerald-950 tabular-nums">
                                     {item.year}
                                   </span>
                                   <span aria-hidden="true">·</span>
                                   <span>{TIMELINE_KIND_LABELS[item.kind]}</span>
+                                  {item.kinshipBadge && (
+                                    <span
+                                      className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10.5px] font-semibold leading-none ${getKinshipRoleBadgeClass(item.kinshipRole)}`}
+                                    >
+                                      {item.kinshipBadge}
+                                    </span>
+                                  )}
                                   {item.branch && (
                                     <>
                                       <span aria-hidden="true">·</span>
@@ -1172,47 +1287,82 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
         {activeView === 'yearly' && (
           <div className="flex-1 overflow-y-auto bg-[#FAF8F4]">
             {/* Filter Controls */}
-            <div className="px-4 sm:px-6 py-3 bg-white border-b border-[#EFECE4] flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex items-center gap-1 overflow-x-auto">
-                {(Object.keys(YEARLY_KIND_LABELS) as Array<'ALL' | YearlyCalendarEntryKind>).map(
-                  (k) => (
+            <div className="px-4 sm:px-6 py-3 bg-white border-b border-[#EFECE4] space-y-2.5">
+              {/* Kinship Scope Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#F3EFE6]">
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Phạm vi huyết thống Lịch năm">
+                  <span className="text-[11px] font-semibold text-stone-500 uppercase tracking-wider mr-1">
+                    Phạm vi:
+                  </span>
+                  {KINSHIP_SCOPE_OPTIONS.map((opt) => (
                     <button
-                      key={k}
+                      key={opt.id}
                       type="button"
-                      onClick={() => setCalKind(k)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
-                        calKind === k
+                      title={opt.hint}
+                      onClick={() => setCalScope(opt.id)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                        calScope === opt.id
                           ? 'bg-emerald-900 text-white'
-                          : 'bg-[#F3EFE6] text-stone-700 hover:bg-stone-200'
+                          : 'bg-[#FAF8F4] border border-[#E6E1D6] text-stone-700 hover:border-emerald-800'
                       }`}
                     >
-                      {YEARLY_KIND_LABELS[k]}
+                      {opt.label}
                     </button>
-                  )
-                )}
+                  ))}
+                </div>
+                <p className="text-[11px] text-stone-500">
+                  {calScope === 'clan_family'
+                    ? 'Chỉ hiển thị giỗ & sinh nhật Nội tộc + Dâu/Rể trực tiếp.'
+                    : calScope === 'clan_plus_maternal'
+                      ? 'Gồm Nội tộc, Dâu/Rể và Cháu ngoại (mẫu hệ) · Ẩn Thông gia & ngoại tộc xa.'
+                      : calScope === 'clan_plus_close_ext'
+                        ? 'Gồm thêm Cháu ngoại & Ông bà Thông gia · Ẩn ngoại tộc xa & Cựu Dâu/Rể.'
+                        : 'Đang hiện toàn bộ sổ (gồm Cựu Dâu/Rể, ngoại tộc xa & hồ sơ độc lập).'}
+                </p>
               </div>
 
-              <div className="flex items-center gap-1.5">
-                {(
-                  [
-                    { id: 'ALL', label: 'Âm & Dương' },
-                    { id: 'lunar', label: 'Âm lịch' },
-                    { id: 'solar', label: 'Dương lịch' },
-                  ] as const
-                ).map((sys) => (
-                  <button
-                    key={sys.id}
-                    type="button"
-                    onClick={() => setCalSystem(sys.id)}
-                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
-                      calSystem === sys.id
-                        ? 'border-emerald-900 bg-emerald-950/[0.08] text-emerald-950'
-                        : 'border-[#DCD6CA] bg-white text-stone-600 hover:bg-stone-50'
-                    }`}
-                  >
-                    {sys.label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {(Object.keys(YEARLY_KIND_LABELS) as Array<'ALL' | YearlyCalendarEntryKind>).map(
+                    (k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setCalKind(k)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
+                          calKind === k
+                            ? 'bg-emerald-900 text-white'
+                            : 'bg-[#F3EFE6] text-stone-700 hover:bg-stone-200'
+                        }`}
+                      >
+                        {YEARLY_KIND_LABELS[k]}
+                      </button>
+                    )
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'ALL', label: 'Âm & Dương' },
+                      { id: 'lunar', label: 'Âm lịch' },
+                      { id: 'solar', label: 'Dương lịch' },
+                    ] as const
+                  ).map((sys) => (
+                    <button
+                      key={sys.id}
+                      type="button"
+                      onClick={() => setCalSystem(sys.id)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                        calSystem === sys.id
+                          ? 'border-emerald-900 bg-emerald-950/[0.08] text-emerald-950'
+                          : 'border-[#DCD6CA] bg-white text-stone-600 hover:bg-stone-50'
+                      }`}
+                    >
+                      {sys.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -1313,13 +1463,29 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                                 </span>
                               </div>
                               <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <p className="text-xs font-semibold text-stone-900 leading-snug">
-                                    {entry.title}
-                                  </p>
-                                  <p className="text-[11px] text-stone-500 mt-0.5">
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="text-xs font-semibold text-stone-900 leading-snug">
+                                      {entry.title}
+                                    </p>
+                                    {entry.kinshipBadge && (
+                                      <span
+                                        className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none ${getKinshipRoleBadgeClass(entry.kinshipRole)}`}
+                                      >
+                                        {entry.kinshipBadge}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] text-stone-500">
                                     {entry.subtitle}
                                   </p>
+                                  {entry.relationNote &&
+                                    entry.kinshipRole &&
+                                    entry.kinshipRole !== 'blood' && (
+                                      <p className="text-[11px] text-stone-600">
+                                        {entry.relationNote}
+                                      </p>
+                                    )}
                                   {entry.location && (
                                     <p className="text-[11px] text-stone-500 flex items-center gap-1 mt-0.5 truncate">
                                       <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />

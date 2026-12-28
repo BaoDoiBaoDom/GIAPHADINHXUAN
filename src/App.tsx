@@ -3828,6 +3828,7 @@ export default function App() {
           asPage
           events={events}
           members={activeMembers}
+          marriages={marriages}
           lineageMap={lineageMap}
           initialTab={eventsPageTab}
           isAdmin={canManage}
@@ -3955,6 +3956,8 @@ export default function App() {
       {activeTab === 'map' && (
         <ClanMapView
           members={activeMembers}
+          marriages={marriages}
+          lineageMap={lineageMap}
           clanName={clanName}
           ancestralHallAddress={ancestralHallAddress}
           onSelectProfile={openQuickProfile}
@@ -3966,6 +3969,8 @@ export default function App() {
           clanName={clanName}
           clanMotto={clanMotto}
           members={activeMembers}
+          marriages={marriages}
+          lineageMap={lineageMap}
           events={events}
           chronicles={chronicles}
           awards={scholarshipAwards}

@@ -240,6 +240,89 @@ test('Phase 4: Patrilineal Branch Statistics satisfies Invariant #14 (100% exact
   const cleanReport = computePatrilinealBranches(SEED_MEMBERS, SEED_MARRIAGES, lineageMap);
   assert.equal(cleanReport.invariantPassed, true);
   assert.equal(cleanReport.accountedTotal, SEED_MEMBERS.length);
+  assert.equal(cleanReport.trulyUnconnectedCount, 0);
+});
+
+test('Phase 4: Separates Connected External/Thông gia from Truly Unconnected Clusters & Orphans', () => {
+  // Build a realistic family tree with:
+  // - Đời 1: Đinh Xuân Trị (founder) & Nguyễn Thị Hằng (spouse)
+  // - Đời 2: Đinh Xuân Mở (son) & Trần Thị Mai (con dâu)
+  // - Thông gia: Ông Trần Văn Ba (cha của con dâu Trần Thị Mai) -> CONNECTED external!
+  // - Đời 3: Đinh Thị Lan (con gái ĐX) & Nguyễn Phước Hải (con rể)
+  // - Cháu ngoại: Nguyễn Phước Khánh (con của Đinh Thị Lan & Nguyễn Phước Hải) -> CONNECTED external!
+  // - Cụm rời (2 người): Lê Văn Rời & Phạm Thị Rời (vợ chồng chưa nối vào cây chính) -> UNCONNECTED cluster!
+  // - Hồ sơ đơn lẻ (1 người): Đinh Xuân Mồ Côi (0 liên kết) -> UNCONNECTED orphan!
+  const members: Member[] = [
+    { id: 'DX1', fullName: 'Đinh Xuân Trị', gender: 'male', generation: 1, branch: 'Tổ đường', isLiving: false, spouseIds: ['SP1'], visibility: 'public' },
+    { id: 'SP1', fullName: 'Nguyễn Thị Hằng', gender: 'female', generation: 1, branch: 'Tổ đường', isLiving: false, spouseIds: ['DX1'], visibility: 'public' },
+    { id: 'DX2', fullName: 'Đinh Xuân Mở', gender: 'male', generation: 2, branch: 'Đinh Xuân', fatherId: 'DX1', motherId: 'SP1', isLiving: false, spouseIds: ['DAU2'], visibility: 'public' },
+    { id: 'DAU2', fullName: 'Trần Thị Mai', gender: 'female', generation: 2, branch: 'Đinh Xuân', fatherId: 'TG2', isLiving: false, spouseIds: ['DX2'], visibility: 'public' },
+    { id: 'TG2', fullName: 'Trần Văn Ba', gender: 'male', generation: 1, branch: 'Đinh Xuân', isLiving: false, spouseIds: [], visibility: 'public' },
+    { id: 'DX3', fullName: 'Đinh Thị Lan', gender: 'female', generation: 3, branch: 'Đinh Xuân', fatherId: 'DX2', motherId: 'DAU2', isLiving: true, spouseIds: ['RE3'], visibility: 'public' },
+    { id: 'RE3', fullName: 'Nguyễn Phước Hải', gender: 'male', generation: 3, branch: 'Đinh Xuân', isLiving: true, spouseIds: ['DX3'], visibility: 'public' },
+    { id: 'MAT4', fullName: 'Nguyễn Phước Khánh', gender: 'male', generation: 4, branch: 'Đinh Xuân', fatherId: 'RE3', motherId: 'DX3', isLiving: true, spouseIds: [], visibility: 'public' },
+    { id: 'CL1', fullName: 'Lê Văn Rời', gender: 'male', generation: 4, branch: 'Khác', isLiving: true, spouseIds: ['CL2'], visibility: 'public' },
+    { id: 'CL2', fullName: 'Phạm Thị Rời', gender: 'female', generation: 4, branch: 'Khác', isLiving: true, spouseIds: ['CL1'], visibility: 'public' },
+    { id: 'ORPH1', fullName: 'Đinh Xuân Mồ Côi', gender: 'male', generation: 5, branch: 'Khác', isLiving: true, spouseIds: [], visibility: 'public' },
+  ];
+  const marriages = [
+    { id: 'M1', husbandId: 'DX1', wifeId: 'SP1', status: 'married' as const, order: 1, visibility: 'public' as const },
+    { id: 'M2', husbandId: 'DX2', wifeId: 'DAU2', status: 'married' as const, order: 1, visibility: 'public' as const },
+    { id: 'M3', husbandId: 'RE3', wifeId: 'DX3', status: 'married' as const, order: 1, visibility: 'public' as const },
+    { id: 'M4', husbandId: 'CL1', wifeId: 'CL2', status: 'married' as const, order: 1, visibility: 'public' as const },
+  ];
+  const tags = [
+    {
+      id: 'TAG_DX',
+      name: 'Dòng họ Đinh Xuân',
+      category: 'DONG_HO' as const,
+      inheritance: 'phu_he' as const,
+      color: '#065f46',
+      autoAssign: true,
+      visibility: 'public' as const,
+      order: 1,
+    },
+  ];
+  const tagAssignments = [
+    { id: 'TA1', tagId: 'TAG_DX', memberId: 'DX1', exclude: false, visibility: 'public' as const },
+  ];
+
+  const lMap = computeLineageAndTagsMap(members, marriages, tags, tagAssignments);
+  const report = computePatrilinealBranches(members, marriages, lMap);
+
+  assert.equal(report.invariantPassed, true);
+  assert.equal(report.accountedTotal, members.length);
+
+  // Branch must hold ONLY patrilineal ĐX (DX2, DX3) + direct in-laws (DAU2, RE3) = 4
+  const branchBucket = report.buckets.find((b) => b.kind === 'branch');
+  assert.ok(branchBucket);
+  assert.equal(branchBucket.members.length, 4);
+  assert.equal(branchBucket.bloodCount, 2);
+  assert.equal(branchBucket.inLawCount, 2);
+
+  // External Connected bucket must hold BOTH Cháu ngoại (MAT4) AND Thông gia (TG2) = 2, NOT Unconnected!
+  const externalBucket = report.buckets.find((b) => b.kind === 'external');
+  assert.ok(externalBucket, 'Connected external relatives must have dedicated external bucket');
+  assert.equal(externalBucket.members.length, 2);
+  assert.equal(externalBucket.maternalCount, 1);
+  assert.equal(externalBucket.externalFamilyCount, 1);
+  assert.ok(externalBucket.members.some((m) => m.id === 'MAT4'));
+  assert.ok(externalBucket.members.some((m) => m.id === 'TG2'));
+  assert.equal(externalBucket.memberDiagnosis?.['MAT4']?.category, 'maternal_descendant');
+  assert.equal(externalBucket.memberDiagnosis?.['TG2']?.category, 'external_in_law_family');
+
+  // Unconnected bucket must hold ONLY truly isolated profiles (CL1, CL2, ORPH1) = 3
+  const unconnectedBucket = report.buckets.find((b) => b.kind === 'unconnected');
+  assert.ok(unconnectedBucket);
+  assert.equal(unconnectedBucket.members.length, 3);
+  assert.equal(report.connectedExternalCount, 2);
+  assert.equal(report.trulyUnconnectedCount, 3);
+  assert.equal(report.disconnectedClusterCount, 1);
+  assert.equal(report.isolatedOrphanCount, 1);
+  assert.equal(unconnectedBucket.memberDiagnosis?.['CL1']?.category, 'disconnected_cluster');
+  assert.equal(unconnectedBucket.memberDiagnosis?.['CL2']?.category, 'disconnected_cluster');
+  assert.equal(unconnectedBucket.memberDiagnosis?.['ORPH1']?.category, 'isolated_orphan');
+  assert.ok(!unconnectedBucket.members.some((m) => m.id === 'TG2' || m.id === 'MAT4'));
 });
 
 test('Phase 4: Home Alert Slides & Chronicle Rich Text parser', () => {

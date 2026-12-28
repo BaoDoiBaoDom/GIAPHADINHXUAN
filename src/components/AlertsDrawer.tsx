@@ -104,27 +104,27 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-stone-950/35 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex justify-end bg-stone-950/35 backdrop-blur-[2px] overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="alerts-drawer-title"
       onClick={onClose}
     >
       <div
-        className="animate-slide-in-right w-full max-w-md h-full bg-[#FAF8F4] border-l border-[#E7E2D8] shadow-2xl flex flex-col"
+        className="animate-slide-in-right w-full max-w-full sm:max-w-md h-full bg-[#FAF8F4] sm:border-l border-[#E7E2D8] shadow-2xl flex flex-col overflow-x-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
         <div className="pt-safe bg-white border-b border-[#E7E2D8]">
-          <div className="px-5 py-4 flex items-center justify-between gap-3">
-            <div className="min-w-0">
+          <div className="px-4 sm:px-5 py-3.5 sm:py-4 flex items-center justify-between gap-2.5">
+            <div className="min-w-0 flex-1">
               <h2
                 id="alerts-drawer-title"
-                className="font-serif text-xl font-semibold text-stone-900 truncate"
+                className="font-serif text-lg sm:text-xl font-semibold text-stone-900 leading-tight truncate"
               >
                 Cảnh báo & Lịch 5 đời
               </h2>
-              <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+              <p className="text-xs text-stone-500 mt-0.5 tabular-nums leading-snug">
                 {bundle.unreadCount > 0
                   ? `${bundle.unreadCount} thông báo quan trọng chưa xem`
                   : 'Đã xem hết thông báo mới trong phạm vi'}
@@ -134,7 +134,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Đóng ngăn kéo thông báo"
-              className="min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-stone-500 hover:bg-stone-100 cursor-pointer"
+              className="min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-stone-500 hover:bg-stone-100 shrink-0 cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -145,7 +145,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
         <div
           role="tablist"
           aria-label="Phân loại thông báo"
-          className="px-4 pt-3 pb-2 bg-white border-b border-[#E7E2D8] grid grid-cols-3 gap-1.5"
+          className="px-3.5 sm:px-4 pt-2.5 pb-2 bg-white border-b border-[#E7E2D8] grid grid-cols-3 gap-1.5"
         >
           {(
             [
@@ -167,15 +167,15 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setTab(t.id)}
-                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                className={`min-w-0 min-h-[38px] px-2 py-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                   active
                     ? 'bg-emerald-900 text-white'
                     : 'bg-[#F5F2EB] text-stone-700 hover:bg-[#ECE7DC]'
                 }`}
               >
-                <span>{t.label}</span>
+                <span className="truncate">{t.label}</span>
                 <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums ${
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums shrink-0 ${
                     active
                       ? 'bg-white/20 text-white'
                       : t.accent
@@ -192,13 +192,16 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
 
         {/* Scope Indicator: Mặc định gọn trong phạm vi 5 đời quanh tài khoản xác minh */}
         {hasIdentity && canToggleAllScope ? (
-          <div className="px-4 py-2.5 bg-white/85 border-b border-[#E7E2D8] flex items-center justify-between gap-2 text-xs">
-            <span className="text-stone-600 truncate inline-flex items-center gap-1.5 min-w-0">
+          <div className="px-3.5 sm:px-4 py-2.5 bg-white/85 border-b border-[#E7E2D8] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-stone-600 inline-flex items-center gap-1.5 min-w-0 flex-1">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-800 shrink-0" aria-hidden="true" />
               <span className="truncate">
                 {scope === 'five_gen'
                   ? `5 đời quanh ${identityName || 'bạn'}`
                   : 'Rà soát toàn dòng họ'}
+              </span>
+              <span className="text-[11px] text-stone-400 tabular-nums shrink-0">
+                ({bundle.scopeMemberCount})
               </span>
             </span>
             <div
@@ -227,8 +230,8 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
             </div>
           </div>
         ) : hasIdentity ? (
-          <div className="px-4 py-2.5 bg-emerald-950/[0.04] border-b border-[#E7E2D8] flex items-center justify-between gap-2 text-xs text-stone-600">
-            <span className="inline-flex items-center gap-1.5 truncate">
+          <div className="px-3.5 sm:px-4 py-2.5 bg-emerald-950/[0.04] border-b border-[#E7E2D8] flex flex-wrap items-center justify-between gap-2 text-xs text-stone-600">
+            <span className="inline-flex items-center gap-1.5 min-w-0 flex-1">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-800 shrink-0" aria-hidden="true" />
               <span className="truncate">
                 Phạm vi <strong>5 đời</strong> quanh {identityName || 'tài khoản của bạn'}
@@ -239,7 +242,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
             </span>
           </div>
         ) : (
-          <div className="px-4 py-2 bg-white/80 border-b border-[#E7E2D8] flex items-center justify-between gap-2 text-xs text-stone-500">
+          <div className="px-3.5 sm:px-4 py-2 bg-white/80 border-b border-[#E7E2D8] flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500">
             <span>Phạm vi quản trị: Toàn dòng họ</span>
             <span className="tabular-nums font-medium text-emerald-900">
               {bundle.scopeMemberCount} hồ sơ
@@ -249,7 +252,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
 
         {/* Category Filter Strip for Upcoming Tab */}
         {tab === 'upcoming' && bundle.upcoming.length > 0 && (
-          <div className="px-4 py-2 bg-white border-b border-[#E7E2D8] flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="px-3.5 sm:px-4 py-2 bg-white border-b border-[#E7E2D8] flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {(
               [
                 { id: 'all', label: 'Tất cả' },
@@ -267,7 +270,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
                   key={chip.id}
                   type="button"
                   onClick={() => setUpcomingFilter(chip.id)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     isSelected
                       ? 'bg-emerald-900 text-white'
                       : 'bg-[#F5F2EB] text-stone-700 hover:bg-[#ECE7DC]'
@@ -282,14 +285,14 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
 
         {/* Action Strip for Fresh Tab */}
         {tab === 'fresh' && bundle.fresh.length > 0 && (
-          <div className="px-4 py-2 bg-[#F5F2EB]/80 border-b border-[#E7E2D8] flex items-center justify-between gap-2">
-            <span className="text-[11px] text-stone-500">
+          <div className="px-3.5 sm:px-4 py-2 bg-[#F5F2EB]/80 border-b border-[#E7E2D8] flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <span className="text-[11px] text-stone-500 leading-snug min-w-0 flex-1">
               Giỗ 30 ngày, sinh nhật 14 ngày & mốc mừng thọ chẵn
             </span>
             <button
               type="button"
               onClick={() => onMarkAllSeen(bundle.fresh.map((i) => i.id))}
-              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-900 hover:underline shrink-0 cursor-pointer"
+              className="min-h-[30px] inline-flex items-center gap-1 text-xs font-semibold text-emerald-900 hover:underline shrink-0 cursor-pointer"
             >
               <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Đã xem hết</span>
@@ -298,13 +301,15 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
         )}
 
         {/* Alert Items List */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-4 space-y-2.5">
           {items.length === 0 ? (
             <div className="bg-white border border-[#E7E2D8] rounded-xl py-10 px-5 text-center space-y-2">
               <Bell className="w-7 h-7 text-stone-300 mx-auto" aria-hidden="true" />
               <p className="text-sm font-medium text-stone-700">
                 {tab === 'fresh'
-                  ? 'Không có cảnh báo mới trong phạm vi 5 đời'
+                  ? scope === 'five_gen'
+                    ? 'Không có cảnh báo mới trong phạm vi 5 đời'
+                    : 'Không có cảnh báo mới trong toàn dòng họ'
                   : tab === 'upcoming'
                     ? 'Chưa có lịch giỗ, sinh nhật hoặc mừng thọ phù hợp'
                     : 'Hồ sơ trong phạm vi này đã khá đầy đủ'}
@@ -350,30 +355,32 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
               return (
                 <div
                   key={item.id}
-                  className="bg-white border border-[#E7E2D8] hover:border-emerald-900/40 rounded-xl p-3.5 flex items-start gap-3 transition-colors"
+                  className="bg-white border border-[#E7E2D8] hover:border-emerald-900/40 rounded-xl p-3 sm:p-3.5 flex items-start gap-2.5 sm:gap-3 transition-colors overflow-hidden"
                 >
                   <button
                     type="button"
                     onClick={() => handleItemClick(item)}
-                    className="flex items-start gap-3 flex-1 min-w-0 text-left cursor-pointer"
+                    className="flex items-start gap-2.5 sm:gap-3 flex-1 min-w-0 text-left cursor-pointer"
                   >
                     <div
-                      className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${iconBoxStyle}`}
+                      className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${iconBoxStyle}`}
                     >
                       <Icon className="w-4 h-4" aria-hidden="true" />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="text-sm font-semibold text-stone-900 leading-snug">
-                          {item.title}
-                        </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span
-                          className={`text-[11px] font-medium px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 tabular-nums ${badgeStyle}`}
+                          className={`inline-flex items-center text-[11px] font-medium px-2 py-0.5 rounded-md leading-tight max-w-full break-words tabular-nums ${badgeStyle}`}
                         >
                           {item.badge}
                         </span>
                       </div>
-                      <p className="text-xs text-stone-500 leading-relaxed">{item.subtitle}</p>
+                      <p className="text-[13.5px] sm:text-sm font-semibold text-stone-900 leading-snug break-words">
+                        {item.title}
+                      </p>
+                      <p className="text-xs text-stone-500 leading-relaxed break-words">
+                        {item.subtitle}
+                      </p>
                       {item.missingFields && item.missingFields.length > 0 && (
                         <div className="flex flex-wrap gap-1 pt-0.5">
                           {item.missingFields.map((f) => (
@@ -395,9 +402,9 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
                       onClick={() => onMarkOneSeen(item.id)}
                       title="Đánh dấu đã xem"
                       aria-label={`Đánh dấu đã xem: ${item.title}`}
-                      className="w-7 h-7 rounded-lg border border-[#E7E2D8] text-stone-400 hover:text-emerald-900 hover:border-emerald-900/40 hover:bg-emerald-950/[0.04] flex items-center justify-center shrink-0 mt-0.5 transition-colors cursor-pointer"
+                      className="w-8 h-8 rounded-lg border border-[#E7E2D8] text-stone-400 hover:text-emerald-900 hover:border-emerald-900/40 hover:bg-emerald-950/[0.04] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                     >
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      <Check className="w-4 h-4" aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -407,7 +414,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 pt-3 pb-safe bg-white border-t border-[#E7E2D8] flex items-center justify-between gap-2">
+        <div className="px-3.5 sm:px-4 pt-3 pb-safe bg-white border-t border-[#E7E2D8] flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => {
@@ -418,7 +425,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
           >
             Mở toàn bộ Lịch Giỗ & Mộ phần →
           </button>
-          <span className="text-[11px] text-stone-400 tabular-nums">
+          <span className="text-[11px] text-stone-400 tabular-nums shrink-0">
             {bundle.scopeMemberCount} hồ sơ
           </span>
         </div>

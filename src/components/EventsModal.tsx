@@ -19,9 +19,15 @@ import type {
   EventCategory,
   EventRepeat,
   LineageInfo,
+  Marriage,
   Member,
 } from '../types/genealogy';
 import { getActiveMembers } from '../utils/genealogy';
+import {
+  classifyAllMembersKinship,
+  matchesKinshipScope,
+  type TimelineKinshipScope,
+} from '../utils/statsAnalytics';
 import {
   applyBurialStandardization,
   buildBurialDirectory,
@@ -39,6 +45,7 @@ export type EventsModalTab = 'yearly' | 'burial';
 interface EventsModalProps {
   events: ClanEvent[];
   members: Member[];
+  marriages?: Marriage[];
   lineageMap?: Record<string, LineageInfo>;
   initialTab?: EventsModalTab;
   isAdmin?: boolean;
@@ -61,6 +68,7 @@ const CATEGORY_LABELS: Record<'ALL' | EventCategory, string> = {
 export const EventsModal: React.FC<EventsModalProps> = ({
   events,
   members,
+  marriages = [],
   lineageMap = {},
   initialTab = 'yearly',
   isAdmin = false,
@@ -72,6 +80,7 @@ export const EventsModal: React.FC<EventsModalProps> = ({
   onBatchUpdateMembers,
 }) => {
   const [activeTab, setActiveTab] = useState<EventsModalTab>(initialTab);
+  const [kinshipScope, setKinshipScope] = useState<TimelineKinshipScope>('clan_family');
 
   // Tab 1: Yearly Memorials & Events state
   const [filter, setFilter] = useState<'ALL' | EventCategory>('ALL');
@@ -110,10 +119,23 @@ export const EventsModal: React.FC<EventsModalProps> = ({
 
   const activeMembers = useMemo(() => getActiveMembers(members), [members]);
 
+  const kinshipMap = useMemo(
+    () => classifyAllMembersKinship(activeMembers, marriages, lineageMap),
+    [activeMembers, marriages, lineageMap]
+  );
+
+  const scopedMembers = useMemo(() => {
+    if (kinshipScope === 'all_records') return activeMembers;
+    return activeMembers.filter((m) => {
+      const k = kinshipMap[m.id];
+      return k ? matchesKinshipScope(k.role, kinshipScope) : true;
+    });
+  }, [activeMembers, kinshipMap, kinshipScope]);
+
   // Auto-surface clan memorials from ThanhVien where ToChucGioDongHo = true if not already in SuKien
   const mergedEvents = useMemo(() => {
     const existingRelatedIds = new Set(events.map((e) => e.relatedMemberId).filter(Boolean));
-    const autoMemorials: ClanEvent[] = activeMembers
+    const autoMemorials: ClanEvent[] = scopedMembers
       .filter(
         (m) =>
           !m.isLiving &&
@@ -123,9 +145,10 @@ export const EventsModal: React.FC<EventsModalProps> = ({
       )
       .map((m) => {
         const match = m.lunarMemorialDate?.match(/(\d{1,2})\s*[/-]\s*(\d{1,2})/);
+        const kInfo = kinshipMap[m.id];
         return {
           id: `AUTO_GIO_${m.id}`,
-          title: `Giỗ dòng họ: ${m.fullName} (${lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`})`,
+          title: `Giỗ dòng họ: ${m.fullName} (${kInfo?.safeDoiLabel ?? lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`})`,
           category: 'CLAN_MEMORIAL',
           calendarType: 'lunar',
           lunarDate: m.lunarMemorialDate,
@@ -135,12 +158,18 @@ export const EventsModal: React.FC<EventsModalProps> = ({
           day: match ? Number(match[1]) : 1,
           month: match ? Number(match[2]) : 1,
           location: m.burialPlace,
+          description: kInfo?.relationNote,
           relatedMemberId: m.id,
           visibility: 'public',
         };
       });
-    return [...events, ...autoMemorials];
-  }, [events, activeMembers, lineageMap]);
+    const scopedCustomEvents = events.filter((ev) => {
+      if (!ev.relatedMemberId || kinshipScope === 'all_records') return true;
+      const k = kinshipMap[ev.relatedMemberId];
+      return k ? matchesKinshipScope(k.role, kinshipScope) : true;
+    });
+    return [...scopedCustomEvents, ...autoMemorials];
+  }, [events, scopedMembers, kinshipMap, kinshipScope, lineageMap]);
 
   const visibleEvents = useMemo(() => {
     return mergedEvents
@@ -148,20 +177,20 @@ export const EventsModal: React.FC<EventsModalProps> = ({
       .sort((a, b) => a.month - b.month || a.day - b.day);
   }, [mergedEvents, filter]);
 
-  // Burial directory computations
+  // Burial directory computations (scoped by Nội tộc / Cháu ngoại / Thông gia / Toàn sổ)
   const allBurials = useMemo(
-    () => buildBurialDirectory(activeMembers, lineageMap),
-    [activeMembers, lineageMap]
+    () => buildBurialDirectory(scopedMembers, lineageMap),
+    [scopedMembers, lineageMap]
   );
   const burialSummary = useMemo(() => summarizeBurialDirectory(allBurials), [allBurials]);
 
   const filteredBurials = useMemo(
     () =>
-      buildBurialDirectory(activeMembers, lineageMap, {
+      buildBurialDirectory(scopedMembers, lineageMap, {
         search: burialSearch,
         pinFilter: burialPinFilter,
       }),
-    [activeMembers, lineageMap, burialSearch, burialPinFilter]
+    [scopedMembers, lineageMap, burialSearch, burialPinFilter]
   );
 
   const cemeteryGroups = useMemo(
@@ -366,36 +395,63 @@ export const EventsModal: React.FC<EventsModalProps> = ({
         {/* ==================== TAB 1: LỊCH GIỖ & SỰ KIỆN ==================== */}
         {activeTab === 'yearly' && (
           <>
-            <div className="px-5 sm:px-6 py-3 bg-white/80 border-b border-[#E6E1D6] flex flex-wrap items-center justify-between gap-3">
-              <div
-                className="flex flex-wrap items-center gap-1.5"
-                role="group"
-                aria-label="Lọc loại sự kiện"
-              >
-                {(['ALL', 'CLAN_MEMORIAL', 'MEMORIAL', 'EVENT'] as const).map((cat) => (
+            <div className="px-5 sm:px-6 py-3 bg-white/80 border-b border-[#E6E1D6] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  role="group"
+                  aria-label="Lọc loại sự kiện"
+                >
+                  {(['ALL', 'CLAN_MEMORIAL', 'MEMORIAL', 'EVENT'] as const).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setFilter(cat)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        filter === cat
+                          ? 'bg-emerald-900 text-white'
+                          : 'bg-[#EFECE4] text-stone-700 hover:bg-stone-200'
+                      }`}
+                    >
+                      {CATEGORY_LABELS[cat]}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAdd((s) => !s)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 whitespace-nowrap cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{showAdd ? 'Ẩn biểu mẫu' : 'Thêm sự kiện'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Phạm vi dòng họ trong lịch giỗ">
+                <span className="text-[11px] font-medium text-stone-500 mr-1">Phạm vi:</span>
+                {(
+                  [
+                    { id: 'clan_family', label: 'Nội tộc & Dâu/Rể' },
+                    { id: 'clan_plus_maternal', label: '+ Cháu ngoại' },
+                    { id: 'clan_plus_close_ext', label: '+ Thông gia' },
+                    { id: 'all_records', label: 'Toàn sổ' },
+                  ] as const
+                ).map((opt) => (
                   <button
-                    key={cat}
+                    key={opt.id}
                     type="button"
-                    onClick={() => setFilter(cat)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                      filter === cat
-                        ? 'bg-emerald-900 text-white'
-                        : 'bg-[#EFECE4] text-stone-700 hover:bg-stone-200'
+                    onClick={() => setKinshipScope(opt.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      kinshipScope === opt.id
+                        ? 'bg-amber-900 text-white'
+                        : 'bg-white border border-[#E7E2D8] text-stone-600 hover:text-stone-900'
                     }`}
                   >
-                    {CATEGORY_LABELS[cat]}
+                    {opt.label}
                   </button>
                 ))}
               </div>
-
-              <button
-                type="button"
-                onClick={() => setShowAdd((s) => !s)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 whitespace-nowrap cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{showAdd ? 'Ẩn biểu mẫu' : 'Thêm sự kiện'}</span>
-              </button>
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
@@ -779,28 +835,54 @@ export const EventsModal: React.FC<EventsModalProps> = ({
                 </div>
               </div>
 
-              {/* Pin Filter Strip */}
-              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Lọc trạng thái tọa độ GPS">
-                {(
-                  [
-                    { id: 'all', label: `Tất cả (${burialSummary.total})` },
-                    { id: 'pinned', label: `Đã gắn GPS/Maps (${burialSummary.pinned})` },
-                    { id: 'unpinned', label: `Chưa gắn tọa độ (${burialSummary.unpinned})` },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setBurialPinFilter(opt.id)}
-                    className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                      burialPinFilter === opt.id
-                        ? 'bg-emerald-900 text-white'
-                        : 'bg-[#EFECE4] text-stone-700 hover:bg-stone-200'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              {/* Pin & Kinship Scope Filter Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Lọc trạng thái tọa độ GPS">
+                  {(
+                    [
+                      { id: 'all', label: `Tất cả (${burialSummary.total})` },
+                      { id: 'pinned', label: `Đã gắn GPS/Maps (${burialSummary.pinned})` },
+                      { id: 'unpinned', label: `Chưa gắn tọa độ (${burialSummary.unpinned})` },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setBurialPinFilter(opt.id)}
+                      className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        burialPinFilter === opt.id
+                          ? 'bg-emerald-900 text-white'
+                          : 'bg-[#EFECE4] text-stone-700 hover:bg-stone-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Phạm vi dòng họ trong danh bạ mộ phần">
+                  {(
+                    [
+                      { id: 'clan_family', label: 'Nội tộc & Dâu/Rể' },
+                      { id: 'clan_plus_maternal', label: '+ Cháu ngoại' },
+                      { id: 'clan_plus_close_ext', label: '+ Thông gia' },
+                      { id: 'all_records', label: 'Toàn sổ' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setKinshipScope(opt.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        kinshipScope === opt.id
+                          ? 'bg-amber-900 text-white'
+                          : 'bg-white border border-[#E7E2D8] text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 

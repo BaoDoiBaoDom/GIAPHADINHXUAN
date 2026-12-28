@@ -11,6 +11,7 @@ import type {
   TagAssignment,
 } from '../types/genealogy';
 import { getActiveMembers, normalizeVietnamese } from './genealogy';
+import { computeIsolatedMemberIds, hasIdentifiedDinhXuanClan } from './lineage';
 import { parseFaceTags, serializeFaceTags } from './phase3Tools';
 import { isAncestorOf, sanitizeId } from './validation';
 
@@ -1377,15 +1378,43 @@ export function parseGedcomToBundle(gedText: string): GedcomParseResult {
 // 5. THỐNG KÊ PHÂN NHÁNH GIA ĐÌNH CHUẨN PHỤ HỆ — BẤT BIẾN #14
 // ============================================================================
 
+export type PatrilinealBucketKind = 'ancestor' | 'branch' | 'external' | 'unconnected';
+
+export type PatrilinealDiagnosisCategory =
+  | 'ancestor'
+  | 'blood_patrilineal'
+  | 'in_law'
+  | 'maternal_descendant'
+  | 'external_in_law_family'
+  | 'disconnected_cluster'
+  | 'isolated_orphan';
+
+export interface PatrilinealMemberDiagnosis {
+  memberId: string;
+  category: PatrilinealDiagnosisCategory;
+  label: string;
+  bridgeMemberName?: string;
+  clusterSize?: number;
+  clusterHeadId?: string;
+}
+
 export interface PatrilinealBranchBucket {
   id: string;
   title: string;
   subtitle: string;
-  kind: 'ancestor' | 'branch' | 'unconnected';
+  kind: PatrilinealBucketKind;
   founderId?: string;
   members: Member[];
   livingCount: number;
   deceasedCount: number;
+  bloodCount?: number;
+  inLawCount?: number;
+  maternalCount?: number;
+  externalFamilyCount?: number;
+  clusterCount?: number;
+  clusterMemberCount?: number;
+  orphanCount?: number;
+  memberDiagnosis?: Record<string, PatrilinealMemberDiagnosis>;
 }
 
 export interface PatrilinealBranchReport {
@@ -1393,14 +1422,20 @@ export interface PatrilinealBranchReport {
   totalActive: number;
   accountedTotal: number;
   invariantPassed: boolean;
+  connectedExternalCount: number;
+  trulyUnconnectedCount: number;
+  disconnectedClusterCount: number;
+  isolatedOrphanCount: number;
 }
 
 /**
- * Mirrors legacy AdminOps.gs `computePatrilinealBranches_`:
- * Partitions ALL active members into disjoint sets:
- *   1. Deceased founding patriarchs (Đời gốc) + their spouses
- *   2. Each patrilineal sub-branch rooted at the founder's children (descendants + spouses)
- *   3. Chưa nối cây (any remaining disconnected profiles)
+ * Partitions ALL active members into mutually exclusive, disjoint sets (Invariant #14):
+ *   1. Tổ tiên đời gốc (Founding patriarchs + direct spouses)
+ *   2. Các nhánh Phụ hệ (Patrilineal descendants per founder's child + their 1-hop spouses)
+ *   3. Hệ Ngoại & Thông gia (Đã nối cây — Cháu ngoại / Hậu duệ mẫu hệ & gia đình bên dâu/rể
+ *      connected via valid parent/marriage edges in the family graph)
+ *   4. Chưa nối cây / Hồ sơ đứt gãy thật sự (Truly isolated components with ZERO path to the
+ *      main clan tree, further diagnosed into Disconnected Clusters vs Isolated Orphans)
  * Strictly satisfies Invariant #14: sum(bucket.members.length) === totalActive.
  */
 export function computePatrilinealBranches(
@@ -1411,18 +1446,30 @@ export function computePatrilinealBranches(
   const active = getActiveMembers(members);
   const byId = new Map(active.map((m) => [m.id, m]));
   const assigned = new Set<string>();
+  const hasDxClan = hasIdentifiedDinhXuanClan(lineageMap);
 
-  // Build quick spouse adjacency & children adjacency
+  // Build quick spouse adjacency, children adjacency, and full undirected family graph
   const spouseAdj = new Map<string, Set<string>>();
+  const undirectedAdj = new Map<string, Set<string>>();
+  for (const m of active) undirectedAdj.set(m.id, new Set());
+
+  const addUndirectedEdge = (a?: string, b?: string) => {
+    if (!a || !b || a === b || !byId.has(a) || !byId.has(b)) return;
+    undirectedAdj.get(a)!.add(b);
+    undirectedAdj.get(b)!.add(a);
+  };
+
   const addSpouseEdge = (a?: string, b?: string) => {
     if (!a || !b || a === b || !byId.has(a) || !byId.has(b)) return;
     if (!spouseAdj.has(a)) spouseAdj.set(a, new Set());
     if (!spouseAdj.has(b)) spouseAdj.set(b, new Set());
     spouseAdj.get(a)!.add(b);
     spouseAdj.get(b)!.add(a);
+    addUndirectedEdge(a, b);
   };
+
   for (const m of active) {
-    for (const sid of m.spouseIds) addSpouseEdge(m.id, sid);
+    for (const sid of m.spouseIds ?? []) addSpouseEdge(m.id, sid);
   }
   for (const mr of marriages) {
     addSpouseEdge(mr.husbandId, mr.wifeId);
@@ -1434,11 +1481,13 @@ export function computePatrilinealBranches(
       const list = childrenByParent.get(m.fatherId) ?? [];
       list.push(m);
       childrenByParent.set(m.fatherId, list);
+      addUndirectedEdge(m.fatherId, m.id);
     }
     if (m.motherId && byId.has(m.motherId)) {
       const list = childrenByParent.get(m.motherId) ?? [];
       list.push(m);
       childrenByParent.set(m.motherId, list);
+      addUndirectedEdge(m.motherId, m.id);
     }
   }
 
@@ -1466,25 +1515,41 @@ export function computePatrilinealBranches(
 
   const buckets: PatrilinealBranchBucket[] = [];
 
-  // Bucket 1: Founding Ancestors (Tổ tiên đời gốc đã khuất + phối ngẫu)
+  // Bucket 1: Founding Ancestors (Tổ tiên đời gốc + phối ngẫu)
   const ancestorGroup: Member[] = [];
+  const ancestorDiag: Record<string, PatrilinealMemberDiagnosis> = {};
   const branchHeadCandidates: Member[] = [];
 
   for (const founder of primaryFounders) {
     if (!assigned.has(founder.id)) {
       assigned.add(founder.id);
       ancestorGroup.push(founder);
+      ancestorDiag[founder.id] = {
+        memberId: founder.id,
+        category: 'ancestor',
+        label: `Thủy tổ Đời ${minRootGen}`,
+      };
     }
     for (const spId of spouseAdj.get(founder.id) ?? []) {
       const sp = byId.get(spId);
       if (sp && !assigned.has(sp.id)) {
         assigned.add(sp.id);
         ancestorGroup.push(sp);
+        ancestorDiag[sp.id] = {
+          memberId: sp.id,
+          category: 'ancestor',
+          label: `Phối ngẫu Thủy tổ Đời ${minRootGen}`,
+          bridgeMemberName: founder.fullName,
+        };
       }
     }
     const kids = (childrenByParent.get(founder.id) ?? [])
       .filter((k) => !assigned.has(k.id))
-      .sort((a, b) => (a.birthOrder ?? 99) - (b.birthOrder ?? 99) || (a.birthYear ?? 9999) - (b.birthYear ?? 9999));
+      .sort(
+        (a, b) =>
+          (a.birthOrder ?? 99) - (b.birthOrder ?? 99) ||
+          (a.birthYear ?? 9999) - (b.birthYear ?? 9999)
+      );
     for (const k of kids) {
       if (!branchHeadCandidates.some((x) => x.id === k.id)) {
         branchHeadCandidates.push(k);
@@ -1493,6 +1558,9 @@ export function computePatrilinealBranches(
   }
 
   if (ancestorGroup.length > 0) {
+    const ancestorBloodCount = ancestorGroup.filter(
+      (m) => !hasDxClan || Boolean(lineageMap[m.id]?.isBloodDinhXuan)
+    ).length;
     buckets.push({
       id: 'ANCESTOR_ROOT',
       title: `Tổ tiên đời gốc (Đời ${minRootGen})`,
@@ -1502,48 +1570,84 @@ export function computePatrilinealBranches(
       members: ancestorGroup,
       livingCount: ancestorGroup.filter((m) => m.isLiving).length,
       deceasedCount: ancestorGroup.filter((m) => !m.isLiving).length,
+      bloodCount: ancestorBloodCount,
+      inLawCount: ancestorGroup.length - ancestorBloodCount,
+      memberDiagnosis: ancestorDiag,
     });
   }
 
-  // Bucket 2..N: Pass 1 — Patrilineal bloodline descendants ONLY (prevents cross-branch marriage theft)
-  const branchEntries: Array<{ head: Member; members: Member[] }> = [];
+  // Bucket 2..N: Pass 1 — Patrilineal bloodline descendants ONLY
+  // When Đinh Xuân clan is identified, strictly follow `isBloodDinhXuan` so maternal descendants
+  // (cháu ngoại của con gái lấy chồng họ khác) are classified cleanly in the External Connected bucket.
+  const branchEntries: Array<{
+    head: Member;
+    members: Member[];
+    bloodCount: number;
+    inLawCount: number;
+    diagnosis: Record<string, PatrilinealMemberDiagnosis>;
+  }> = [];
 
   for (const head of branchHeadCandidates) {
     if (assigned.has(head.id)) continue;
     const branchMembers: Member[] = [];
+    const branchDiag: Record<string, PatrilinealMemberDiagnosis> = {};
     const queue: Member[] = [head];
+    let qIdx = 0;
     assigned.add(head.id);
 
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
+    while (qIdx < queue.length) {
+      const cur = queue[qIdx++];
       branchMembers.push(cur);
+      const curDoi = lineageMap[cur.id]?.effectiveDoi ?? cur.generation;
+      branchDiag[cur.id] = {
+        memberId: cur.id,
+        category: 'blood_patrilineal',
+        label: `Chính tộc Đời ${curDoi}`,
+      };
 
-      // Prefer patrilineal children (fatherId) first, then maternal children
       const kids = (childrenByParent.get(cur.id) ?? []).sort((a, b) => {
         const aPat = a.fatherId === cur.id ? 0 : 1;
         const bPat = b.fatherId === cur.id ? 0 : 1;
         return aPat - bPat;
       });
       for (const kid of kids) {
-        if (!assigned.has(kid.id)) {
-          assigned.add(kid.id);
-          queue.push(kid);
+        if (assigned.has(kid.id)) continue;
+        if (hasDxClan && !lineageMap[kid.id]?.isBloodDinhXuan) {
+          // Leave maternal grandchildren (cháu ngoại) for the External Connected bucket
+          continue;
         }
+        assigned.add(kid.id);
+        queue.push(kid);
       }
     }
 
-    branchEntries.push({ head, members: branchMembers });
+    branchEntries.push({
+      head,
+      members: branchMembers,
+      bloodCount: branchMembers.length,
+      inLawCount: 0,
+      diagnosis: branchDiag,
+    });
   }
 
-  // Pass 2 — Attach unassigned spouses (dâu / rể) cleanly to their spouse's branch
+  // Pass 2 — Attach unassigned 1-hop direct spouses (Dâu / Rể trực tiếp) to their spouse's branch
   for (const entry of branchEntries) {
     const snapshot = [...entry.members];
     for (const member of snapshot) {
       for (const spId of spouseAdj.get(member.id) ?? []) {
         const sp = byId.get(spId);
         if (sp && !assigned.has(sp.id)) {
+          if (hasDxClan && lineageMap[sp.id]?.isFormerInLawDinhXuan) continue;
           assigned.add(sp.id);
           entry.members.push(sp);
+          entry.inLawCount += 1;
+          const spRole = sp.gender === 'female' ? 'Dâu' : 'Rể';
+          entry.diagnosis[sp.id] = {
+            memberId: sp.id,
+            category: 'in_law',
+            label: `${spRole} trực tiếp · Hôn phối với ${member.fullName}`,
+            bridgeMemberName: member.fullName,
+          };
         }
       }
     }
@@ -1561,20 +1665,245 @@ export function computePatrilinealBranches(
       members: entry.members,
       livingCount: entry.members.filter((m) => m.isLiving).length,
       deceasedCount: entry.members.filter((m) => !m.isLiving).length,
+      bloodCount: entry.bloodCount,
+      inLawCount: entry.inLawCount,
+      memberDiagnosis: entry.diagnosis,
     });
   }
 
-  // Final Bucket: Unconnected / Chưa nối cây (ensures 100% Invariant #14!)
-  const unconnected = active.filter((m) => !assigned.has(m.id));
-  if (unconnected.length > 0) {
+  // Partition ALL remaining unassigned members using undirected graph reachability:
+  //   - Connected to main tree (!isolatedSet) -> Hệ Ngoại & Thông gia (Đã nối cây)
+  //   - Not connected to main tree (isolatedSet) -> Chưa nối cây / Hồ sơ đứt gãy thật sự
+  const remaining = active.filter((m) => !assigned.has(m.id));
+  const isolatedSet = computeIsolatedMemberIds(active, marriages, primaryFounders[0]?.id);
+
+  const connectedExternalRaw = remaining.filter((m) => !isolatedSet.has(m.id));
+  const trulyUnconnectedRaw = remaining.filter((m) => isolatedSet.has(m.id));
+
+  // Pass 3 — Hệ Ngoại & Thông gia (Đã nối cây hợp lệ)
+  let connectedExternalCount = 0;
+  if (connectedExternalRaw.length > 0) {
+    // Multi-source BFS from core assigned clan (ancestors + patrilineal branches + direct in-laws)
+    // to determine exact bridge contact for every connected external relative
+    const bfsParent = new Map<string, string>();
+    const bfsDistance = new Map<string, number>();
+    const bfsQueue: string[] = [];
+    for (const coreId of assigned) {
+      bfsDistance.set(coreId, 0);
+      bfsQueue.push(coreId);
+    }
+    let bIdx = 0;
+    while (bIdx < bfsQueue.length) {
+      const curId = bfsQueue[bIdx++];
+      const curDist = bfsDistance.get(curId) ?? 0;
+      for (const nxtId of undirectedAdj.get(curId) ?? []) {
+        if (!bfsDistance.has(nxtId)) {
+          bfsDistance.set(nxtId, curDist + 1);
+          bfsParent.set(nxtId, curId);
+          bfsQueue.push(nxtId);
+        }
+      }
+    }
+
+    const externalDiag: Record<string, PatrilinealMemberDiagnosis> = {};
+    let maternalCount = 0;
+    let externalFamilyCount = 0;
+
+    for (const m of connectedExternalRaw) {
+      const lin = lineageMap[m.id];
+      const bridgeId = bfsParent.get(m.id);
+      const bridgeMember = bridgeId ? byId.get(bridgeId) : undefined;
+
+      if (lin?.isMaternalDinhXuan) {
+        maternalCount += 1;
+        const parentBridge =
+          (m.motherId && byId.get(m.motherId)) ||
+          (m.fatherId && byId.get(m.fatherId)) ||
+          bridgeMember;
+        const doiText = lin.maternalDoi ? `Đời ${lin.maternalDoi} Ngoại` : 'Hệ ngoại';
+        externalDiag[m.id] = {
+          memberId: m.id,
+          category: 'maternal_descendant',
+          label: parentBridge
+            ? `Cháu ngoại (${doiText}) · Qua ${parentBridge.fullName}`
+            : `Cháu ngoại (${doiText})`,
+          bridgeMemberName: parentBridge?.fullName,
+        };
+      } else {
+        externalFamilyCount += 1;
+        const spouseOfMaternal = [...(spouseAdj.get(m.id) ?? [])]
+          .map((sid) => byId.get(sid))
+          .find((sp) => sp && lineageMap[sp.id]?.isMaternalDinhXuan);
+
+        let descLabel = 'Thông gia / Gia đình bên ngoại';
+        let bridgeName = bridgeMember?.fullName;
+
+        if (lin?.isFormerInLawDinhXuan) {
+          const formerRole = m.gender === 'female' ? 'Cựu Dâu' : 'Cựu Rể';
+          descLabel = bridgeMember
+            ? `${formerRole} (đã ly hôn) · Từng kết hôn với ${bridgeMember.fullName}`
+            : `${formerRole} (đã ly hôn)`;
+        } else if (spouseOfMaternal) {
+          const spRole = m.gender === 'female' ? 'Dâu' : 'Rể';
+          descLabel = `${spRole} nhánh ngoại · Hôn phối với ${spouseOfMaternal.fullName}`;
+          bridgeName = spouseOfMaternal.fullName;
+        } else if (
+          bridgeMember &&
+          (bridgeMember.fatherId === m.id || bridgeMember.motherId === m.id) &&
+          lineageMap[bridgeMember.id]?.isInLawDinhXuan
+        ) {
+          descLabel = `Thông gia (Cha/Mẹ của ${bridgeMember.fullName})`;
+        } else if (bridgeMember && (m.fatherId === bridgeMember.id || m.motherId === bridgeMember.id)) {
+          descLabel = `Họ ngoại · Con của ${bridgeMember.fullName}`;
+        } else if (bridgeMember) {
+          descLabel = `Thông gia / Bên ngoại · Nối qua ${bridgeMember.fullName}`;
+        }
+
+        externalDiag[m.id] = {
+          memberId: m.id,
+          category: 'external_in_law_family',
+          label: descLabel,
+          bridgeMemberName: bridgeName,
+        };
+      }
+    }
+
+    const sortedExternal = [...connectedExternalRaw].sort((a, b) => {
+      const catA = externalDiag[a.id]?.category === 'maternal_descendant' ? 0 : 1;
+      const catB = externalDiag[b.id]?.category === 'maternal_descendant' ? 0 : 1;
+      if (catA !== catB) return catA - catB;
+      const distA = bfsDistance.get(a.id) ?? 99;
+      const distB = bfsDistance.get(b.id) ?? 99;
+      if (distA !== distB) return distA - distB;
+      return a.fullName.localeCompare(b.fullName, 'vi');
+    });
+
+    const subtitleParts: string[] = [];
+    if (maternalCount > 0) subtitleParts.push(`${maternalCount} cháu ngoại`);
+    if (externalFamilyCount > 0) subtitleParts.push(`${externalFamilyCount} thông gia / bên ngoại`);
+    subtitleParts.push('Đã nối cây hợp lệ');
+
+    connectedExternalCount = sortedExternal.length;
+    buckets.push({
+      id: 'EXTERNAL_CONNECTED',
+      title: 'Hệ Ngoại & Thông gia (Đã nối cây)',
+      subtitle: subtitleParts.join(' · '),
+      kind: 'external',
+      members: sortedExternal,
+      livingCount: sortedExternal.filter((m) => m.isLiving).length,
+      deceasedCount: sortedExternal.filter((m) => !m.isLiving).length,
+      maternalCount,
+      externalFamilyCount,
+      memberDiagnosis: externalDiag,
+    });
+  }
+
+  // Pass 4 — Chưa nối cây / Hồ sơ đứt gãy thật sự (Truly isolated components: Clusters vs Orphans)
+  let disconnectedClusterCount = 0;
+  let isolatedOrphanCount = 0;
+
+  if (trulyUnconnectedRaw.length > 0) {
+    const unconnectedIdSet = new Set(trulyUnconnectedRaw.map((m) => m.id));
+    const visitedUnc = new Set<string>();
+    const clusterComponents: Member[][] = [];
+    const orphanMembers: Member[] = [];
+    const unconnectedDiag: Record<string, PatrilinealMemberDiagnosis> = {};
+
+    for (const m of trulyUnconnectedRaw) {
+      if (visitedUnc.has(m.id)) continue;
+      const comp: Member[] = [];
+      const queue = [m.id];
+      let cIdx = 0;
+      visitedUnc.add(m.id);
+
+      while (cIdx < queue.length) {
+        const curId = queue[cIdx++];
+        const curMember = byId.get(curId);
+        if (curMember) comp.push(curMember);
+        for (const nxtId of undirectedAdj.get(curId) ?? []) {
+          if (unconnectedIdSet.has(nxtId) && !visitedUnc.has(nxtId)) {
+            visitedUnc.add(nxtId);
+            queue.push(nxtId);
+          }
+        }
+      }
+
+      if (comp.length === 1) {
+        const solo = comp[0];
+        orphanMembers.push(solo);
+        unconnectedDiag[solo.id] = {
+          memberId: solo.id,
+          category: 'isolated_orphan',
+          label: 'Hồ sơ đơn lẻ (0 liên kết Cha/Mẹ/Vợ-Chồng/Con)',
+          clusterSize: 1,
+        };
+      } else {
+        const compIds = new Set(comp.map((x) => x.id));
+        const sortedComp = [...comp].sort((a, b) => {
+          const aHasParentInComp =
+            (a.fatherId && compIds.has(a.fatherId)) || (a.motherId && compIds.has(a.motherId))
+              ? 1
+              : 0;
+          const bHasParentInComp =
+            (b.fatherId && compIds.has(b.fatherId)) || (b.motherId && compIds.has(b.motherId))
+              ? 1
+              : 0;
+          if (aHasParentInComp !== bHasParentInComp) return aHasParentInComp - bHasParentInComp;
+          const aBlood = lineageMap[a.id]?.isBloodDinhXuan ? 0 : 1;
+          const bBlood = lineageMap[b.id]?.isBloodDinhXuan ? 0 : 1;
+          if (aBlood !== bBlood) return aBlood - bBlood;
+          if (a.generation !== b.generation) return a.generation - b.generation;
+          return (a.birthYear ?? 9999) - (b.birthYear ?? 9999);
+        });
+        const head = sortedComp[0];
+        clusterComponents.push(sortedComp);
+        for (const item of sortedComp) {
+          unconnectedDiag[item.id] = {
+            memberId: item.id,
+            category: 'disconnected_cluster',
+            label:
+              item.id === head.id
+                ? `Đầu cụm rời (${sortedComp.length} người) — Nối hồ sơ này để ghép cả cụm`
+                : `Thuộc cụm rời (${sortedComp.length} người) · Đầu cụm: ${head.fullName}`,
+            bridgeMemberName: head.fullName,
+            clusterSize: sortedComp.length,
+            clusterHeadId: head.id,
+          };
+        }
+      }
+    }
+
+    clusterComponents.sort((a, b) => b.length - a.length);
+    orphanMembers.sort((a, b) => a.fullName.localeCompare(b.fullName, 'vi'));
+
+    disconnectedClusterCount = clusterComponents.length;
+    isolatedOrphanCount = orphanMembers.length;
+    const clusterMemberCount = clusterComponents.reduce((sum, c) => sum + c.length, 0);
+    const orderedUnconnected = [...clusterComponents.flat(), ...orphanMembers];
+
+    const uncSubParts: string[] = [];
+    if (disconnectedClusterCount > 0) {
+      uncSubParts.push(`${disconnectedClusterCount} cụm rời (${clusterMemberCount} người)`);
+    }
+    if (isolatedOrphanCount > 0) {
+      uncSubParts.push(`${isolatedOrphanCount} hồ sơ đơn lẻ (0 liên kết)`);
+    }
+
     buckets.push({
       id: 'UNCONNECTED',
-      title: 'Chưa nối cây / Hồ sơ độc lập',
-      subtitle: 'Hồ sơ chưa liên kết trực tiếp về Tổ đường',
+      title: 'Chưa nối cây / Hồ sơ đứt gãy',
+      subtitle:
+        uncSubParts.length > 0
+          ? uncSubParts.join(' · ')
+          : 'Hồ sơ chưa liên kết về cây gia phả chính',
       kind: 'unconnected',
-      members: unconnected,
-      livingCount: unconnected.filter((m) => m.isLiving).length,
-      deceasedCount: unconnected.filter((m) => !m.isLiving).length,
+      members: orderedUnconnected,
+      livingCount: orderedUnconnected.filter((m) => m.isLiving).length,
+      deceasedCount: orderedUnconnected.filter((m) => !m.isLiving).length,
+      clusterCount: disconnectedClusterCount,
+      clusterMemberCount,
+      orphanCount: isolatedOrphanCount,
+      memberDiagnosis: unconnectedDiag,
     });
   }
 
@@ -1585,6 +1914,10 @@ export function computePatrilinealBranches(
     totalActive: active.length,
     accountedTotal,
     invariantPassed: accountedTotal === active.length,
+    connectedExternalCount,
+    trulyUnconnectedCount: trulyUnconnectedRaw.length,
+    disconnectedClusterCount,
+    isolatedOrphanCount,
   };
 }
 

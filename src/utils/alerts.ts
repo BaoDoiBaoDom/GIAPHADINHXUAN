@@ -1,6 +1,12 @@
 import type { ClanEvent, LineageInfo, Marriage, Member } from '../types/genealogy';
 import { getActiveMembers, getLongevityTierInfo } from './genealogy';
+import { getDisplayBranchLabel, getMemberBirthYear, hasIdentifiedDinhXuanClan } from './lineage';
 import { nextLunarOccurrence } from './lunar';
+import {
+  classifyAllMembersKinship,
+  getStatutoryLongevityMilestone,
+  matchesKinshipScope,
+} from './statsAnalytics';
 
 export type AlertScope = 'all' | 'five_gen';
 export type AlertKind = 'memorial' | 'birthday' | 'event' | 'longevity' | 'missing';
@@ -27,7 +33,16 @@ export interface AlertsBundle {
 
 /**
  * Computes the 5-generation neighborhood IDs around an anchor member
- * (up to 2 generations up, 2 generations down, plus spouses & siblings).
+ * purely from parent-child & marriage graph topology (relative offsets -2..+2),
+ * completely independent of raw `m.generation` numbers (which are often 0/1/default
+ * for married-in spouses Dâu/Rể, Mothers, Grandmothers, and external profiles).
+ *
+ * Included scope:
+ * - Self (0), Father & Mother (-1), Paternal & Maternal Grandparents (-2)
+ *   (including fallback to a parent's active spouse when only fatherId/motherId is filled)
+ * - Descendants of those ancestors down to offset +2 (Siblings, Uncles/Aunts, Cousins, Children, Grandchildren)
+ * - Anchor's active spouse(s) (0), Parents-in-law (-1) & their children/grandchildren, Grandparents-in-law (-2)
+ * - All active spouses (Dâu / Rể) of everyone in the 5-generation neighborhood
  */
 export function computeFiveGenScopeIds(
   members: Member[],
@@ -36,61 +51,169 @@ export function computeFiveGenScopeIds(
 ): Set<string> {
   const active = getActiveMembers(members);
   const byId = new Map(active.map((m) => [m.id, m]));
-  const result = new Set<string>();
+  const scope = new Set<string>();
   if (!anchorMemberId || !byId.has(anchorMemberId)) {
-    return result;
+    return scope;
   }
 
-  // Build adjacency graph (parents, children, spouses)
-  const adj = new Map<string, Set<string>>();
-  const link = (a?: string, b?: string) => {
-    if (!a || !b || !byId.has(a) || !byId.has(b) || a === b) return;
-    if (!adj.has(a)) adj.set(a, new Set());
-    if (!adj.has(b)) adj.set(b, new Set());
-    adj.get(a)!.add(b);
-    adj.get(b)!.add(a);
+  // 1. Build children map from fatherId & motherId
+  const childrenMap = new Map<string, string[]>();
+  const addChild = (parentId: string | undefined, childId: string) => {
+    if (!parentId || !byId.has(parentId)) return;
+    const list = childrenMap.get(parentId) ?? [];
+    if (!list.includes(childId)) list.push(childId);
+    childrenMap.set(parentId, list);
+  };
+  for (const m of active) {
+    addChild(m.fatherId, m.id);
+    addChild(m.motherId, m.id);
+  }
+
+  // 2. Build active spouse map (excluding explicitly divorced marriages; biological parents
+  //    remain directly linked via fatherId/motherId even if divorced)
+  const divorcedPairs = new Set<string>();
+  const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  const activeSpouseMap = new Map<string, Set<string>>();
+  const addActiveSpouse = (a?: string, b?: string) => {
+    if (!a || !b || a === b || !byId.has(a) || !byId.has(b)) return;
+    if (divorcedPairs.has(pairKey(a, b))) return;
+    if (!activeSpouseMap.has(a)) activeSpouseMap.set(a, new Set());
+    if (!activeSpouseMap.has(b)) activeSpouseMap.set(b, new Set());
+    activeSpouseMap.get(a)!.add(b);
+    activeSpouseMap.get(b)!.add(a);
   };
 
-  for (const m of active) {
-    link(m.id, m.fatherId);
-    link(m.id, m.motherId);
-    for (const sp of m.spouseIds ?? []) {
-      link(m.id, sp);
+  for (const mr of marriages) {
+    if (mr.status === 'divorced' && mr.husbandId && mr.wifeId) {
+      divorcedPairs.add(pairKey(mr.husbandId, mr.wifeId));
     }
   }
   for (const mr of marriages) {
-    link(mr.husbandId, mr.wifeId);
+    if (mr.status !== 'divorced') {
+      addActiveSpouse(mr.husbandId, mr.wifeId);
+    }
+  }
+  for (const m of active) {
+    for (const sid of m.spouseIds ?? []) {
+      addActiveSpouse(m.id, sid);
+    }
   }
 
-  const anchor = byId.get(anchorMemberId)!;
-  const anchorGen = anchor.generation;
+  // 3. Walk UP up to 2 generations from anchor (offset 0 -> -1 -> -2)
+  const ancestorSeeds = new Map<string, number>(); // memberId -> offset (-2..0)
+  const upQueue: Array<{ id: string; offset: number }> = [{ id: anchorMemberId, offset: 0 }];
+  ancestorSeeds.set(anchorMemberId, 0);
 
-  // BFS up to 4 hops while keeping members within ±2 generations (5 generations total)
-  const queue: Array<{ id: string; depth: number }> = [{ id: anchorMemberId, depth: 0 }];
-  const visited = new Set<string>([anchorMemberId]);
-
-  while (queue.length > 0) {
-    const curr = queue.shift()!;
-    const node = byId.get(curr.id);
-    if (!node) continue;
-    if (Math.abs(node.generation - anchorGen) <= 2) {
-      result.add(curr.id);
+  const enqueueAncestor = (id: string | undefined, offset: number) => {
+    if (!id || !byId.has(id)) return;
+    const prev = ancestorSeeds.get(id);
+    if (prev === undefined || offset > prev) {
+      ancestorSeeds.set(id, offset);
+      upQueue.push({ id, offset });
     }
-    if (curr.depth >= 4) continue;
-    const neighbors = adj.get(curr.id);
-    if (!neighbors) continue;
-    for (const nextId of neighbors) {
-      if (visited.has(nextId)) continue;
-      const nextNode = byId.get(nextId);
-      if (!nextNode) continue;
-      if (Math.abs(nextNode.generation - anchorGen) <= 2) {
-        visited.add(nextId);
-        queue.push({ id: nextId, depth: curr.depth + 1 });
+  };
+
+  while (upQueue.length > 0) {
+    const cur = upQueue.shift()!;
+    if (cur.offset <= -2) continue;
+    const m = byId.get(cur.id);
+    if (!m) continue;
+
+    const nextOffset = cur.offset - 1;
+    const validFather = m.fatherId && byId.has(m.fatherId) ? m.fatherId : undefined;
+    const validMother = m.motherId && byId.has(m.motherId) ? m.motherId : undefined;
+
+    enqueueAncestor(validFather, nextOffset);
+    enqueueAncestor(validMother, nextOffset);
+
+    // Fallback when a sheet record only fills fatherId (or only motherId):
+    // if that single recorded parent has an active spouse, include that spouse at the same
+    // parent level so Mother / Grandmother (and Maternal Grandparents) are never missed.
+    if (validFather && !validMother) {
+      const spList = [...(activeSpouseMap.get(validFather) ?? [])];
+      if (spList.length === 1) {
+        enqueueAncestor(spList[0], nextOffset);
+      }
+    } else if (validMother && !validFather) {
+      const spList = [...(activeSpouseMap.get(validMother) ?? [])];
+      if (spList.length === 1) {
+        enqueueAncestor(spList[0], nextOffset);
       }
     }
   }
 
-  return result;
+  // 4. Walk DOWN from every blood ancestor seed while offset <= +2
+  const downVisited = new Map<string, number>();
+  const downQueue: Array<{ id: string; offset: number }> = [];
+  const seedDown = (id: string, offset: number) => {
+    const prev = downVisited.get(id);
+    if (prev === undefined || offset < prev) {
+      downVisited.set(id, offset);
+      scope.add(id);
+      downQueue.push({ id, offset });
+    }
+  };
+
+  for (const [id, offset] of ancestorSeeds.entries()) {
+    seedDown(id, offset);
+  }
+
+  // 5. Include anchor's direct active spouse(s) (0), their parents (-1, plus siblings/nieces),
+  //    and their grandparents (-2) directly (without exploding distant spouse-cousin branches)
+  for (const spId of activeSpouseMap.get(anchorMemberId) ?? []) {
+    seedDown(spId, 0);
+    const sp = byId.get(spId);
+    if (!sp) continue;
+
+    const inLawParents: string[] = [];
+    const spFather = sp.fatherId && byId.has(sp.fatherId) ? sp.fatherId : undefined;
+    const spMother = sp.motherId && byId.has(sp.motherId) ? sp.motherId : undefined;
+    if (spFather) inLawParents.push(spFather);
+    if (spMother) inLawParents.push(spMother);
+    if (spFather && !spMother) {
+      const spList = [...(activeSpouseMap.get(spFather) ?? [])];
+      if (spList.length === 1) inLawParents.push(spList[0]);
+    } else if (spMother && !spFather) {
+      const spList = [...(activeSpouseMap.get(spMother) ?? [])];
+      if (spList.length === 1) inLawParents.push(spList[0]);
+    }
+
+    for (const pid of inLawParents) {
+      scope.add(pid);
+      // Include spouse's siblings (0) & their children (+1)
+      for (const sibId of childrenMap.get(pid) ?? []) {
+        scope.add(sibId);
+        for (const nibId of childrenMap.get(sibId) ?? []) {
+          scope.add(nibId);
+        }
+      }
+      // Include grandparents-in-law (-2) directly
+      const p = byId.get(pid);
+      if (p) {
+        if (p.fatherId && byId.has(p.fatherId)) scope.add(p.fatherId);
+        if (p.motherId && byId.has(p.motherId)) scope.add(p.motherId);
+      }
+    }
+  }
+
+  while (downQueue.length > 0) {
+    const cur = downQueue.shift()!;
+    if (cur.offset >= 2) continue;
+    const kids = childrenMap.get(cur.id) ?? [];
+    for (const kidId of kids) {
+      seedDown(kidId, cur.offset + 1);
+    }
+  }
+
+  // 6. Include ALL active spouses (Dâu / Rể) of everyone in the 5-generation neighborhood
+  const snapshot = [...scope];
+  for (const id of snapshot) {
+    for (const spId of activeSpouseMap.get(id) ?? []) {
+      scope.add(spId);
+    }
+  }
+
+  return scope;
 }
 
 /**
@@ -237,8 +360,19 @@ export function buildAlertsBundle(params: {
     });
   }
 
+  const hasDxClan = hasIdentifiedDinhXuanClan(lineageMap);
+  const kinshipMap = classifyAllMembersKinship(active, marriages, lineageMap);
+  // Khi ở chế độ Toàn dòng họ (scope === 'all'), tự động loại trừ ngoại tộc xa (anh/chị/em bên thông gia)
+  // và hồ sơ độc lập khỏi thông báo Giỗ / Sinh nhật / Mừng thọ để tránh gây rối & nhầm lẫn.
+  const alertEligibleMembers =
+    scope === 'all' && hasDxClan
+      ? scopedMembers.filter((m) =>
+          matchesKinshipScope(kinshipMap[m.id]?.role ?? 'blood', 'clan_plus_close_ext')
+        )
+      : scopedMembers;
+
   // 2. Auto-surfaced memorials from deceased members with lunarMemorialDate
-  for (const m of scopedMembers) {
+  for (const m of alertEligibleMembers) {
     if (m.isLiving || !m.lunarMemorialDate || seenEventMemberIds.has(m.id)) continue;
     const dm = parseDayMonth(m.lunarMemorialDate);
     if (!dm) continue;
@@ -249,14 +383,16 @@ export function buildAlertsBundle(params: {
       referenceDate
     );
     const days = occ ? occ.daysUntil : daysUntilMonthDay(dm.month, dm.day, referenceDate);
-    const doiLabel = lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
+    const kInfo = kinshipMap[m.id];
+    const doiLabel = kInfo?.safeDoiLabel ?? lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
+    const roleHint = kInfo && kInfo.role !== 'blood' ? kInfo.badgeLabel : '';
     const lunarLabel = formatLunarShort(m.lunarMemorialDate, m.isLunarLeapDeath);
     const solarEquivalent = occ ? `DL ${occ.solarFormatted}` : '';
     upcoming.push({
       id: `MEM_${m.id}`,
       kind: 'memorial',
       title: m.isClanMemorial ? `Giỗ dòng họ: ${m.fullName}` : `Ngày giỗ ${m.fullName}`,
-      subtitle: [lunarLabel, solarEquivalent, doiLabel, m.burialPlace]
+      subtitle: [lunarLabel, solarEquivalent, roleHint, doiLabel, m.burialPlace]
         .filter(Boolean)
         .join(' · '),
       badge:
@@ -274,7 +410,7 @@ export function buildAlertsBundle(params: {
   const refMonth = referenceDate.getMonth() + 1;
   const refDay = referenceDate.getDate();
   const currentYear = referenceDate.getFullYear();
-  for (const m of scopedMembers) {
+  for (const m of alertEligibleMembers) {
     if (!m.isLiving || !m.birthDate) continue;
     const dm = parseDayMonth(m.birthDate);
     if (!dm) continue;
@@ -282,8 +418,12 @@ export function buildAlertsBundle(params: {
     if (days > 30) continue;
     const hasPassedThisYear = refMonth > dm.month || (refMonth === dm.month && refDay > dm.day);
     const targetYear = hasPassedThisYear ? currentYear + 1 : currentYear;
-    const turningAge = m.birthYear ? targetYear - m.birthYear : undefined;
-    const doiLabel = lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
+    const birthYr = getMemberBirthYear(m);
+    const turningAge = birthYr !== null ? targetYear - birthYr : undefined;
+    const kInfo = kinshipMap[m.id];
+    const doiLabel = kInfo?.safeDoiLabel ?? lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
+    const branchLabel = kInfo?.safeBranchLabel ?? getDisplayBranchLabel(m, lineageMap[m.id], hasDxClan);
+    const roleHint = kInfo && kInfo.role !== 'blood' ? kInfo.relationNote : '';
     const solarStr = `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} DL`;
     upcoming.push({
       id: `BDAY_${m.id}_${targetYear}`,
@@ -292,8 +432,8 @@ export function buildAlertsBundle(params: {
       subtitle: [
         solarStr,
         turningAge && turningAge > 0 && turningAge <= 130 ? `Tròn ${turningAge} tuổi` : '',
-        doiLabel,
-        m.branch,
+        roleHint || doiLabel,
+        branchLabel,
       ]
         .filter(Boolean)
         .join(' · '),
@@ -303,28 +443,87 @@ export function buildAlertsBundle(params: {
     });
   }
 
-  // 3. Traditional Vietnamese Longevity celebrations (Mừng thọ >= 60 tuổi: Thọ, Thượng thọ, Đại thọ, Thượng thượng thọ, Bách tuế)
-  for (const m of scopedMembers) {
-    if (!m.isLiving || !m.birthYear) continue;
-    const age = currentYear - m.birthYear;
-    if (age < 60 || age > 130) continue;
-    const tier = getLongevityTierInfo(age);
-    if (!tier) continue;
-    const isMajorMilestone = age % 5 === 0 || age >= 90;
-    // Surface 60–69 elders on 5-year milestones (60, 65) and all 70+ elders in Sắp tới
-    if (age < 70 && !isMajorMilestone) continue;
-    const doiLabel = lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
-    upcoming.push({
-      id: `LONG_${m.id}_${currentYear}`,
-      kind: 'longevity',
-      title: `Mừng ${tier.title} (${age} tuổi) — ${m.fullName}`,
-      subtitle: [`Sinh năm ${m.birthYear}`, tier.title, doiLabel, m.branch]
-        .filter(Boolean)
-        .join(' · '),
-      badge: `${tier.title} · ${age}`,
-      urgency: age >= 90 ? 12 : isMajorMilestone ? 20 : 55,
-      memberId: m.id,
-    });
+  // 3. Dual-layer Longevity celebrations:
+  //    (a) Traditional honorifics (Thọ, Thượng thọ, Đại thọ, Thượng thượng thọ, Bách tuế)
+  //    (b) Statutory milestones under Art. 21 Law on the Elderly (70, 75, 80, 85, 90, 95, 100, >100)
+  //    (c) Pre-Tet preparation (Oct–Dec): proactively remind families of next year's Art. 21 milestones
+  const isPreTetWindow = referenceDate.getMonth() >= 9; // Tháng 10, 11, 12 dương lịch — chuẩn bị trước Tết
+  const nextTetYear = currentYear + 1;
+
+  for (const m of alertEligibleMembers) {
+    if (!m.isLiving) continue;
+    const birthYear = getMemberBirthYear(m);
+    if (birthYear === null) continue;
+    const lin = lineageMap[m.id];
+    const kInfo = kinshipMap[m.id];
+    const doiLabel = kInfo?.safeDoiLabel ?? lin?.doiLabel ?? `Đời ${m.generation}`;
+    const branchLabel = kInfo?.safeBranchLabel ?? getDisplayBranchLabel(m, lin, hasDxClan);
+    const rolePrefix = kInfo && kInfo.role !== 'blood' ? `[${kInfo.badgeLabel}] ` : '';
+
+    const age = currentYear - birthYear;
+    if (age >= 60 && age <= 130) {
+      const tier = getLongevityTierInfo(age);
+      const statutory = getStatutoryLongevityMilestone(age);
+      if (tier) {
+        const isMajorMilestone = Boolean(statutory) || age % 5 === 0 || age >= 90;
+        // Surface 60–69 elders on 5-year milestones (60, 65) and all 70+ elders in Sắp tới
+        if (age >= 70 || isMajorMilestone) {
+          upcoming.push({
+            id: `LONG_${m.id}_${currentYear}`,
+            kind: 'longevity',
+            title: `${rolePrefix}Mừng ${tier.title} (${age} tuổi) — ${m.fullName}`,
+            subtitle: [
+              `Sinh năm ${birthYear}`,
+              tier.title,
+              statutory ? `Điều 21 Luật NCT: ${statutory.authorityLabel}` : '',
+              kInfo && kInfo.role !== 'blood' ? kInfo.relationNote : doiLabel,
+              branchLabel,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+            badge: statutory ? statutory.shortBadge : `${tier.title} · ${age} tuổi`,
+            urgency:
+              statutory?.authorityLevel === 'president' || statutory?.authorityLevel === 'provincial'
+                ? 10
+                : age >= 90
+                  ? 12
+                  : isMajorMilestone
+                    ? 20
+                    : 55,
+            memberId: m.id,
+          });
+        }
+      }
+    }
+
+    // Nhắc chủ động trước Tết (Tháng 10–12) cho các cụ bước vào mốc Điều 21 Luật NCT dịp Tết năm tới
+    if (isPreTetWindow) {
+      const nextAge = nextTetYear - birthYear;
+      const nextStatutory = getStatutoryLongevityMilestone(nextAge);
+      const nextTier = getLongevityTierInfo(nextAge);
+      if (nextStatutory && nextTier) {
+        upcoming.push({
+          id: `LONG_TET_${m.id}_${nextTetYear}`,
+          kind: 'longevity',
+          title: `${rolePrefix}Chuẩn bị Tết ${nextTetYear}: Mừng ${nextTier.title} (${nextAge} tuổi) — ${m.fullName}`,
+          subtitle: [
+            `Sinh năm ${birthYear}`,
+            `Điều 21 Luật NCT: ${nextStatutory.authorityLabel}`,
+            kInfo && kInfo.role !== 'blood' ? kInfo.relationNote : doiLabel,
+            branchLabel,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          badge: `Tết ${nextTetYear} · ${nextStatutory.shortBadge}`,
+          urgency:
+            nextStatutory.authorityLevel === 'president' ||
+            nextStatutory.authorityLevel === 'provincial'
+              ? 11
+              : 18,
+          memberId: m.id,
+        });
+      }
+    }
   }
 
   upcoming.sort((a, b) => a.urgency - b.urgency || a.title.localeCompare(b.title, 'vi'));
@@ -339,12 +538,14 @@ export function buildAlertsBundle(params: {
     if (isolatedIds.has(m.id)) gaps.push('Chưa gắn quan hệ');
 
     if (gaps.length > 0) {
-      const doiLabel = lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
+      const kInfo = kinshipMap[m.id];
+      const doiLabel = kInfo?.safeDoiLabel ?? lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
+      const branchLabel = kInfo?.safeBranchLabel || m.branch || 'Chưa rõ chi';
       missing.push({
         id: `MISS_${m.id}`,
         kind: 'missing',
         title: m.fullName,
-        subtitle: `${doiLabel} · ${m.branch || 'Chưa rõ chi'}`,
+        subtitle: `${doiLabel} · ${branchLabel}`,
         badge: `Thiếu ${gaps.length} mục`,
         urgency: 100 - gaps.length,
         memberId: m.id,

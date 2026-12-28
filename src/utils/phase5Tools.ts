@@ -15,8 +15,16 @@ import {
   computeLineageAndTagsMap,
   evaluateDirectoryFilters,
   getDisplayBranchLabel,
+  getMemberBirthYear,
+  getMemberDeathYear,
   hasIdentifiedDinhXuanClan,
 } from './lineage';
+import {
+  classifyAllMembersKinship,
+  matchesKinshipScope,
+  type MemberKinshipRole,
+  type TimelineKinshipScope,
+} from './statsAnalytics';
 import {
   buildFamilyRelationIndex,
   evaluateMemberSmartMatch,
@@ -49,6 +57,8 @@ export interface ClanTimelineEntry {
   memberId?: string;
   secondaryMemberId?: string;
   generation?: number;
+  kinshipRole?: MemberKinshipRole;
+  kinshipBadge?: string;
 }
 
 function extractLeadingYear(text?: string): number | null {
@@ -67,10 +77,18 @@ export function buildClanTimeline(
     kindFilter?: 'all' | TimelineEntryKind;
     branchFilter?: string;
     order?: 'asc' | 'desc';
+    lineageMap?: Record<string, LineageInfo>;
+    kinshipScope?: TimelineKinshipScope;
   }
 ): ClanTimelineEntry[] {
   const activeMembers = members.filter((m) => !m.isDeleted);
   const memberById = new Map(activeMembers.map((m) => [m.id, m]));
+  const lineageMap = options?.lineageMap ?? {};
+  const hasDxClan = hasIdentifiedDinhXuanClan(lineageMap);
+  const kinshipScope: TimelineKinshipScope =
+    options?.kinshipScope ?? (hasDxClan ? 'clan_family' : 'all_records');
+  const kinshipMap = classifyAllMembersKinship(activeMembers, marriages, lineageMap);
+
   const entries: ClanTimelineEntry[] = [];
 
   // 1. Historical Chronicle chapters
@@ -90,78 +108,142 @@ export function buildClanTimeline(
     });
   }
 
-  // 2. Member birth & memorial milestones
+  // 2. Member birth & memorial milestones (strictly classified & filtered by kinshipScope)
   for (const m of activeMembers) {
-    if (m.birthYear && m.birthYear >= 1700 && m.birthYear <= 2030) {
-      const roleNote =
-        m.generation === 1
-          ? 'Thủy tổ khai cơ'
-          : m.generation === 2
-            ? 'Thế hệ Đời 2 gây dựng chi phái'
-            : m.occupation
-              ? m.occupation
-              : m.isLiving
-                ? 'Hậu duệ dòng họ'
-                : 'Tiên tổ dòng họ';
+    const info = kinshipMap[m.id];
+    const role: MemberKinshipRole = info?.role ?? 'blood';
+    if (hasDxClan && !matchesKinshipScope(role, kinshipScope)) {
+      continue;
+    }
+
+    const safeDoi = info?.safeDoiLabel ?? `Đời ${m.generation}`;
+    const safeBranch = info?.safeBranchLabel ?? m.branch;
+    const birthYear = getMemberBirthYear(m);
+    const deathYear = getMemberDeathYear(m);
+
+    if (birthYear !== null && birthYear >= 1700 && birthYear <= 2030) {
+      const detailParts = [
+        info?.relationNote,
+        m.occupation ? `Nghề nghiệp: ${m.occupation}` : '',
+      ].filter(Boolean);
+      const subtitleParts = [
+        safeDoi,
+        safeBranch,
+        m.birthPlace ? m.birthPlace : '',
+      ].filter(Boolean);
+
       entries.push({
         id: `tl-birth-${m.id}`,
-        year: m.birthYear,
-        decade: `${Math.floor(m.birthYear / 10) * 10}s`,
+        year: birthYear,
+        decade: `${Math.floor(birthYear / 10) * 10}s`,
         kind: 'birth',
         title: `${m.fullName} chào đời`,
-        subtitle: `Đời ${m.generation} · ${m.branch}${m.birthPlace ? ` · ${m.birthPlace}` : ''}`,
-        detail: roleNote,
-        branch: m.branch,
+        subtitle: subtitleParts.join(' · '),
+        detail: detailParts.join(' · ') || undefined,
+        branch: safeBranch || undefined,
         memberId: m.id,
-        generation: m.generation,
+        generation: lineageMap[m.id]?.effectiveDoi ?? m.generation,
+        kinshipRole: role,
+        kinshipBadge: info?.badgeLabel,
       });
     }
 
-    if (!m.isLiving && m.deathYear && m.deathYear >= 1700 && m.deathYear <= 2030) {
+    if (!m.isLiving && deathYear !== null && deathYear >= 1700 && deathYear <= 2030) {
       const ageStr =
-        m.birthYear && m.deathYear >= m.birthYear
-          ? `Hưởng ${m.deathYear - m.birthYear >= 60 ? 'thọ' : 'dương'} ${
-              m.deathYear - m.birthYear
-            } tuổi`
-          : 'Tiên tổ quy tiên';
+        birthYear !== null && deathYear >= birthYear
+          ? `Hưởng ${deathYear - birthYear >= 60 ? 'thọ' : 'dương'} ${deathYear - birthYear} tuổi`
+          : role === 'blood' && (lineageMap[m.id]?.effectiveDoi ?? m.generation) <= 5
+            ? 'Tiền nhân quy tiên'
+            : 'Đã khuất';
+      const detailParts = [
+        info?.relationNote,
+        ageStr,
+        m.burialPlace ? `An táng: ${m.burialPlace.split('|')[0].trim()}` : '',
+      ].filter(Boolean);
+      const subtitleParts = [
+        safeDoi,
+        safeBranch,
+        m.lunarMemorialDate ? `Ngày giỗ ${m.lunarMemorialDate} ÂL` : '',
+      ].filter(Boolean);
+
       entries.push({
         id: `tl-mem-${m.id}`,
-        year: m.deathYear,
-        decade: `${Math.floor(m.deathYear / 10) * 10}s`,
+        year: deathYear,
+        decade: `${Math.floor(deathYear / 10) * 10}s`,
         kind: 'memorial',
         title: `Lễ tưởng niệm ${m.fullName}`,
-        subtitle: `Đời ${m.generation} · ${m.branch}${
-          m.lunarMemorialDate ? ` · Ngày giỗ ${m.lunarMemorialDate} ÂL` : ''
-        }`,
-        detail: `${ageStr}${m.burialPlace ? ` · An táng: ${m.burialPlace.split('|')[0].trim()}` : ''}`,
-        branch: m.branch,
+        subtitle: subtitleParts.join(' · '),
+        detail: detailParts.join(' · '),
+        branch: safeBranch || undefined,
         memberId: m.id,
-        generation: m.generation,
+        generation: lineageMap[m.id]?.effectiveDoi ?? m.generation,
+        kinshipRole: role,
+        kinshipBadge: info?.badgeLabel,
       });
     }
   }
 
-  // 3. Marriages with recorded marriageYear
+  // 3. Marriages with recorded marriageYear (filtered cleanly by kinshipScope)
   for (const mr of marriages) {
     if (!mr.marriageYear || mr.marriageYear < 1700 || mr.marriageYear > 2030) continue;
     const h = memberById.get(mr.husbandId);
     const w = memberById.get(mr.wifeId);
     if (!h && !w) continue;
-    const branch = h?.branch ?? w?.branch;
+
+    const hInfo = h ? kinshipMap[h.id] : undefined;
+    const wInfo = w ? kinshipMap[w.id] : undefined;
+    const hRole: MemberKinshipRole = hInfo?.role ?? 'blood';
+    const wRole: MemberKinshipRole = wInfo?.role ?? 'blood';
+
+    if (hasDxClan) {
+      const coupleMatches =
+        kinshipScope === 'all_records'
+          ? true
+          : kinshipScope === 'clan_family'
+            ? hRole === 'blood' || wRole === 'blood'
+            : matchesKinshipScope(hRole, kinshipScope) &&
+              matchesKinshipScope(wRole, kinshipScope);
+      if (!coupleMatches) continue;
+    }
+
+    const primaryMember = hRole === 'blood' ? h : wRole === 'blood' ? w : h ?? w;
+    const primaryInfo = primaryMember ? kinshipMap[primaryMember.id] : undefined;
+    const primaryRole: MemberKinshipRole = primaryInfo?.role ?? 'blood';
+    const branch = primaryInfo?.safeBranchLabel || h?.branch || w?.branch;
+
+    const marriageRoleLabel =
+      hRole === 'blood' || wRole === 'blood'
+        ? 'Hôn nhân gia đình Nội tộc'
+        : hRole === 'in_law_parent' || wRole === 'in_law_parent'
+          ? 'Ông bà Thông gia'
+          : hRole === 'maternal' || wRole === 'maternal'
+            ? 'Hôn nhân nhánh Ngoại'
+            : 'Hôn nhân bên ngoại';
+
+    const subtitleParts = [
+      primaryInfo?.safeDoiLabel,
+      branch || 'Dòng họ Đinh Xuân',
+      marriageRoleLabel,
+      mr.status !== 'married' ? (mr.status === 'widowed' ? 'Đã mất' : 'Ly hôn') : '',
+    ].filter(Boolean);
+
     entries.push({
       id: `tl-mar-${mr.id}`,
       year: mr.marriageYear,
       decade: `${Math.floor(mr.marriageYear / 10) * 10}s`,
       kind: 'marriage',
       title: `Thành hôn ${h?.fullName ?? mr.husbandId} & ${w?.fullName ?? mr.wifeId}`,
-      subtitle: `${branch ?? 'Dòng họ Đinh Xuân'}${
-        mr.status !== 'married' ? ` · ${mr.status === 'widowed' ? 'Đã mất' : 'Ly hôn'}` : ''
-      }`,
+      subtitle: subtitleParts.join(' · '),
       detail: mr.note || undefined,
       branch,
-      memberId: h?.id ?? w?.id,
-      secondaryMemberId: w?.id,
-      generation: h?.generation ?? w?.generation,
+      memberId: primaryMember?.id,
+      secondaryMemberId: primaryMember?.id === h?.id ? w?.id : h?.id,
+      generation: primaryMember ? lineageMap[primaryMember.id]?.effectiveDoi ?? primaryMember.generation : undefined,
+      kinshipRole: primaryRole,
+      kinshipBadge:
+        primaryRole === 'blood'
+          ? 'Nội tộc'
+          : primaryInfo?.badgeLabel,
     });
   }
 

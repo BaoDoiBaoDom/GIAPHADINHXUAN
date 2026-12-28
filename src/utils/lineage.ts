@@ -519,22 +519,38 @@ export function computeLineageAndTagsMap(
     let inLawDoi: number | null = null;
     let inLawLabel = '';
     let isInLawDinhXuan = false;
+    let isFormerInLawDinhXuan = false;
+    let formerInLawDoi: number | null = null;
+    let formerInLawLabel = '';
 
     for (const sp of spList) {
       const spRes = patrilinealMemo.get(sp.spouseId);
       if (!spRes) continue;
-      if (!inLawClanId && spRes.doi !== null) {
+      const divorced = isDivorcedMarriage(sp.marriage);
+      if (!inLawClanId && !divorced && spRes.doi !== null) {
         inLawClanId = spRes.dongHoId;
         inLawDoi = spRes.doi;
         inLawLabel = m.gender === 'female' ? 'Dâu' : 'Rể';
       }
       if (dinhXuanTagId && spRes.dongHoId === dinhXuanTagId && p.dongHoId !== dinhXuanTagId) {
-        isInLawDinhXuan = true;
-        inLawClanId = spRes.dongHoId;
-        inLawDoi = spRes.doi;
-        inLawLabel = m.gender === 'female' ? 'Dâu' : 'Rể';
-        break;
+        if (!divorced) {
+          isInLawDinhXuan = true;
+          isFormerInLawDinhXuan = false;
+          inLawClanId = spRes.dongHoId;
+          inLawDoi = spRes.doi;
+          inLawLabel = m.gender === 'female' ? 'Dâu' : 'Rể';
+          break;
+        } else if (!isInLawDinhXuan) {
+          isFormerInLawDinhXuan = true;
+          formerInLawDoi = spRes.doi;
+          formerInLawLabel = m.gender === 'female' ? 'Cựu Dâu' : 'Cựu Rể';
+        }
       }
+    }
+
+    if (isFormerInLawDinhXuan && !isInLawDinhXuan) {
+      inLawDoi = formerInLawDoi;
+      inLawLabel = formerInLawLabel;
     }
 
     const isBloodDinhXuan = Boolean(dinhXuanTagId && p.dongHoId === dinhXuanTagId);
@@ -546,8 +562,8 @@ export function computeLineageAndTagsMap(
 
     // Effective generation within Dòng tộc Đinh Xuân:
     // 1) Chính tộc Đinh Xuân -> p.doi
-    // 2) Dâu / Rể trực tiếp Đinh Xuân -> ALWAYS spouse's generation (inLawDoi), never overridden by an external clan's p.doi
-    // 3) Hệ bên ngoại / Cháu ngoại / Thông gia / Họ khác -> null when dinhXuanTagId exists (never leaks raw m.generation = 1)
+    // 2) Dâu / Rể đang kết hôn/góa trực tiếp Đinh Xuân -> ALWAYS spouse's generation (inLawDoi)
+    // 3) Cựu Dâu / Cựu Rể (đã ly hôn), Hệ bên ngoại / Cháu ngoại / Thông gia -> null when dinhXuanTagId exists
     let effectiveDoi: number | null = null;
     if (dinhXuanTagId) {
       if (isBloodDinhXuan) {
@@ -569,6 +585,11 @@ export function computeLineageAndTagsMap(
         inLawDoi !== null
           ? `Đời ${inLawDoi} (${inLawLabel || 'Dâu / Rể'})`
           : inLawLabel || 'Dâu / Rể Đinh Xuân';
+    } else if (isFormerInLawDinhXuan) {
+      doiLabel =
+        formerInLawDoi !== null
+          ? `${formerInLawLabel || 'Cựu Dâu / Rể'} (Đời ${formerInLawDoi})`
+          : formerInLawLabel || 'Cựu Dâu / Rể';
     } else if (maternalDoi !== null) {
       doiLabel = `Đời ${maternalDoi} (Ngoại)`;
     } else if (p.doi !== null && !dinhXuanTagId) {
@@ -596,6 +617,7 @@ export function computeLineageAndTagsMap(
       isMaternalDinhXuan,
       maternalDoi,
       isInLawDinhXuan,
+      isFormerInLawDinhXuan,
       isInLawOnly,
       inLawLabel,
       inLawDoi,
@@ -610,7 +632,7 @@ export function computeLineageAndTagsMap(
 /**
  * Detects whether a branch string is merely the default patrilineal clan name
  * ("Đinh Xuân", "Họ Đinh Xuân", "Dòng họ Đinh Xuân", "Chính tộc Đinh Xuân")
- * which legacy GAS sheets filled into blank rows including Ngoại tộc profiles.
+ * which legacy GAS sheets filled into blank rows including Dâu/Rể & Ngoại tộc profiles.
  */
 export function isDefaultDinhXuanBranchLabel(branch?: string): boolean {
   const norm = normalizeTextVi(branch ?? '').replace(/\s+/g, ' ').trim();
@@ -636,11 +658,11 @@ export function hasIdentifiedDinhXuanClan(
 
 /**
  * Resolves the accurate display branch / clan label for a member:
- * - Blood Đinh Xuân & Dâu/Rể Đinh Xuân: keeps `member.branch`.
- * - Ngoại tộc / Hệ bên ngoại / Thông gia (`!isBloodDinhXuan && !isInLawDinhXuan`):
- *   - Never displays the false default `"Đinh Xuân"` label.
+ * - Blood Đinh Xuân (`isBloodDinhXuan`): keeps `member.branch` (e.g. "Đinh Xuân" or sub-branch).
+ * - ALL non-blood members — including Dâu/Rể, Cựu Dâu/Rể, Cháu ngoại, Thông gia, Ngoại tộc:
+ *   - NEVER displays the false default `"Đinh Xuân"` label (e.g. a Rể of Họ Tưởng must not show "· Đinh Xuân").
  *   - Uses an explicit non-Đinh Xuân `DONG_HO` tag (`lineage.dongHoName`) if present.
- *   - Otherwise keeps `member.branch` only if it is a meaningful external branch/clan name
+ *   - Otherwise keeps `member.branch` only if it is a meaningful non-Đinh Xuân clan/branch name
  *     and not redundant with `doiLabel`.
  */
 export function getDisplayBranchLabel(
@@ -649,13 +671,9 @@ export function getDisplayBranchLabel(
   hasDinhXuanClan = true
 ): string {
   const rawBranch = (member.branch ?? '').trim();
-  const isExternal =
-    Boolean(lineage) &&
-    hasDinhXuanClan &&
-    !lineage!.isBloodDinhXuan &&
-    !lineage!.isInLawDinhXuan;
+  const isNonBlood = Boolean(lineage) && hasDinhXuanClan && !lineage!.isBloodDinhXuan;
 
-  if (isExternal) {
+  if (isNonBlood) {
     const externalClan = (lineage?.dongHoName ?? '').trim();
     if (externalClan && !isDefaultDinhXuanBranchLabel(externalClan)) {
       return externalClan;

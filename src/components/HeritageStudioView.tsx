@@ -16,10 +16,17 @@ import {
 import type {
   ChronicleChapter,
   ClanEvent,
+  LineageInfo,
+  Marriage,
   Member,
   OcrMemberCandidate,
   ScholarshipAward,
 } from '../types/genealogy';
+import {
+  classifyAllMembersKinship,
+  matchesKinshipScope,
+  type TimelineKinshipScope,
+} from '../utils/statsAnalytics';
 import {
   buildGoogleMapsSearchUrl,
   buildZaloShareText,
@@ -33,6 +40,8 @@ interface HeritageStudioViewProps {
   clanName: string;
   clanMotto: string;
   members: Member[];
+  marriages?: Marriage[];
+  lineageMap?: Record<string, LineageInfo>;
   events: ClanEvent[];
   chronicles: ChronicleChapter[];
   awards: ScholarshipAward[];
@@ -77,6 +86,8 @@ export const HeritageStudioView: React.FC<HeritageStudioViewProps> = ({
   clanName,
   clanMotto,
   members,
+  marriages = [],
+  lineageMap = {},
   events,
   chronicles,
   awards,
@@ -84,6 +95,11 @@ export const HeritageStudioView: React.FC<HeritageStudioViewProps> = ({
   onImportOcrCandidates,
 }) => {
   const [studioTab, setStudioTab] = useState<StudioTab>('invitation');
+
+  const kinshipMap = useMemo(
+    () => classifyAllMembersKinship(members, marriages, lineageMap),
+    [members, marriages, lineageMap]
+  );
 
   /* ==================== TAB 1: ZALO QR INVITATION ==================== */
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -105,9 +121,16 @@ export const HeritageStudioView: React.FC<HeritageStudioViewProps> = ({
   const elderlyMembers = useMemo(
     () =>
       members
-        .filter((m) => !m.isDeleted && m.isLiving && m.birthYear && currentYear - m.birthYear >= 70)
+        .filter((m) => {
+          if (m.isDeleted || !m.isLiving || !m.birthYear || currentYear - m.birthYear < 70) {
+            return false;
+          }
+          const k = kinshipMap[m.id];
+          // Gồm Nội tộc, Dâu/Rể đang kết hôn/góa & Ông bà Thông gia (loại Cựu Dâu/Rể & ngoại tộc xa)
+          return k ? matchesKinshipScope(k.role, 'clan_plus_close_ext') : true;
+        })
         .sort((a, b) => (a.birthYear ?? 2000) - (b.birthYear ?? 2000)),
-    [members, currentYear]
+    [members, kinshipMap, currentYear]
   );
 
   const qrTargetUrl = useMemo(() => {
@@ -174,11 +197,15 @@ export const HeritageStudioView: React.FC<HeritageStudioViewProps> = ({
         : age >= 80
         ? 'THƯỢNG THỌ'
         : 'MỪNG THỌ';
+    const kInfo = kinshipMap[m.id];
+    const safeRoleText = [kInfo?.safeDoiLabel ?? `Đời thứ ${m.generation}`, kInfo?.safeBranchLabel]
+      .filter(Boolean)
+      .join(' · ');
     setInviteKind('mung_tho');
     setCardTheme('crimson_gold');
     setHeadline(`THIỆP CHÚC ${tierLabel} ${age} TUỔI`);
     setHonoreeName(`${m.gender === 'male' ? 'Cụ Ông' : 'Cụ Bà'} ${m.fullName}`);
-    setSubTitle(`Đời thứ ${m.generation} · ${m.branch} · Kính chúc Phúc như Đông Hải, Thọ tỷ Nam Sơn`);
+    setSubTitle(`${safeRoleText} · Kính chúc Phúc như Đông Hải, Thọ tỷ Nam Sơn`);
     setDateSolar(`Xuân ${currentYear}`);
     setDateLunar('Mùng 4 Tết Nguyên Đán');
     setLocation(m.hometown || m.province || 'Tư gia & Nhà thờ Họ Đinh Xuân');
@@ -434,20 +461,33 @@ export const HeritageStudioView: React.FC<HeritageStudioViewProps> = ({
     includeScholarships: true,
     branchFilter: 'all',
     maxGeneration: 'all',
+    kinshipScope: 'clan_family',
   });
   const [bookNotice, setBookNotice] = useState<string | null>(null);
 
   const bookIncludedMembersCount = useMemo(
     () =>
-      members.filter(
-        (m) =>
-          !m.isDeleted &&
-          (bookOptions.branchFilter === 'all' || m.branch === bookOptions.branchFilter) &&
-          (bookOptions.maxGeneration === 'all' ||
-            !bookOptions.maxGeneration ||
-            m.generation <= bookOptions.maxGeneration)
-      ).length,
-    [members, bookOptions.branchFilter, bookOptions.maxGeneration]
+      members.filter((m) => {
+        if (m.isDeleted) return false;
+        const scope: TimelineKinshipScope = bookOptions.kinshipScope ?? 'clan_family';
+        const k = kinshipMap[m.id];
+        if (scope !== 'all_records' && k && !matchesKinshipScope(k.role, scope)) {
+          return false;
+        }
+        if (
+          bookOptions.branchFilter !== 'all' &&
+          m.branch !== bookOptions.branchFilter &&
+          k?.safeBranchLabel !== bookOptions.branchFilter
+        ) {
+          return false;
+        }
+        if (bookOptions.maxGeneration !== 'all' && bookOptions.maxGeneration) {
+          const effG = lineageMap[m.id]?.effectiveDoi ?? lineageMap[m.id]?.maternalDoi ?? m.generation;
+          if (effG > 0 && effG > bookOptions.maxGeneration) return false;
+        }
+        return true;
+      }).length,
+    [members, kinshipMap, lineageMap, bookOptions.branchFilter, bookOptions.maxGeneration, bookOptions.kinshipScope]
   );
 
   const estimatedPages = useMemo(() => {
@@ -464,6 +504,8 @@ export const HeritageStudioView: React.FC<HeritageStudioViewProps> = ({
     const html = buildGenealogyBookHtml({
       options: bookOptions,
       members,
+      marriages,
+      lineageMap,
       chronicles,
       events,
       awards,
@@ -502,6 +544,8 @@ export const HeritageStudioView: React.FC<HeritageStudioViewProps> = ({
     const html = buildGenealogyBookHtml({
       options: bookOptions,
       members,
+      marriages,
+      lineageMap,
       chronicles,
       events,
       awards,
@@ -919,6 +963,24 @@ export const HeritageStudioView: React.FC<HeritageStudioViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
+                <label className="text-xs font-medium text-stone-700">Phạm vi Dòng họ đưa vào sách</label>
+                <select
+                  value={bookOptions.kinshipScope ?? 'clan_family'}
+                  onChange={(e) =>
+                    setBookOptions((o) => ({
+                      ...o,
+                      kinshipScope: e.target.value as TimelineKinshipScope,
+                    }))
+                  }
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCD6CA] bg-[#FAF8F4] text-sm"
+                >
+                  <option value="clan_family">Nội tộc &amp; Dâu/Rể trực tiếp (Chuẩn gia phả)</option>
+                  <option value="clan_plus_maternal">Gồm thêm Cháu ngoại (Mẫu hệ)</option>
+                  <option value="clan_plus_close_ext">Gồm thêm Cháu ngoại &amp; Ông bà Thông gia</option>
+                  <option value="all_records">Toàn sổ (gồm ngoại tộc mở rộng)</option>
+                </select>
+              </div>
+              <div className="space-y-1">
                 <label className="text-xs font-medium text-stone-700">Phạm vi Chi / Nhánh</label>
                 <select
                   value={bookOptions.branchFilter}
@@ -933,7 +995,7 @@ export const HeritageStudioView: React.FC<HeritageStudioViewProps> = ({
                   ))}
                 </select>
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1 sm:col-span-2">
                 <label className="text-xs font-medium text-stone-700">Đơn vị biên soạn</label>
                 <input
                   type="text"

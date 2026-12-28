@@ -82,6 +82,7 @@ import {
   type AncestorChainNode,
 } from '../utils/lineage';
 import { analyzeKinshipV6 } from '../utils/kinship';
+import { classifyAllMembersKinship } from '../utils/statsAnalytics';
 import { buildProfileZaloSummary, splitBurialLocation } from '../utils/x4Tools';
 import {
   autoConvertSolarDeathToLunar,
@@ -787,19 +788,38 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     [lineageMap]
   );
 
-  const displayBranch = useMemo(
-    () => getDisplayBranchLabel(member, lineage, hasDinhXuanClan),
-    [member, lineage, hasDinhXuanClan]
+  const kinshipMap = useMemo(
+    () => classifyAllMembersKinship(members, marriages, lineageMap),
+    [members, marriages, lineageMap]
   );
 
+  const memberKinship = kinshipMap[member.id];
+
+  const displayBranch = useMemo(() => {
+    const kBranch = memberKinship?.safeBranchLabel?.trim();
+    if (kBranch) return kBranch;
+    return getDisplayBranchLabel(member, lineage, hasDinhXuanClan);
+  }, [memberKinship, member, lineage, hasDinhXuanClan]);
+
+  const effectiveSafeDoiLabel = memberKinship?.safeDoiLabel || doiLabel;
+
   const originStatusLabel = useMemo(() => {
+    if (memberKinship) {
+      if (memberKinship.role === 'blood') {
+        return memberKinship.isMarriedOutDaughter
+          ? 'Nội tộc (Huyết thống Đinh Xuân · Xuất giá)'
+          : 'Nội tộc (Huyết thống Đinh Xuân)';
+      }
+      return memberKinship.relationNote || memberKinship.badgeLabel;
+    }
     if (!lineage) return null;
     if (lineage.isBloodDinhXuan) return 'Nội tộc (Huyết thống Đinh Xuân)';
     if (lineage.isInLawDinhXuan) return lineage.inLawLabel || 'Dâu / Rể dòng họ Đinh Xuân';
+    if (lineage.isFormerInLawDinhXuan) return lineage.inLawLabel || 'Cựu Dâu / Cựu Rể';
     if (lineage.isMaternalDinhXuan)
       return `Ngoại tộc (Hậu duệ Đời ${lineage.maternalDoi ?? member.generation} Ngoại)`;
     return 'Hồ sơ liên kết ngoài họ';
-  }, [lineage, member.generation]);
+  }, [memberKinship, lineage, member.generation]);
 
   const ageOrSpan = member.birthYear
     ? member.isLiving
@@ -1525,10 +1545,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <div className="absolute inset-0 bg-gradient-to-t from-stone-950/65 via-stone-950/15 to-transparent" />
           <div className="absolute top-2.5 left-3 sm:left-5 flex flex-wrap items-center gap-1.5">
             <span className="px-2 py-0.5 rounded-md bg-stone-950/55 backdrop-blur-xs text-[11px] font-medium text-white/95 tabular-nums">
-              {member.id} · {doiLabel}
+              {member.id} · {effectiveSafeDoiLabel}
               {displayBranch ? ` · ${displayBranch}` : ''}
             </span>
-            {longevityInfo && (
+            {memberKinship?.isMarriedOutDaughter && (
+              <span className="px-2 py-0.5 rounded-md bg-emerald-900/85 backdrop-blur-xs text-[11px] font-medium text-emerald-50">
+                Nội tộc · Xuất giá
+              </span>
+            )}
+            {memberKinship?.role === 'former_in_law' && (
+              <span className="px-2 py-0.5 rounded-md bg-stone-800/85 backdrop-blur-xs text-[11px] font-medium text-stone-100">
+                Đã ly hôn
+              </span>
+            )}
+            {longevityInfo && memberKinship?.role !== 'former_in_law' && (
               <span
                 data-testid="profile-longevity-badge"
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/95 text-stone-950 text-[11px] font-semibold"
@@ -1976,13 +2006,31 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
               <dl className="divide-y divide-[#F3EFE6]">
                 <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                  <dt className="text-stone-500 font-normal">Đời / Chi nhánh</dt>
+                  <dt className="text-stone-500 font-normal">
+                    {memberKinship && memberKinship.role !== 'blood'
+                      ? 'Vai trò / Họ gốc'
+                      : 'Đời / Chi nhánh'}
+                  </dt>
                   <dd className="text-stone-900 font-medium text-right break-words tabular-nums">
-                    {doiLabel}
+                    {effectiveSafeDoiLabel}
                     {displayBranch ? ` · ${displayBranch}` : ''}
                     {member.birthOrder ? ` · Con thứ ${member.birthOrder}` : ''}
                   </dd>
                 </div>
+                {memberKinship && (
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
+                    <dt className="text-stone-500 font-normal">Phân loại gia phả</dt>
+                    <dd className="text-stone-800 font-medium text-right break-words">
+                      <span>{memberKinship.bloodlineLabel}</span>
+                      {memberKinship.familyStatus !== 'single' && (
+                        <span className="text-stone-500 font-normal">
+                          {' '}
+                          · {memberKinship.familyStatusLabel}
+                        </span>
+                      )}
+                    </dd>
+                  </div>
+                )}
                 {(member.birthDate || member.birthYear) && (
                   <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
                     <dt className="text-stone-500 font-normal">Ngày / Năm sinh</dt>

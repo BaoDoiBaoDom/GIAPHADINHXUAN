@@ -30,6 +30,7 @@ import {
   getClanGenerationBucket,
   getDisplayBranchLabel,
 } from '../utils/lineage';
+import { classifyAllMembersKinship } from '../utils/statsAnalytics';
 import {
   buildFamilyRelationIndex,
   buildSmartQuickChips,
@@ -190,6 +191,11 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
     [outcome.finalMembers, visibleCount]
   );
   const remainingCount = Math.max(0, outcome.finalMembers.length - visibleMembers.length);
+
+  const kinshipMap = useMemo(
+    () => classifyAllMembersKinship(activeMembers, marriages ?? [], lineageMap),
+    [activeMembers, marriages, lineageMap]
+  );
 
   const parsedSearchQuery = useMemo(
     () => parseSmartSearchQuery(filter.search),
@@ -672,7 +678,8 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
                             {parentLine ? `${parentLine} · ` : ''}
                             {member.birthYear
                               ? `SN ${member.birthYear}`
-                              : getDisplayBranchLabel(member, lineageMap[member.id], hasDinhXuanClan)}
+                              : kinshipMap[member.id]?.safeBranchLabel ||
+                                getDisplayBranchLabel(member, lineageMap[member.id], hasDinhXuanClan)}
                             {member.province ? ` · ${member.province}` : ''}
                           </p>
                         </div>
@@ -1557,12 +1564,15 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
           >
             {visibleMembers.map((member) => {
               const lin = lineageMap[member.id];
+              const kInfo = kinshipMap[member.id];
               const isExternalMember =
                 hasDinhXuanClan && !lin?.isBloodDinhXuan && !lin?.isInLawDinhXuan;
               const doiLabel =
+                kInfo?.safeDoiLabel ??
                 lin?.doiLabel ??
                 (hasDinhXuanClan ? 'Hệ bên ngoại / Thông gia' : `Đời ${member.generation}`);
-              const displayBranch = getDisplayBranchLabel(member, lin, hasDinhXuanClan);
+              const displayBranch =
+                kInfo?.safeBranchLabel || getDisplayBranchLabel(member, lin, hasDinhXuanClan);
               const years = member.birthYear
                 ? member.isLiving
                   ? `Sinh ${member.birthYear}`
@@ -1602,15 +1612,22 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
                             Tôi
                           </span>
                         )}
+                        {kInfo?.isMarriedOutDaughter && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-950/[0.06] text-emerald-900 shrink-0">
+                            Xuất giá
+                          </span>
+                        )}
                       </div>
                       <p className="mt-0.5 text-xs text-stone-600 tabular-nums truncate">
                         <span
                           className={`font-medium ${
-                            isExternalMember
-                              ? 'text-stone-600'
-                              : lin?.isInLawDinhXuan
-                                ? 'text-amber-900'
-                                : 'text-emerald-950'
+                            kInfo?.role === 'former_in_law'
+                              ? 'text-stone-500'
+                              : isExternalMember
+                                ? 'text-stone-600'
+                                : lin?.isInLawDinhXuan
+                                  ? 'text-amber-900'
+                                  : 'text-emerald-950'
                           }`}
                         >
                           {doiLabel}
