@@ -1025,7 +1025,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
             {searchFocused && !query.trim() && (
               <div
                 data-testid="home-search-suggestions"
-                className="absolute left-0 right-0 top-full mt-2 bg-white border border-[#DCD6CA] rounded-2xl shadow-xl p-4 space-y-3.5 text-left z-30"
+                className="absolute left-0 right-0 top-full mt-2 bg-white border border-[#DCD6CA] rounded-2xl shadow-xl p-4 space-y-3.5 text-left z-30 max-h-[65dvh] overflow-y-auto"
               >
                 {recentSearches.length > 0 && (
                   <div className="space-y-2">
@@ -1116,7 +1116,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
 
           {/* Live Parsed Smart Filter Understanding Strip */}
           {isSearching && parsedQuery.chips.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 px-2 text-[11.5px] text-stone-600">
+            <div className="flex flex-wrap items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/90 backdrop-blur-xs border border-[#E7E2D8] text-[11.5px] text-stone-600">
               <span className="text-stone-500">Hiểu tự động:</span>
               {parsedQuery.chips.map((chip, idx) => (
                 <span
@@ -1421,14 +1421,14 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
 
         {/* Live Instant Search Results */}
         {isSearching && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E7E2D8] pb-3">
-              <p className="text-xs sm:text-sm text-stone-500 tabular-nums">
+          <div className="space-y-4 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white/95 backdrop-blur-xs border border-[#E7E2D8] rounded-xl px-3.5 py-2.5 shadow-2xs">
+              <p className="text-xs sm:text-sm text-stone-600 tabular-nums min-w-0 break-words">
                 Tìm thấy{' '}
                 <strong className="font-semibold text-stone-900">{memberMatches.length}</strong> hồ sơ
                 {eventMatches.length > 0 ? ` và ${eventMatches.length} sự kiện` : ''} cho “{trimmed}”
               </p>
-              <div className="flex items-center gap-1" role="group" aria-label="Lọc nhanh kết quả">
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Lọc nhanh kết quả">
                 {(
                   [
                     { id: 'all', label: 'Tất cả' },
@@ -1455,7 +1455,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
 
             {eventMatches.length > 0 && (
               <div className="space-y-1.5">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+                <p className="inline-block px-2 py-0.5 rounded bg-white/85 text-[11px] font-semibold uppercase tracking-wider text-stone-600">
                   Ngày giỗ &amp; Sự kiện khớp từ khóa
                 </p>
                 <div className="bg-white border border-[#E7E2D8] rounded-xl divide-y divide-[#EFECE4]">
@@ -1533,19 +1533,19 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                     <div
                       key={member.id}
                       onMouseEnter={() => setActiveResultIdx(idx)}
-                      className={`flex items-center justify-between gap-3 px-4 py-3 transition-colors ${
+                      className={`flex items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-3 transition-colors overflow-hidden ${
                         isActiveRow ? 'bg-emerald-50/75' : 'hover:bg-[#FAF8F4]/90'
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => commitRecentAndOpen(member.id)}
-                        className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer"
+                        className="flex items-center gap-3 sm:gap-3.5 min-w-0 flex-1 text-left cursor-pointer"
                       >
                         <MemberAvatar member={member} size="md" />
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span className="font-serif text-base sm:text-[17px] font-semibold text-stone-900 truncate">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                            <span className="font-serif text-base sm:text-[17px] font-semibold text-stone-900 truncate max-w-full min-w-0">
                               <HighlightedText
                                 text={member.fullName}
                                 query={highlightTerms.length > 0 ? highlightTerms : parsedQuery.textTokens}
@@ -1571,7 +1571,7 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                             )}
                             {matchReason && (
                               <span
-                                className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md whitespace-nowrap max-w-full truncate ${
+                                className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md max-w-full min-w-0 truncate ${
                                   isEmailMatch || isPhoneMatch
                                     ? 'bg-amber-950/[0.08] text-amber-950'
                                     : 'bg-sky-50 text-sky-900 border border-sky-200/70'

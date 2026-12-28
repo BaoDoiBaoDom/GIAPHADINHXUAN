@@ -111,7 +111,7 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
       onClick={onClose}
     >
       <div
-        className="animate-slide-in-right w-full max-w-full sm:max-w-md h-full bg-[#FAF8F4] sm:border-l border-[#E7E2D8] shadow-2xl flex flex-col overflow-x-hidden"
+        className="animate-slide-in-right w-full min-w-0 max-w-full sm:max-w-md h-full bg-[#FAF8F4] sm:border-l border-[#E7E2D8] shadow-2xl flex flex-col overflow-x-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}

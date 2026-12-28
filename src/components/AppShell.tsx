@@ -813,7 +813,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Main Viewport */}
         <main
-          className={`flex-1 w-full pb-mobile-nav md:pb-10 ${
+          className={`flex-1 w-full min-w-0 pb-mobile-nav md:pb-10 ${
             isTreeFullCanvas
               ? 'px-2 sm:px-5 py-2.5 sm:py-4'
               : activeTab === 'chronicle'

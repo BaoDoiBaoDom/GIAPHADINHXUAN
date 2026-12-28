@@ -128,7 +128,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       aria-modal="true"
       aria-label="Tra cứu nhanh toàn phả hệ"
       data-testid="command-palette-modal"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-stone-950/50 backdrop-blur-xs px-4 pt-14 sm:pt-20 pb-8 no-print"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-stone-950/50 backdrop-blur-xs px-3 sm:px-4 pt-14 sm:pt-20 pb-8 no-print"
       onClick={onClose}
       onKeyDown={handleKeyDown}
     >
@@ -234,15 +234,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                       )}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <p className="text-sm font-semibold text-stone-900 truncate">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                        <p className="text-sm font-semibold text-stone-900 truncate max-w-full min-w-0">
                           <HighlightedText
                             text={item.title}
                             query={item.highlightTerms && item.highlightTerms.length > 0 ? item.highlightTerms : query}
                           />
                         </p>
                         {item.matchReason && (
-                          <span className="shrink-0 max-w-[190px] truncate px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200/70 text-[10.5px] font-medium text-sky-900">
+                          <span className="max-w-full sm:max-w-[190px] truncate px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200/70 text-[10.5px] font-medium text-sky-900">
                             {item.matchReason}
                           </span>
                         )}

@@ -1400,7 +1400,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             aria-hidden="true"
             className={`absolute left-0 top-3.5 w-2.5 h-2.5 -translate-x-[5px] rounded-full ring-4 ${getChainDotClass(badgeTone, isTarget)}`}
           />
-          <div className="flex items-start justify-between gap-2.5 rounded-lg px-2.5 py-2 -ml-1 hover:bg-[#FAF8F4] transition-colors">
+          <div className="flex items-start justify-between gap-2 rounded-lg px-2 sm:px-2.5 py-2 -ml-1 hover:bg-[#FAF8F4] transition-colors min-w-0">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-stone-500 tabular-nums leading-tight">
                 <span className="font-medium text-stone-600">{node.doiText}</span>
@@ -1427,7 +1427,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
             <span
               title={node.ancestorBadge.title}
-              className={`shrink-0 px-2 py-0.5 rounded-md border text-[11px] leading-tight whitespace-nowrap mt-0.5 ${getChainBadgeToneClass(badgeTone)}`}
+              className={`shrink-0 max-w-[46%] truncate px-2 py-0.5 rounded-md border text-[11px] leading-tight mt-0.5 ${getChainBadgeToneClass(badgeTone)}`}
             >
               {node.ancestorBadge.text}
             </span>
@@ -1437,7 +1437,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     };
 
     return (
-      <div className="rounded-xl border border-[#EAE4D9] bg-[#FDFCFA] p-4 flex flex-col">
+      <div className="rounded-xl border border-[#EAE4D9] bg-[#FDFCFA] p-3.5 sm:p-4 flex flex-col min-w-0 overflow-hidden">
         <div className="flex items-baseline justify-between gap-2 pb-2.5 mb-2 border-b border-[#EFECE4]">
           <div className="min-w-0">
             <h3 className="font-serif text-[15px] font-semibold text-stone-900 truncate">
@@ -1500,7 +1500,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   return (
-    <div className="space-y-5" data-testid="profile-wall-view">
+    <div className="space-y-5 w-full min-w-0" data-testid="profile-wall-view">
       {/* Archival Print-Only Header */}
       <div className="print-only border-b-2 border-stone-900 pb-3 mb-4">
         <p className="text-[10pt] uppercase tracking-widest text-stone-600">
@@ -1535,7 +1535,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       </div>
 
       {/* HERO HEADER: Compact Cover + Avatar + Name + Right-Aligned Icon Actions */}
-      <section className="bg-white border border-[#E6E1D6] rounded-2xl overflow-hidden shadow-xs">
+      <section className="bg-white border border-[#E6E1D6] rounded-2xl overflow-hidden shadow-xs min-w-0">
         <div className="relative h-36 sm:h-48 w-full bg-emerald-950 overflow-hidden">
           <img
             src={coverImage}
@@ -1543,28 +1543,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             className="w-full h-full object-cover opacity-85"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-stone-950/65 via-stone-950/15 to-transparent" />
-          <div className="absolute top-2.5 left-3 sm:left-5 flex flex-wrap items-center gap-1.5">
-            <span className="px-2 py-0.5 rounded-md bg-stone-950/55 backdrop-blur-xs text-[11px] font-medium text-white/95 tabular-nums">
+          <div className="absolute top-2.5 left-3 right-3 sm:left-5 sm:right-5 flex flex-wrap items-center gap-1.5">
+            <span className="px-2 py-0.5 rounded-md bg-stone-950/60 backdrop-blur-xs text-[11px] font-medium text-white/95 tabular-nums max-w-full truncate">
               {member.id} · {effectiveSafeDoiLabel}
               {displayBranch ? ` · ${displayBranch}` : ''}
             </span>
             {memberKinship?.isMarriedOutDaughter && (
-              <span className="px-2 py-0.5 rounded-md bg-emerald-900/85 backdrop-blur-xs text-[11px] font-medium text-emerald-50">
+              <span className="px-2 py-0.5 rounded-md bg-emerald-900/85 backdrop-blur-xs text-[11px] font-medium text-emerald-50 shrink-0">
                 Nội tộc · Xuất giá
               </span>
             )}
             {memberKinship?.role === 'former_in_law' && (
-              <span className="px-2 py-0.5 rounded-md bg-stone-800/85 backdrop-blur-xs text-[11px] font-medium text-stone-100">
+              <span className="px-2 py-0.5 rounded-md bg-stone-800/85 backdrop-blur-xs text-[11px] font-medium text-stone-100 shrink-0">
                 Đã ly hôn
               </span>
             )}
             {longevityInfo && memberKinship?.role !== 'former_in_law' && (
               <span
                 data-testid="profile-longevity-badge"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/95 text-stone-950 text-[11px] font-semibold"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/95 text-stone-950 text-[11px] font-semibold max-w-full"
               >
-                <Award className="w-3 h-3" aria-hidden="true" />
-                <span>
+                <Award className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">
                   {longevityInfo.title} ({currentAge} tuổi)
                 </span>
               </span>
@@ -1590,11 +1590,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
         {/* Identity + Compact Right-Aligned Icon Bar Directly Under Cover + Scrollable Jump Nav */}
         <div className="px-4 sm:px-6 pb-3.5">
-          {/* Desktop: Avatar left, Name (middle) & Icons (right) share same horizontal row under cover.
-              Mobile: Avatar left + Icons right directly under cover; full untruncated Name right below. */}
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-4 pt-2.5 relative z-10">
-            <div className="flex items-start justify-between gap-2 sm:block shrink-0">
-              <div className="relative -mt-12 sm:-mt-16 w-20 h-20 sm:w-24 sm:h-24 shrink-0">
+          {/* Desktop: Avatar anchored cleanly on cover bottom edge; Name + Icons level right beside it.
+              Mobile: Avatar left + responsive wrapping Icons right directly under cover; untruncated Name below. */}
+          <div className="flex flex-col sm:flex-row sm:items-end gap-2.5 sm:gap-4 pt-2 sm:pt-3 relative z-10 min-w-0">
+            <div className="flex items-start justify-between gap-2 sm:block shrink-0 min-w-0">
+              <div className="relative -mt-12 sm:-mt-14 w-20 h-20 sm:w-24 sm:h-24 shrink-0">
                 <div className="w-full h-full rounded-full ring-4 ring-white bg-white shadow-sm overflow-hidden flex items-center justify-center">
                   <MemberAvatar member={member} size="fill" />
                 </div>
@@ -1615,13 +1615,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
 
               {/* Mobile-only right-aligned compact icon bar directly under cover beside avatar */}
-              <div className="flex sm:hidden items-center gap-1.5 pt-0.5 no-print" aria-label="Thao tác nhanh">
+              <div
+                className="flex sm:hidden flex-wrap items-center justify-end gap-1 min-[380px]:gap-1.5 pt-0.5 min-w-0 no-print"
+                aria-label="Thao tác nhanh"
+              >
                 <button
                   type="button"
                   onClick={() => onOpenTree(member.id)}
                   title="Xem trong Cây gia phả"
                   aria-label="Xem trong Cây gia phả"
-                  className="w-9 h-9 rounded-lg bg-emerald-900 text-white hover:bg-emerald-800 flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-lg bg-emerald-900 text-white hover:bg-emerald-800 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                 >
                   <GitBranch className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -1631,7 +1634,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   title="Phân tích Xưng hô với bạn"
                   aria-label="Phân tích Xưng hô với bạn"
                   aria-expanded={showInlineKinship}
-                  className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                     showInlineKinship
                       ? 'bg-emerald-950 border-emerald-950 text-amber-300'
                       : 'bg-[#FAF8F4] border-[#DCD6CA] text-stone-700 hover:bg-white hover:border-emerald-900/50'
@@ -1644,7 +1647,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   onClick={handleCopyZalo}
                   title={zaloCopied ? 'Đã sao chép Zalo' : 'Sao chép lý lịch gửi Zalo'}
                   aria-label="Sao chép lý lịch gửi Zalo"
-                  className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                     zaloCopied
                       ? 'bg-emerald-50 border-emerald-800 text-emerald-900'
                       : 'bg-[#FAF8F4] border-[#DCD6CA] text-stone-700 hover:bg-white hover:border-emerald-900/50'
@@ -1661,7 +1664,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   onClick={() => window.print()}
                   title="In trích lục Lý lịch A4"
                   aria-label="In trích lục Lý lịch A4"
-                  className="w-9 h-9 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-stone-700 hover:bg-white hover:border-emerald-900/50 flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-stone-700 hover:bg-white hover:border-emerald-900/50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                 >
                   <Printer className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -1671,7 +1674,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     onClick={() => openEditProfileModal('core')}
                     title="Chỉnh sửa hồ sơ"
                     aria-label="Chỉnh sửa hồ sơ"
-                    className="w-9 h-9 rounded-lg border border-emerald-900/30 bg-emerald-50 text-emerald-900 hover:bg-emerald-900 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                    className="w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-lg border border-emerald-900/30 bg-emerald-50 text-emerald-900 hover:bg-emerald-900 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
                   >
                     <Edit3 className="w-4 h-4" aria-hidden="true" />
                   </button>
@@ -1680,17 +1683,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
 
             {/* Name + Core Metadata + Desktop Right-Aligned Icon Bar */}
-            <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4">
+            <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4 sm:pb-0.5">
               <div className="min-w-0 space-y-0.5">
-                <h1 className="font-serif text-xl sm:text-2xl lg:text-[26px] font-semibold text-stone-950 leading-tight sm:truncate">
+                <h1 className="font-serif text-xl sm:text-2xl lg:text-[26px] font-semibold text-stone-950 leading-tight break-words sm:truncate">
                   {member.fullName}
                 </h1>
                 {member.otherName && (
-                  <p className="text-[12.5px] text-amber-900 font-medium truncate">
+                  <p className="text-[12.5px] text-amber-900 font-medium break-words sm:truncate">
                     Tên húy / Tự: {member.otherName}
                   </p>
                 )}
-                <p className="text-[12.5px] text-stone-600 tabular-nums leading-snug">
+                <p className="text-[12.5px] text-stone-600 tabular-nums leading-snug break-words">
                   {member.gender === 'male' ? 'Nam' : 'Nữ'} · {ageOrSpan}
                   {member.province ? ` · ${member.province}` : ''}
                   {typeof viewCount === 'number' && viewCount > 0 ? ` · ${viewCount} lượt xem` : ''}
@@ -1802,7 +1805,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           {/* Single-Line Scrollable Section Jump Bar */}
           <nav
             aria-label="Chuyển nhanh tới các mục trong hồ sơ"
-            className="no-print mt-3 -mx-4 px-4 sm:mx-0 sm:px-0 pt-2 border-t border-[#EFECE4] flex flex-nowrap items-center gap-1 overflow-x-auto"
+            className="no-print mt-3 -mx-4 px-4 sm:mx-0 sm:px-0 pt-2 border-t border-[#EFECE4] flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar"
           >
             {(
               [
@@ -1943,12 +1946,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </p>
           )}
 
-          <div className="flex flex-wrap items-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2 pt-1 min-w-0">
             <select
               aria-label="Chọn người đối chiếu xưng hô"
               value={effectiveKinshipViewerId}
               onChange={(e) => setManualKinshipViewerId(e.target.value)}
-              className="min-h-[36px] flex-1 min-w-[200px] px-3 rounded-lg bg-white text-stone-900 text-xs"
+              className="min-h-[36px] w-full sm:w-auto sm:flex-1 sm:min-w-[200px] min-w-0 px-3 rounded-lg bg-white text-stone-900 text-xs"
             >
               <option value="">-- Chọn người so sánh (mặc định là bạn) --</option>
               {sortedActiveMembers.map((m) => (
@@ -1960,7 +1963,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <button
               type="button"
               onClick={() => onOpenKinshipWith(member.id)}
-              className="px-3 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-medium cursor-pointer"
+              className="px-3 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-medium cursor-pointer shrink-0"
             >
               Mở công cụ Xưng hô đầy đủ
             </button>
@@ -1973,14 +1976,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* ================================================================= */}
       <div id="profile-sec-about" className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Left Column: Biography, Archival Facts & Private PII */}
-          <div className="lg:col-span-5 space-y-5">
+          <div className="lg:col-span-5 space-y-5 min-w-0">
             {/* Archival Facts + Biography */}
-            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-3.5">
-              <div className="flex items-center justify-between gap-2 border-b border-[#EFECE4] pb-2.5">
-                <h2 className="font-serif text-base sm:text-lg font-semibold text-stone-900">
+            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-4 sm:p-5 space-y-3.5 min-w-0 overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-2.5">
+                <h2 className="font-serif text-base sm:text-lg font-semibold text-stone-900 min-w-0">
                   Thông tin lý lịch
                 </h2>
-                <div className="flex items-center gap-1.5 no-print">
+                <div className="flex items-center gap-1.5 shrink-0 no-print">
                   {canSelfManage ? (
                     <button
                       type="button"
@@ -2005,22 +2008,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
 
               <dl className="divide-y divide-[#F3EFE6]">
-                <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                  <dt className="text-stone-500 font-normal">
+                <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                  <dt className="text-stone-500 font-normal min-w-0 break-words">
                     {memberKinship && memberKinship.role !== 'blood'
                       ? 'Vai trò / Họ gốc'
                       : 'Đời / Chi nhánh'}
                   </dt>
-                  <dd className="text-stone-900 font-medium text-right break-words tabular-nums">
+                  <dd className="text-stone-900 font-medium text-right break-words tabular-nums min-w-0">
                     {effectiveSafeDoiLabel}
                     {displayBranch ? ` · ${displayBranch}` : ''}
                     {member.birthOrder ? ` · Con thứ ${member.birthOrder}` : ''}
                   </dd>
                 </div>
                 {memberKinship && (
-                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                    <dt className="text-stone-500 font-normal">Phân loại gia phả</dt>
-                    <dd className="text-stone-800 font-medium text-right break-words">
+                  <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                    <dt className="text-stone-500 font-normal min-w-0 break-words">Phân loại gia phả</dt>
+                    <dd className="text-stone-800 font-medium text-right break-words min-w-0">
                       <span>{memberKinship.bloodlineLabel}</span>
                       {memberKinship.familyStatus !== 'single' && (
                         <span className="text-stone-500 font-normal">
@@ -2032,17 +2035,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </div>
                 )}
                 {(member.birthDate || member.birthYear) && (
-                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                    <dt className="text-stone-500 font-normal">Ngày / Năm sinh</dt>
-                    <dd className="text-stone-900 font-medium text-right break-words tabular-nums">
+                  <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                    <dt className="text-stone-500 font-normal min-w-0 break-words">Ngày / Năm sinh</dt>
+                    <dd className="text-stone-900 font-medium text-right break-words tabular-nums min-w-0">
                       {member.birthDate || member.birthYear}
                     </dd>
                   </div>
                 )}
                 {!member.isLiving && (member.deathYear || member.lunarMemorialDate) && (
-                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                    <dt className="text-stone-500 font-normal">Ngày giỗ / Mất</dt>
-                    <dd className="text-amber-950 font-medium text-right break-words tabular-nums">
+                  <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                    <dt className="text-stone-500 font-normal min-w-0 break-words">Ngày giỗ / Mất</dt>
+                    <dd className="text-amber-950 font-medium text-right break-words tabular-nums min-w-0">
                       {[
                         member.lunarMemorialDate ? `${member.lunarMemorialDate} (ÂL)` : null,
                         member.deathYear ? `Năm ${member.deathYear}` : null,
@@ -2053,9 +2056,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </div>
                 )}
                 {!member.isLiving && member.burialPlace && (
-                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                    <dt className="text-stone-500 font-normal">An táng</dt>
-                    <dd className="text-stone-900 font-medium text-right break-words">
+                  <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                    <dt className="text-stone-500 font-normal min-w-0 break-words">An táng</dt>
+                    <dd className="text-stone-900 font-medium text-right break-words min-w-0">
                       <span>{burialInfo.placeName || member.burialPlace}</span>
                       {burialInfo.mapsUrl && (
                         <a
@@ -2072,9 +2075,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </div>
                 )}
                 {(member.birthPlace || member.hometown || member.province) && (
-                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                    <dt className="text-stone-500 font-normal">Quê quán / Nơi ở</dt>
-                    <dd className="text-stone-900 font-medium text-right break-words">
+                  <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                    <dt className="text-stone-500 font-normal min-w-0 break-words">Quê quán / Nơi ở</dt>
+                    <dd className="text-stone-900 font-medium text-right break-words min-w-0">
                       {[member.birthPlace, member.hometown, member.province]
                         .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
                         .join(', ')}
@@ -2086,17 +2089,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   return (
                     <>
                       {occUnpacked.academicTitle && (
-                        <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                          <dt className="text-stone-500 font-normal">Học vị / Chức danh</dt>
-                          <dd className="text-stone-900 font-medium text-right break-words">
+                        <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                          <dt className="text-stone-500 font-normal min-w-0 break-words">Học vị / Chức danh</dt>
+                          <dd className="text-stone-900 font-medium text-right break-words min-w-0">
                             {occUnpacked.academicTitle}
                           </dd>
                         </div>
                       )}
                       {occUnpacked.occupation && (
-                        <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                          <dt className="text-stone-500 font-normal">Nghề nghiệp</dt>
-                          <dd className="text-stone-900 font-medium text-right break-words">
+                        <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                          <dt className="text-stone-500 font-normal min-w-0 break-words">Nghề nghiệp</dt>
+                          <dd className="text-stone-900 font-medium text-right break-words min-w-0">
                             {occUnpacked.occupation}
                           </dd>
                         </div>
@@ -2162,11 +2165,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </section>
 
             {/* Private Contact & GAS PII Section (Unified Typography!) */}
-            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-3 no-print">
-              <div className="flex items-center justify-between gap-2 border-b border-[#EFECE4] pb-2.5">
-                <h2 className="font-serif text-base sm:text-lg font-semibold text-stone-900 flex items-center gap-1.5">
+            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-4 sm:p-5 space-y-3 min-w-0 overflow-hidden no-print">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-2.5">
+                <h2 className="font-serif text-base sm:text-lg font-semibold text-stone-900 flex items-center gap-1.5 min-w-0">
                   <Lock className="w-4 h-4 text-emerald-900 shrink-0" aria-hidden="true" />
-                  <span>Thông tin liên hệ riêng tư</span>
+                  <span className="break-words">Thông tin liên hệ riêng tư</span>
                 </h2>
                 {allowPiiPanel && (
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -2232,9 +2235,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               ) : (
                 <dl className="divide-y divide-[#F3EFE6]">
                   {privatePii?.phone && (
-                    <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                      <dt className="text-stone-500 font-normal">Điện thoại / Zalo</dt>
-                      <dd className="text-stone-900 font-medium text-right break-words tabular-nums">
+                    <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                      <dt className="text-stone-500 font-normal min-w-0 break-words">Điện thoại / Zalo</dt>
+                      <dd className="text-stone-900 font-medium text-right break-words tabular-nums min-w-0">
                         <a href={`tel:${privatePii.phone}`} className="text-emerald-900 hover:underline">
                           {privatePii.phone}
                         </a>
@@ -2242,25 +2245,25 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </div>
                   )}
                   {privatePii?.email && (
-                    <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                      <dt className="text-stone-500 font-normal">Email</dt>
-                      <dd className="text-stone-900 font-medium text-right break-all">
+                    <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                      <dt className="text-stone-500 font-normal min-w-0 break-words">Email</dt>
+                      <dd className="text-stone-900 font-medium text-right break-all min-w-0">
                         {privatePii.email}
                       </dd>
                     </div>
                   )}
                   {privatePii?.cccd && (
-                    <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                      <dt className="text-stone-500 font-normal">CCCD / CMND</dt>
-                      <dd className="text-stone-900 font-medium text-right break-words tabular-nums">
+                    <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                      <dt className="text-stone-500 font-normal min-w-0 break-words">CCCD / CMND</dt>
+                      <dd className="text-stone-900 font-medium text-right break-words tabular-nums min-w-0">
                         {privatePii.cccd}
                       </dd>
                     </div>
                   )}
                   {privatePii?.detailedAddress && (
-                    <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                      <dt className="text-stone-500 font-normal">Địa chỉ chi tiết</dt>
-                      <dd className="text-stone-900 font-medium text-right break-words">
+                    <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                      <dt className="text-stone-500 font-normal min-w-0 break-words">Địa chỉ chi tiết</dt>
+                      <dd className="text-stone-900 font-medium text-right break-words min-w-0">
                         {privatePii.detailedAddress}
                       </dd>
                     </div>
@@ -2270,9 +2273,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     return (
                       <>
                         {unpackedZalo.zalo && (
-                          <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
-                            <dt className="text-stone-500 font-normal">Số Zalo</dt>
-                            <dd className="text-stone-900 font-medium text-right break-words tabular-nums">
+                          <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                            <dt className="text-stone-500 font-normal min-w-0 break-words">Số Zalo</dt>
+                            <dd className="text-stone-900 font-medium text-right break-words tabular-nums min-w-0">
                               {unpackedZalo.zalo}
                             </dd>
                           </div>
@@ -2280,7 +2283,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         {unpackedZalo.notes && (
                           <div className="pt-2.5 space-y-1 text-[13px] leading-relaxed">
                             <dt className="text-stone-500 font-normal">Ghi chú nội bộ</dt>
-                            <dd className="text-stone-800 whitespace-pre-line">
+                            <dd className="text-stone-800 whitespace-pre-line break-words">
                               {unpackedZalo.notes}
                             </dd>
                           </div>
@@ -2374,8 +2377,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
 
           {/* Right Column: Integrated Family Relationships Workbench (GAS Parity: Link / Unlink / Add inline!) */}
-          <div id="profile-sec-family" className="scroll-mt-20 lg:col-span-7 space-y-4">
-            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-5">
+          <div id="profile-sec-family" className="scroll-mt-20 lg:col-span-7 space-y-4 min-w-0">
+            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-4 sm:p-5 space-y-5 min-w-0 overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
                 <div>
                   <h2 className="font-serif text-lg font-semibold text-stone-900">
@@ -2584,7 +2587,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     return (
                       <div
                         key={role}
-                        className="flex items-center gap-2 p-2.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4]"
+                        className="flex items-center gap-2 p-2.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] min-w-0 overflow-hidden"
                       >
                         <button
                           type="button"
@@ -2782,7 +2785,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       return (
                         <div
                           key={marriage.id}
-                          className={`rounded-xl border p-2.5 space-y-2 ${
+                          className={`rounded-xl border p-2.5 space-y-2 min-w-0 overflow-hidden ${
                             marriageYearIssue
                               ? 'border-amber-300 bg-amber-50/40'
                               : 'border-[#E6E1D6] bg-[#FAF8F4]'
@@ -3087,7 +3090,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       return (
                         <div
                           key={sb.id}
-                          className="flex items-center gap-2 p-2.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4]"
+                          className="flex items-center gap-2 p-2.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] min-w-0 overflow-hidden"
                         >
                           <button
                             type="button"
@@ -3235,7 +3238,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       return (
                         <div
                           key={ch.id}
-                          className="flex items-center gap-2 p-2.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4]"
+                          className="flex items-center gap-2 p-2.5 rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] min-w-0 overflow-hidden"
                         >
                           <button
                             type="button"
@@ -3316,7 +3319,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         return (
           <section
             id="profile-sec-origin"
-            className="scroll-mt-20 bg-white border border-[#E6E1D6] rounded-2xl p-5 space-y-4"
+            className="scroll-mt-20 bg-white border border-[#E6E1D6] rounded-2xl p-4 sm:p-5 space-y-4 min-w-0 overflow-hidden"
           >
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EFECE4] pb-3">
               <div className="min-w-0">
@@ -3379,11 +3382,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
 
             {/* Mobile Side Switch: Bên nội | Bên ngoại */}
-            <div className="flex lg:hidden rounded-lg border border-[#E6E1D6] bg-[#F5F2EB] p-0.5 text-[12.5px] no-print">
+            <div className="flex lg:hidden rounded-lg border border-[#E6E1D6] bg-[#F5F2EB] p-0.5 text-[12.5px] no-print min-w-0">
               <button
                 type="button"
                 onClick={() => setOriginMobileSide('noi')}
-                className={`flex-1 py-1.5 px-3 rounded-md font-medium transition-colors cursor-pointer ${
+                className={`flex-1 min-w-0 truncate py-1.5 px-2.5 rounded-md font-medium transition-colors cursor-pointer ${
                   originMobileSide === 'noi'
                     ? 'bg-white text-emerald-950 shadow-2xs'
                     : 'text-stone-600'
@@ -3394,7 +3397,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <button
                 type="button"
                 onClick={() => setOriginMobileSide('ngoai')}
-                className={`flex-1 py-1.5 px-3 rounded-md font-medium transition-colors cursor-pointer ${
+                className={`flex-1 min-w-0 truncate py-1.5 px-2.5 rounded-md font-medium transition-colors cursor-pointer ${
                   originMobileSide === 'ngoai'
                     ? 'bg-white text-emerald-950 shadow-2xs'
                     : 'text-stone-600'
@@ -3406,7 +3409,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
             {/* GAS-Parity 2-Column Compact Ancestry Chains */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className={originMobileSide === 'noi' ? 'block' : 'hidden lg:block'}>
+              <div className={`min-w-0 ${originMobileSide === 'noi' ? 'block' : 'hidden lg:block'}`}>
                 {renderAncestorChainColumn({
                   side: 'noi',
                   title: 'Bên nội · Tuyến Phụ hệ',
@@ -3418,7 +3421,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   emptyText: 'Chưa có dữ liệu liên kết thân phụ.',
                 })}
               </div>
-              <div className={originMobileSide === 'ngoai' ? 'block' : 'hidden lg:block'}>
+              <div className={`min-w-0 ${originMobileSide === 'ngoai' ? 'block' : 'hidden lg:block'}`}>
                 {renderAncestorChainColumn({
                   side: 'ngoai',
                   title: 'Bên ngoại · Qua Mẹ',
@@ -3504,10 +3507,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* ================================================================= */}
       <section
         id="profile-sec-media"
-        className="scroll-mt-20 bg-white border border-[#E6E1D6] rounded-2xl p-4 sm:p-6 space-y-3.5 sm:space-y-4"
+        className="scroll-mt-20 bg-white border border-[#E6E1D6] rounded-2xl p-4 sm:p-6 space-y-3.5 sm:space-y-4 min-w-0"
       >
           {/* Compact 1-row Action Header (optimized for Mobile & Desktop) */}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-b border-[#EFECE4] pb-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-b border-[#EFECE4] pb-3 min-w-0">
             <div className="min-w-0">
               <h2 className="font-serif text-lg sm:text-xl font-semibold text-stone-900 truncate">
                 Kho ảnh của {member.fullName}
@@ -3516,7 +3519,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 {memberMedia.length} tư liệu · {memberAlbums.length} Album cá nhân
               </p>
             </div>
-            <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-print">
+            <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar no-print">
               {filteredMemberMedia.length > 1 && (
                 <button
                   type="button"

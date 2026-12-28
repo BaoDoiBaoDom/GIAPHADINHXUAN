@@ -87,14 +87,11 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
 
   useEffect(() => {
     if (!member) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKey);
     };
   }, [member, onClose]);
@@ -156,14 +153,14 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 w-full max-w-[100vw] h-[100dvh] flex justify-end bg-stone-950/45 backdrop-blur-[2px] overflow-hidden"
+      className="fixed inset-0 z-50 flex justify-end bg-stone-950/45 backdrop-blur-[2px] overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="quick-profile-title"
       onClick={onClose}
     >
       <div
-        className="animate-slide-in-right w-full max-w-[100vw] sm:max-w-md h-full max-h-[100dvh] bg-[#FAF8F4] sm:border-l border-[#E7E2D8] shadow-2xl flex flex-col overflow-hidden box-border"
+        className="animate-slide-in-right w-full min-w-0 max-w-full sm:max-w-md h-full bg-[#FAF8F4] sm:border-l border-[#E7E2D8] shadow-2xl flex flex-col overflow-hidden box-border"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Bar: Back History & Close Only */}
@@ -195,17 +192,17 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
           </div>
         </div>
 
-        {/* Scrollable Basic Info Body (overflow-x-hidden prevents any horizontal spill) */}
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 py-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
+        {/* Scrollable Basic Info Body (overflow-x-hidden + overscroll-contain prevent horizontal spill & background scroll) */}
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-3.5 py-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
           {/* Compact Portrait & Identity Card */}
-          <div className="bg-white border border-[#E7E2D8] rounded-2xl p-3.5 sm:p-4 flex items-center gap-3 sm:gap-4 min-w-0">
+          <div className="bg-white border border-[#E7E2D8] rounded-2xl p-3.5 sm:p-4 flex items-start sm:items-center gap-3 sm:gap-4 min-w-0 overflow-hidden">
             <div className="w-14 h-14 sm:w-[72px] sm:h-[72px] rounded-full overflow-hidden ring-2 ring-[#E7E2D8] bg-[#FAF8F4] shrink-0">
               <MemberAvatar member={member} size="fill" />
             </div>
             <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs min-w-0">
                 <span
-                  className={`font-semibold ${
+                  className={`font-semibold break-words ${
                     kInfo?.role === 'former_in_law'
                       ? 'text-stone-500'
                       : kInfo?.role === 'in_law'
@@ -216,13 +213,13 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
                   {doiLabel}
                 </span>
                 {displayBranch && (
-                  <>
-                    <span className="text-stone-300">·</span>
-                    <span className="text-stone-600 truncate max-w-full">{displayBranch}</span>
-                  </>
+                  <span className="text-stone-600 break-words min-w-0">
+                    <span className="text-stone-300 mr-1.5" aria-hidden="true">·</span>
+                    {displayBranch}
+                  </span>
                 )}
                 {kInfo?.isMarriedOutDaughter && (
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-950/[0.08] text-emerald-900 text-[10.5px] font-semibold">
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-950/[0.08] text-emerald-900 text-[10.5px] font-semibold shrink-0">
                     Xuất giá
                   </span>
                 )}
@@ -287,45 +284,45 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
           {hasBasicFacts && (
             <dl className="bg-white border border-[#E7E2D8] rounded-xl divide-y divide-[#EFECE4] text-xs sm:text-sm overflow-hidden">
               {member.birthDate && (
-                <div className="px-3.5 py-2.5 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-3">
-                  <dt className="text-stone-500 inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <Calendar className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
-                    Ngày sinh
+                <div className="px-3.5 py-2.5 grid grid-cols-[minmax(96px,40%)_minmax(0,1fr)] sm:grid-cols-[132px_minmax(0,1fr)] items-start gap-x-3">
+                  <dt className="text-stone-500 inline-flex items-start gap-1.5 min-w-0 leading-snug">
+                    <Calendar className="w-3.5 h-3.5 text-stone-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span className="min-w-0 break-words">Ngày sinh</span>
                   </dt>
-                  <dd className="font-medium text-stone-800 tabular-nums text-right break-words min-w-0">
+                  <dd className="font-medium text-stone-800 tabular-nums text-right break-words min-w-0 leading-snug">
                     {member.birthDate}
                   </dd>
                 </div>
               )}
               {!member.isLiving && member.lunarMemorialDate && (
-                <div className="px-3.5 py-2.5 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-3">
-                  <dt className="text-stone-500 inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <Calendar className="w-3.5 h-3.5 text-amber-800 shrink-0" aria-hidden="true" />
-                    Ngày giỗ ÂL
+                <div className="px-3.5 py-2.5 grid grid-cols-[minmax(96px,40%)_minmax(0,1fr)] sm:grid-cols-[132px_minmax(0,1fr)] items-start gap-x-3">
+                  <dt className="text-stone-500 inline-flex items-start gap-1.5 min-w-0 leading-snug">
+                    <Calendar className="w-3.5 h-3.5 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span className="min-w-0 break-words">Ngày giỗ ÂL</span>
                   </dt>
-                  <dd className="font-medium text-amber-950 tabular-nums text-right break-words min-w-0">
+                  <dd className="font-medium text-amber-950 tabular-nums text-right break-words min-w-0 leading-snug">
                     {formatLunarShort(member.lunarMemorialDate, member.isLunarLeapDeath)}
                   </dd>
                 </div>
               )}
               {locationLabel && (
-                <div className="px-3.5 py-2.5 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-3">
-                  <dt className="text-stone-500 inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <MapPin className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
-                    Quê quán / Nơi ở
+                <div className="px-3.5 py-2.5 grid grid-cols-[minmax(96px,40%)_minmax(0,1fr)] sm:grid-cols-[132px_minmax(0,1fr)] items-start gap-x-3">
+                  <dt className="text-stone-500 inline-flex items-start gap-1.5 min-w-0 leading-snug">
+                    <MapPin className="w-3.5 h-3.5 text-stone-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span className="min-w-0 break-words">Quê quán / Nơi ở</span>
                   </dt>
-                  <dd className="font-medium text-stone-800 text-right break-words min-w-0">
+                  <dd className="font-medium text-stone-800 text-right break-words min-w-0 leading-snug">
                     {locationLabel}
                   </dd>
                 </div>
               )}
               {member.occupation && (
-                <div className="px-3.5 py-2.5 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-3">
-                  <dt className="text-stone-500 inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <Briefcase className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
-                    Nghề nghiệp
+                <div className="px-3.5 py-2.5 grid grid-cols-[minmax(96px,40%)_minmax(0,1fr)] sm:grid-cols-[132px_minmax(0,1fr)] items-start gap-x-3">
+                  <dt className="text-stone-500 inline-flex items-start gap-1.5 min-w-0 leading-snug">
+                    <Briefcase className="w-3.5 h-3.5 text-stone-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span className="min-w-0 break-words">Nghề nghiệp</span>
                   </dt>
-                  <dd className="font-medium text-stone-800 text-right break-words min-w-0">
+                  <dd className="font-medium text-stone-800 text-right break-words min-w-0 leading-snug">
                     {member.occupation}
                   </dd>
                 </div>
@@ -348,12 +345,12 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
                 {(father || mother) && (
                   <div className="space-y-1.5">
                     <p className="text-xs text-stone-500">Cha mẹ</p>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-1.5 min-w-0">
                       {father && (
                         <button
                           type="button"
                           onClick={() => navigateRelative(father.id)}
-                          className="px-3 py-1.5 rounded-lg bg-white border border-[#E7E2D8] hover:border-emerald-900/50 text-xs font-medium text-stone-800 cursor-pointer"
+                          className="max-w-full text-left break-words whitespace-normal leading-snug px-3 py-1.5 rounded-lg bg-white border border-[#E7E2D8] hover:border-emerald-900/50 text-xs font-medium text-stone-800 cursor-pointer"
                         >
                           Cha: {father.fullName}
                         </button>
@@ -362,7 +359,7 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
                         <button
                           type="button"
                           onClick={() => navigateRelative(mother.id)}
-                          className="px-3 py-1.5 rounded-lg bg-white border border-[#E7E2D8] hover:border-emerald-900/50 text-xs font-medium text-stone-800 cursor-pointer"
+                          className="max-w-full text-left break-words whitespace-normal leading-snug px-3 py-1.5 rounded-lg bg-white border border-[#E7E2D8] hover:border-emerald-900/50 text-xs font-medium text-stone-800 cursor-pointer"
                         >
                           Mẹ: {mother.fullName}
                         </button>
@@ -374,13 +371,13 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
                 {spouses.length > 0 && (
                   <div className="space-y-1.5">
                     <p className="text-xs text-stone-500">Vợ / Chồng</p>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-1.5 min-w-0">
                       {spouses.map((sp) => (
                         <button
                           key={sp.id}
                           type="button"
                           onClick={() => navigateRelative(sp.id)}
-                          className="px-3 py-1.5 rounded-lg bg-white border border-[#E7E2D8] hover:border-emerald-900/50 text-xs font-medium text-stone-800 cursor-pointer"
+                          className="max-w-full text-left break-words whitespace-normal leading-snug px-3 py-1.5 rounded-lg bg-white border border-[#E7E2D8] hover:border-emerald-900/50 text-xs font-medium text-stone-800 cursor-pointer"
                         >
                           {sp.fullName}
                         </button>
@@ -392,13 +389,13 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
                 {children.length > 0 && (
                   <div className="space-y-1.5">
                     <p className="text-xs text-stone-500">Con cái ({children.length})</p>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-1.5 min-w-0">
                       {children.map((child) => (
                         <button
                           key={child.id}
                           type="button"
                           onClick={() => navigateRelative(child.id)}
-                          className="px-3 py-1.5 rounded-lg bg-white border border-[#E7E2D8] hover:border-emerald-900/50 text-xs font-medium text-stone-800 cursor-pointer"
+                          className="max-w-full text-left break-words whitespace-normal leading-snug px-3 py-1.5 rounded-lg bg-white border border-[#E7E2D8] hover:border-emerald-900/50 text-xs font-medium text-stone-800 cursor-pointer"
                         >
                           {child.fullName}
                         </button>
