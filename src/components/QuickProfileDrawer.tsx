@@ -13,6 +13,7 @@ import type { LineageInfo, Marriage, Member } from '../types/genealogy';
 import { formatLunarShort } from '../utils/alerts';
 import { getChildren, getMemberById, getSpouses } from '../utils/genealogy';
 import { analyzeKinshipV6 } from '../utils/kinship';
+import { getDisplayBranchLabel, hasIdentifiedDinhXuanClan } from '../utils/lineage';
 import { MemberAvatar } from './MemberAvatar';
 
 function formatMemberYears(member: Member): string {
@@ -85,11 +86,16 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
 
   useEffect(() => {
     if (!member) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [member, onClose]);
 
   const father = useMemo(
@@ -119,10 +125,13 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
     return { isSelf: false, aCallsB: res.aCallsB, bCallsA: res.bCallsA };
   }, [members, marriages, member, myMemberId]);
 
+  const hasDinhXuanClan = useMemo(() => hasIdentifiedDinhXuanClan(lineageMap), [lineageMap]);
+
   if (!member) return null;
 
   const info = lineageMap[member.id];
   const doiLabel = info?.doiLabel ?? `Đời ${member.generation}`;
+  const displayBranch = getDisplayBranchLabel(member, info, hasDinhXuanClan);
   const lifespan = formatMemberYears(member);
   const locationLabel =
     member.hometown &&
@@ -140,20 +149,20 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-stone-950/40 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 w-full max-w-[100vw] h-[100dvh] flex justify-end bg-stone-950/45 backdrop-blur-[2px] overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="quick-profile-title"
       onClick={onClose}
     >
       <div
-        className="animate-slide-in-right w-full max-w-md h-full bg-[#FAF8F4] border-l border-[#E7E2D8] shadow-2xl flex flex-col overflow-hidden"
+        className="animate-slide-in-right w-full max-w-[100vw] sm:max-w-md h-full max-h-[100dvh] bg-[#FAF8F4] sm:border-l border-[#E7E2D8] shadow-2xl flex flex-col overflow-hidden box-border"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Bar: Back History & Close Only */}
         <div className="pt-safe bg-white border-b border-[#E7E2D8] shrink-0">
-          <div className="px-4 sm:px-5 py-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               {historyStack.length > 0 && (
                 <button
                   type="button"
@@ -172,7 +181,7 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Đóng ngăn xem nhanh hồ sơ"
-              className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-stone-500 hover:bg-stone-100 cursor-pointer shrink-0"
+              className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-stone-600 bg-[#FAF8F4] sm:bg-transparent border border-[#E7E2D8] sm:border-transparent hover:bg-stone-100 cursor-pointer shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
@@ -180,34 +189,34 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
         </div>
 
         {/* Scrollable Basic Info Body (overflow-x-hidden prevents any horizontal spill) */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 py-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
           {/* Compact Portrait & Identity Card */}
-          <div className="bg-white border border-[#E7E2D8] rounded-2xl p-4 flex items-center gap-4">
-            <div className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-full overflow-hidden ring-2 ring-[#E7E2D8] bg-[#FAF8F4] shrink-0">
+          <div className="bg-white border border-[#E7E2D8] rounded-2xl p-3.5 sm:p-4 flex items-center gap-3 sm:gap-4 min-w-0">
+            <div className="w-14 h-14 sm:w-[72px] sm:h-[72px] rounded-full overflow-hidden ring-2 ring-[#E7E2D8] bg-[#FAF8F4] shrink-0">
               <MemberAvatar member={member} size="fill" />
             </div>
             <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
                 <span className="font-semibold text-emerald-900">{doiLabel}</span>
-                {member.branch && (
+                {displayBranch && (
                   <>
                     <span className="text-stone-300">·</span>
-                    <span className="text-stone-600 truncate">{member.branch}</span>
+                    <span className="text-stone-600 truncate max-w-full">{displayBranch}</span>
                   </>
                 )}
               </div>
               <h2
                 id="quick-profile-title"
-                className="font-serif text-xl sm:text-2xl font-semibold text-stone-900 leading-tight break-words"
+                className="font-serif text-lg sm:text-2xl font-semibold text-stone-900 leading-tight break-words"
               >
                 {member.fullName}
               </h2>
               {member.otherName && (
-                <p className="text-xs text-stone-500 truncate">
+                <p className="text-xs text-stone-500 break-words">
                   Tên húy / Tự: {member.otherName}
                 </p>
               )}
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-xs text-stone-600">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5 text-xs text-stone-600">
                 <span
                   className={`font-medium ${
                     member.isLiving ? 'text-emerald-900' : 'text-amber-900'
@@ -229,11 +238,11 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
 
           {/* Automatic Kinship Strip with "Tôi" */}
           {kinshipToMe && (
-            <div className="rounded-xl bg-emerald-950/[0.05] border border-emerald-900/15 px-4 py-2.5 text-xs sm:text-sm text-emerald-950">
+            <div className="rounded-xl bg-emerald-950/[0.05] border border-emerald-900/15 px-3.5 py-2.5 text-xs sm:text-sm text-emerald-950 break-words">
               {kinshipToMe.isSelf ? (
                 <p className="font-medium">Hồ sơ đang được gắn làm định danh của bạn.</p>
               ) : (
-                <p>
+                <p className="leading-relaxed">
                   Bạn gọi là{' '}
                   <strong className="font-semibold text-emerald-900">{kinshipToMe.aCallsB}</strong>
                   {kinshipToMe.bCallsA ? (
@@ -249,33 +258,33 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
 
           {/* Essential Basic Facts Only */}
           {hasBasicFacts && (
-            <dl className="bg-white border border-[#E7E2D8] rounded-xl divide-y divide-[#EFECE4] text-xs sm:text-sm">
+            <dl className="bg-white border border-[#E7E2D8] rounded-xl divide-y divide-[#EFECE4] text-xs sm:text-sm overflow-hidden">
               {member.birthDate && (
-                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
-                  <dt className="text-stone-500 inline-flex items-center gap-1.5 shrink-0">
-                    <Calendar className="w-3.5 h-3.5 text-stone-400" aria-hidden="true" />
+                <div className="px-3.5 py-2.5 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-3">
+                  <dt className="text-stone-500 inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <Calendar className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
                     Ngày sinh
                   </dt>
-                  <dd className="font-medium text-stone-800 tabular-nums text-right">
+                  <dd className="font-medium text-stone-800 tabular-nums text-right break-words min-w-0">
                     {member.birthDate}
                   </dd>
                 </div>
               )}
               {!member.isLiving && member.lunarMemorialDate && (
-                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
-                  <dt className="text-stone-500 inline-flex items-center gap-1.5 shrink-0">
-                    <Calendar className="w-3.5 h-3.5 text-amber-800" aria-hidden="true" />
+                <div className="px-3.5 py-2.5 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-3">
+                  <dt className="text-stone-500 inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <Calendar className="w-3.5 h-3.5 text-amber-800 shrink-0" aria-hidden="true" />
                     Ngày giỗ ÂL
                   </dt>
-                  <dd className="font-medium text-amber-950 tabular-nums text-right">
+                  <dd className="font-medium text-amber-950 tabular-nums text-right break-words min-w-0">
                     {formatLunarShort(member.lunarMemorialDate, member.isLunarLeapDeath)}
                   </dd>
                 </div>
               )}
               {locationLabel && (
-                <div className="px-4 py-2.5 flex items-start justify-between gap-3">
-                  <dt className="text-stone-500 inline-flex items-center gap-1.5 shrink-0">
-                    <MapPin className="w-3.5 h-3.5 text-stone-400" aria-hidden="true" />
+                <div className="px-3.5 py-2.5 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-3">
+                  <dt className="text-stone-500 inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <MapPin className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
                     Quê quán / Nơi ở
                   </dt>
                   <dd className="font-medium text-stone-800 text-right break-words min-w-0">
@@ -284,9 +293,9 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
                 </div>
               )}
               {member.occupation && (
-                <div className="px-4 py-2.5 flex items-start justify-between gap-3">
-                  <dt className="text-stone-500 inline-flex items-center gap-1.5 shrink-0">
-                    <Briefcase className="w-3.5 h-3.5 text-stone-400" aria-hidden="true" />
+                <div className="px-3.5 py-2.5 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-3">
+                  <dt className="text-stone-500 inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <Briefcase className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
                     Nghề nghiệp
                   </dt>
                   <dd className="font-medium text-stone-800 text-right break-words min-w-0">
@@ -376,7 +385,7 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
         </div>
 
         {/* Sticky Footer Actions */}
-        <div className="px-4 pt-3.5 pb-safe bg-white border-t border-[#E7E2D8] space-y-2 shrink-0">
+        <div className="px-3.5 sm:px-4 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom,0px))] bg-white border-t border-[#E7E2D8] space-y-2 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -385,8 +394,8 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
             }}
             className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-emerald-900 text-white text-sm font-medium hover:bg-emerald-800 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
           >
-            <ExternalLink className="w-4 h-4" aria-hidden="true" />
-            <span>Mở hồ sơ đầy đủ &amp; In A4</span>
+            <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="truncate">Mở hồ sơ đầy đủ &amp; In A4</span>
           </button>
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -395,10 +404,10 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
                 onOpenTree(member.id);
                 onClose();
               }}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-stone-100 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-stone-100 inline-flex items-center justify-center gap-1.5 cursor-pointer min-w-0"
             >
-              <GitBranch className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-              <span>Xem Cây gia phả</span>
+              <GitBranch className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+              <span className="truncate">Cây gia phả</span>
             </button>
             <button
               type="button"
@@ -406,10 +415,10 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
                 onOpenKinshipWith(member.id);
                 onClose();
               }}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-stone-100 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-stone-100 inline-flex items-center justify-center gap-1.5 cursor-pointer min-w-0"
             >
-              <Users className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-              <span>Tra xưng hô</span>
+              <Users className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+              <span className="truncate">Tra xưng hô</span>
             </button>
           </div>
         </div>

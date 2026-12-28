@@ -180,4 +180,127 @@ describe('Media Deduplication & Canonical Fingerprinting (GAS Parity)', () => {
     assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /status: 507/);
     assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /ALLOWED_MIMES/);
   });
+
+  it('prevents Ngoại tộc / maternal-lineage members from falsely displaying or inheriting legacy Đinh Xuân branch', async () => {
+    const {
+      getDisplayBranchLabel,
+      hasIdentifiedDinhXuanClan,
+      isDefaultDinhXuanBranchLabel,
+    } = await import('./lineage');
+    const { computeRelativeAutoInference } = await import('./memberFormTools');
+
+    assert.equal(isDefaultDinhXuanBranchLabel('Đinh Xuân'), true);
+    assert.equal(isDefaultDinhXuanBranchLabel('Họ Đinh Xuân'), true);
+    assert.equal(isDefaultDinhXuanBranchLabel('Họ Nguyễn Phước'), false);
+
+    const dxDaughter: Member = {
+      id: 'DX_M14',
+      fullName: 'Đinh Thị Hạnh',
+      gender: 'female',
+      generation: 14,
+      branch: 'Đinh Xuân',
+      isLiving: true,
+      spouseIds: ['EXT_F14'],
+      visibility: 'public',
+    };
+    const extFather: Member = {
+      id: 'EXT_F14',
+      fullName: 'Nguyễn Phước Hải',
+      gender: 'male',
+      generation: 14,
+      branch: 'Đinh Xuân', // legacy GAS default
+      isLiving: true,
+      spouseIds: ['DX_M14'],
+      visibility: 'public',
+    };
+    const maternalChild: Member = {
+      id: 'DX0662',
+      fullName: 'Nguyễn Phước Khánh',
+      gender: 'male',
+      generation: 15,
+      branch: 'Đinh Xuân', // legacy GAS default
+      fatherId: 'EXT_F14',
+      motherId: 'DX_M14',
+      isLiving: true,
+      spouseIds: [],
+      visibility: 'public',
+    };
+
+    const lineageMap = {
+      DX_M14: {
+        doi: 14,
+        effectiveDoi: 14,
+        doiLabel: 'Đời 14',
+        dongHoId: 'TAG_DX',
+        dongHoName: 'Đinh Xuân',
+        dongHoColor: '#065f46',
+        isBloodDinhXuan: true,
+        isMaternalDinhXuan: false,
+        maternalDoi: null,
+        isInLawDinhXuan: false,
+        isInLawOnly: false,
+        inLawLabel: '',
+        inLawDoi: null,
+        hasCycle: false,
+        customTags: [],
+      },
+      EXT_F14: {
+        doi: null,
+        effectiveDoi: 14,
+        doiLabel: 'Đời 14 (Rể)',
+        dongHoId: '',
+        dongHoName: '',
+        dongHoColor: '',
+        isBloodDinhXuan: false,
+        isMaternalDinhXuan: false,
+        maternalDoi: null,
+        isInLawDinhXuan: true,
+        isInLawOnly: true,
+        inLawLabel: 'Rể',
+        inLawDoi: 14,
+        hasCycle: false,
+        customTags: [],
+      },
+      DX0662: {
+        doi: 15,
+        effectiveDoi: null,
+        doiLabel: 'Đời 15 (Ngoại)',
+        dongHoId: '',
+        dongHoName: '',
+        dongHoColor: '',
+        isBloodDinhXuan: false,
+        isMaternalDinhXuan: true,
+        maternalDoi: 15,
+        isInLawDinhXuan: false,
+        isInLawOnly: false,
+        inLawLabel: '',
+        inLawDoi: null,
+        hasCycle: false,
+        customTags: [],
+      },
+    };
+
+    const hasDx = hasIdentifiedDinhXuanClan(lineageMap);
+    assert.equal(hasDx, true);
+
+    // Maternal Ngoại tộc child with legacy "Đinh Xuân" branch must NOT display "Đinh Xuân"
+    assert.equal(getDisplayBranchLabel(maternalChild, lineageMap.DX0662, hasDx), '');
+    // Bloodline Đinh Xuân daughter keeps her branch
+    assert.equal(getDisplayBranchLabel(dxDaughter, lineageMap.DX_M14, hasDx), 'Đinh Xuân');
+    // Explicit external branch is still shown cleanly
+    assert.equal(
+      getDisplayBranchLabel({ ...maternalChild, branch: 'Họ Nguyễn Phước' }, lineageMap.DX0662, hasDx),
+      'Họ Nguyễn Phước'
+    );
+
+    // Auto-inference for a new child of Đinh Xuân daughter must NOT suggest "Đinh Xuân"
+    const infMotherOnly = computeRelativeAutoInference({
+      motherId: 'DX_M14',
+      members: [dxDaughter, extFather, maternalChild],
+      marriages: [],
+      lineageMap,
+    });
+    assert.equal(infMotherOnly.suggestedGeneration, 15);
+    assert.notEqual(infMotherOnly.suggestedBranch, 'Đinh Xuân');
+  });
 });

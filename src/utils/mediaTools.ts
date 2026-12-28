@@ -21,7 +21,11 @@ import {
   type FaceTagPin,
 } from './phase3Tools';
 import { sanitizeExternalUrl } from './validation';
-import { normalizeTextVi } from './lineage';
+import {
+  getDisplayBranchLabel,
+  hasIdentifiedDinhXuanClan,
+  normalizeTextVi,
+} from './lineage';
 
 // ============================================================================
 // 1. Storage Settings Keys (GAS Parity: R2 Public Base + Optional Upload Bridge)
@@ -951,8 +955,11 @@ export function buildYearlyCalendarMonths(
     });
   }
 
+  const hasDxClan = hasIdentifiedDinhXuanClan(lineageMap);
   for (const m of activeMembers) {
     const doiLabel = lineageMap?.[m.id]?.doiLabel ?? `Đời ${m.generation}`;
+    const displayBranch = getDisplayBranchLabel(m, lineageMap?.[m.id], hasDxClan);
+    const branchSuffix = displayBranch ? ` · ${displayBranch}` : '';
 
     // Deceased members with recorded lunar memorial day
     if (!m.isLiving && m.lunarMemorialDate && !memorialMemberIdsInEvents.has(m.id)) {
@@ -969,7 +976,7 @@ export function buildYearlyCalendarMonths(
           }`,
           kind: m.isClanMemorial ? 'CLAN_MEMORIAL' : 'MEMORIAL',
           title: `${m.isClanMemorial ? 'Giỗ dòng họ' : 'Ngày giỗ'}: ${m.fullName}`,
-          subtitle: `${doiLabel} · ${m.branch}${m.deathYear ? ` · Mất năm ${m.deathYear}` : ''}`,
+          subtitle: `${doiLabel}${branchSuffix}${m.deathYear ? ` · Mất năm ${m.deathYear}` : ''}`,
           location: m.burialPlace ? m.burialPlace.split('|')[0].trim() : undefined,
           relatedMemberId: m.id,
         });
@@ -988,7 +995,7 @@ export function buildYearlyCalendarMonths(
           dateLabel: `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} DL`,
           kind: 'BIRTHDAY',
           title: `Sinh nhật: ${m.fullName}`,
-          subtitle: `${doiLabel} · ${m.branch}${m.birthYear ? ` · Sinh ${m.birthYear}` : ''}`,
+          subtitle: `${doiLabel}${branchSuffix}${m.birthYear ? ` · Sinh ${m.birthYear}` : ''}`,
           relatedMemberId: m.id,
         });
       }

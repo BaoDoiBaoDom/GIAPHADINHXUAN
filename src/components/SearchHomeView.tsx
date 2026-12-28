@@ -52,6 +52,7 @@ import {
 import { formatLunarShort, type AlertItem } from '../utils/alerts';
 import { getMemberById, normalizeVietnamese } from '../utils/genealogy';
 import { analyzeKinshipV6 } from '../utils/kinship';
+import { getDisplayBranchLabel, hasIdentifiedDinhXuanClan } from '../utils/lineage';
 import {
   buildFamilyRelationIndex,
   buildSmartQuickChips,
@@ -2298,7 +2299,14 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                           </div>
                           <p className="text-[12.5px] text-stone-600 mt-0.5 truncate tabular-nums">
                             <span className="font-medium text-stone-800">{doiLabel}</span>
-                            {member.branch ? ` · ${member.branch}` : ''}
+                            {(() => {
+                              const b = getDisplayBranchLabel(
+                                member,
+                                lineageMap[member.id],
+                                hasIdentifiedDinhXuanClan(lineageMap)
+                              );
+                              return b ? ` · ${b}` : '';
+                            })()}
                             {lifespan ? ` · ${lifespan}` : ''}
                             {!member.isLiving && member.lunarMemorialDate
                               ? ` · Giỗ ${formatLunarShort(member.lunarMemorialDate, member.isLunarLeapDeath)}`

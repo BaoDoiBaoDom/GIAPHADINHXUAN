@@ -2449,6 +2449,7 @@ export default function App() {
   };
 
   const handleSaveAlbum = async (album: Album) => {
+    const isUpdate = albums.some((a) => a.id === album.id);
     setAlbums((prev) => {
       const idx = prev.findIndex((a) => a.id === album.id);
       if (idx >= 0) {
@@ -2460,18 +2461,72 @@ export default function App() {
     });
     const isOwnAlbum = Boolean(effectiveVerifiedMemberId && album.memberId === effectiveVerifiedMemberId);
     if (user && (canManage || isOwnAlbum)) {
-      await saveAlbumToFirestore(album, user.uid);
+      try {
+        await saveAlbumToFirestore(album, user.uid);
+        await bumpLocalAndCloudManifest(['albums']);
+      } catch (err) {
+        reportCloudError('Lưu Album lên Firestore thất bại', err);
+        throw err;
+      }
     }
+    await recordAudit({
+      action: isUpdate ? 'CHINH_SUA' : 'THEM_MOI',
+      table: 'Album',
+      targetId: album.id,
+      targetLabel: album.title,
+      note: isUpdate
+        ? `Cập nhật thông tin Album "${album.title}" (${album.visibility})`
+        : `Tạo mới Album "${album.title}" (${album.visibility})`,
+    });
   };
 
   const handleDeleteAlbum = async (albumId: string) => {
     const existing = albums.find((a) => a.id === albumId);
     setAlbums((prev) => prev.filter((a) => a.id !== albumId));
+
+    // Safely detach photos from the deleted album so no media is ever lost or orphaned
+    const affectedMedia = media
+      .filter((item) => item.albumId === albumId)
+      .map((item) => ({ ...item, albumId: undefined }));
+    if (affectedMedia.length > 0) {
+      const affectedMap = new Map(affectedMedia.map((m) => [m.id, m]));
+      setMedia((prev) => prev.map((item) => affectedMap.get(item.id) ?? item));
+    }
+
     const isOwnAlbum = Boolean(
       effectiveVerifiedMemberId && existing?.memberId === effectiveVerifiedMemberId
     );
     if (user && (canManage || isOwnAlbum)) {
-      await deleteAlbumFromFirestore(albumId);
+      try {
+        if (affectedMedia.length > 0) {
+          if (canManage) {
+            await batchSaveMediaItemsToFirestore(affectedMedia, user.uid);
+          } else {
+            for (const item of affectedMedia) {
+              if (item.memberId === effectiveVerifiedMemberId) {
+                await saveMediaItemToFirestore(item, user.uid);
+              }
+            }
+          }
+        }
+        await deleteAlbumFromFirestore(albumId);
+        await bumpLocalAndCloudManifest(affectedMedia.length > 0 ? ['albums', 'media'] : ['albums']);
+      } catch (err) {
+        reportCloudError('Xóa Album trên Firestore thất bại', err);
+        throw err;
+      }
+    }
+    if (existing) {
+      await recordAudit({
+        action: 'XOA_VINH_VIEN',
+        table: 'Album',
+        targetId: existing.id,
+        targetLabel: existing.title,
+        note:
+          affectedMedia.length > 0
+            ? `Xóa Album "${existing.title}" và giữ nguyên ${affectedMedia.length} tư liệu trong Kho ảnh`
+            : `Xóa Album "${existing.title}"`,
+      });
     }
   };
 

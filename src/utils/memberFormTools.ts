@@ -286,9 +286,31 @@ export function resolveEffectiveMemberBranch(
   member: Member,
   lineageMap?: Record<string, LineageInfo>
 ): string {
+  const lin = lineageMap?.[member.id];
+  const hasDx = Boolean(lineageMap && Object.values(lineageMap).some((v) => v.isBloodDinhXuan));
+  const isExternal = Boolean(hasDx && lin && !lin.isBloodDinhXuan && !lin.isInLawDinhXuan);
+
   const direct = (member.branch ?? '').trim();
+  const clanName = (lin?.dongHoName ?? '').trim();
+  const isDefaultDx = (v: string) => {
+    const n = normalizeVietnamese(v).replace(/\s+/g, ' ').trim();
+    return (
+      !n ||
+      n === 'dinh xuan' ||
+      n === 'ho dinh xuan' ||
+      n === 'dong ho dinh xuan' ||
+      n === 'toc dinh xuan' ||
+      n === 'chinh toc dinh xuan'
+    );
+  };
+
+  if (isExternal) {
+    if (clanName && !isDefaultDx(clanName)) return clanName;
+    if (direct && !isDefaultDx(direct)) return direct;
+    return 'Hệ bên ngoại';
+  }
+
   if (direct) return direct;
-  const clanName = (lineageMap?.[member.id]?.dongHoName ?? '').trim();
   if (clanName) return clanName;
   return '';
 }
@@ -435,11 +457,38 @@ export function computeRelativeAutoInference(
     ? getUniqueSpouseByGender(mother, 'male', activeById, input.marriages)
     : undefined;
 
+  const hasDx = Boolean(
+    input.lineageMap && Object.values(input.lineageMap).some((v) => v.isBloodDinhXuan)
+  );
+  const isDefaultDxBranch = (v?: string) => {
+    const n = normalizeVietnamese(v ?? '').replace(/\s+/g, ' ').trim();
+    return (
+      !n ||
+      n === 'dinh xuan' ||
+      n === 'ho dinh xuan' ||
+      n === 'dong ho dinh xuan' ||
+      n === 'toc dinh xuan' ||
+      n === 'chinh toc dinh xuan'
+    );
+  };
+  const resolveExternalChildBranch = (candidate?: Member): string => {
+    if (!candidate) return 'Hệ bên ngoại';
+    const lin = input.lineageMap?.[candidate.id];
+    const clan = (lin?.dongHoName ?? '').trim();
+    if (clan && !isDefaultDxBranch(clan)) return clan;
+    const raw = (candidate.branch ?? '').trim();
+    if (raw && !isDefaultDxBranch(raw)) return raw;
+    return 'Hệ bên ngoại';
+  };
+
   if (father) {
     const fGen = resolveEffectiveMemberGeneration(father, input.lineageMap);
-    const fBranch =
-      resolveEffectiveMemberBranch(father, input.lineageMap) ||
-      (mother ? resolveEffectiveMemberBranch(mother, input.lineageMap) : '');
+    const fatherLin = input.lineageMap?.[father.id];
+    const fatherIsNonBloodDx = Boolean(hasDx && fatherLin && !fatherLin.isBloodDinhXuan);
+    const fBranch = fatherIsNonBloodDx
+      ? resolveExternalChildBranch(father)
+      : resolveEffectiveMemberBranch(father, input.lineageMap) ||
+        (mother ? resolveEffectiveMemberBranch(mother, input.lineageMap) : '');
     return {
       hasLinkedSource: true,
       suggestedGeneration: clampGeneration(fGen + 1),
@@ -457,7 +506,16 @@ export function computeRelativeAutoInference(
 
   if (mother) {
     const mGen = resolveEffectiveMemberGeneration(mother, input.lineageMap);
-    const mBranch = resolveEffectiveMemberBranch(mother, input.lineageMap);
+    const motherLin = input.lineageMap?.[mother.id];
+    // Child of a Đinh Xuân daughter (without a bloodline Đinh Xuân father) is Ngoại tộc (maternal)
+    const childIsMaternalOnly = Boolean(
+      hasDx &&
+        motherLin &&
+        (motherLin.isBloodDinhXuan || (!motherLin.isInLawDinhXuan && !motherLin.isBloodDinhXuan))
+    );
+    const mBranch = childIsMaternalOnly
+      ? resolveExternalChildBranch(suggestedFather)
+      : resolveEffectiveMemberBranch(mother, input.lineageMap);
     return {
       hasLinkedSource: true,
       suggestedGeneration: clampGeneration(mGen + 1),

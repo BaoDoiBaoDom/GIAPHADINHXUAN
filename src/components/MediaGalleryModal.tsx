@@ -16,11 +16,13 @@ import {
   Layers,
   Lock,
   MapPin,
+  MoreVertical,
   Pause,
   Pencil,
   Play,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -155,10 +157,12 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
   const [pinMemberPickId, setPinMemberPickId] = useState<string>('');
   const [pinCustomName, setPinCustomName] = useState('');
 
-  // Add/Edit 2-step Modal & Storage drawer state
+  // Add/Edit 2-step Modal, Storage drawer & compact mobile controls
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
   const [showStorageConfig, setShowStorageConfig] = useState(false);
+  const [showMobileFilters, setShowMobileFilters] = useState(false);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
 
   // Bulk Selection Mode (Manager / Admin)
   const [bulkMode, setBulkMode] = useState(false);
@@ -532,20 +536,30 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
             : 'bg-[#FAF8F4] border border-[#DFD8CA] rounded-2xl w-full max-w-5xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden'
         }
       >
-        {/* Header */}
-        <div className="bg-white border-b border-[#EFECE4] px-4 sm:px-6 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-          <div className="min-w-0">
-            <h2 className="font-serif text-lg sm:text-2xl font-semibold text-stone-900 truncate">
-              Thư viện Ảnh, Video &amp; Tư liệu Dòng họ
+        {/* Header (Compact 1-row on mobile, full toolbar on desktop) */}
+        <div className="bg-white border-b border-[#EFECE4] px-3 sm:px-6 py-2.5 sm:py-4 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h2 className="font-serif text-base sm:text-2xl font-semibold text-stone-900 truncate">
+              <span className="sm:hidden">Thư viện Dòng họ</span>
+              <span className="hidden sm:inline">Thư viện Ảnh, Video &amp; Tư liệu Dòng họ</span>
             </h2>
-            <p className="text-xs text-stone-500 mt-0.5 tabular-nums truncate">
-              {counts.images} ảnh · {counts.videos} video · {counts.documents} tài liệu · Quyền xem:{' '}
-              <span className="font-medium text-emerald-900">
-                {formatRoleTierLabel(effectiveRoleTier)}
+            <p className="text-[11.5px] sm:text-xs text-stone-500 mt-0.5 tabular-nums truncate">
+              {counts.images} ảnh
+              {counts.videos > 0 ? ` · ${counts.videos} video` : ''}
+              {counts.documents > 0 ? ` · ${counts.documents} tài liệu` : ''}
+              <span className="hidden sm:inline">
+                {counts.videos === 0 ? ` · 0 video` : ''}
+                {counts.documents === 0 ? ` · 0 tài liệu` : ''}
+                {' · Quyền xem: '}
+                <span className="font-medium text-emerald-900">
+                  {formatRoleTierLabel(effectiveRoleTier)}
+                </span>
               </span>
             </p>
           </div>
+
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Desktop inline secondary actions */}
             {visibleMedia.length > 1 && (
               <button
                 type="button"
@@ -555,7 +569,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                   setSlideshowPlaying(true);
                   setPinEditMode(false);
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-white cursor-pointer"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 hover:bg-white cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
                 <span>Liveshow</span>
@@ -567,7 +581,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                 title="Cấu hình kho lưu trữ Cloudflare R2 / GAS Bridge"
                 aria-label="Cấu hình lưu trữ Cloudflare R2"
                 onClick={() => setShowStorageConfig((prev) => !prev)}
-                className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                className={`hidden sm:inline-flex px-3 py-2 rounded-lg border text-xs font-medium items-center gap-1.5 cursor-pointer ${
                   showStorageConfig
                     ? 'bg-emerald-950 border-emerald-950 text-white'
                     : 'border-[#D8D1C4] bg-white text-stone-800 hover:bg-stone-50'
@@ -579,8 +593,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                   }`}
                 />
                 <CloudCog className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="sm:hidden">R2</span>
-                <span className="hidden sm:inline">Kho R2</span>
+                <span>Kho R2</span>
               </button>
             )}
             {canUploadOwnMedia && (
@@ -591,21 +604,105 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                   setEditingMedia(null);
                   setUploadModalOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer ml-auto sm:ml-0"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="sm:hidden">Thêm ảnh</span>
+                <span className="sm:hidden">Thêm</span>
                 <span className="hidden sm:inline">
                   {canManage ? 'Thêm ảnh / Video' : 'Đăng ảnh dòng họ'}
                 </span>
               </button>
             )}
+
+            {/* Mobile 3-dot tools menu (Liveshow, R2 Config, Bulk Manage) */}
+            {(visibleMedia.length > 1 || (canManage && (onSaveSetting || visibleMedia.length > 0))) && (
+              <div className="relative sm:hidden">
+                <button
+                  type="button"
+                  aria-label="Tùy chọn thư viện ảnh"
+                  aria-expanded={showMobileMenu}
+                  onClick={() => setShowMobileMenu((p) => !p)}
+                  className={`min-h-[34px] min-w-[34px] rounded-lg border flex items-center justify-center cursor-pointer ${
+                    showMobileMenu || showStorageConfig || bulkMode
+                      ? 'border-emerald-900 bg-emerald-50 text-emerald-950'
+                      : 'border-[#D8D1C4] bg-[#FAF8F4] text-stone-700'
+                  }`}
+                >
+                  <MoreVertical className="w-4 h-4" />
+                </button>
+                {showMobileMenu && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-30"
+                      onClick={() => setShowMobileMenu(false)}
+                    />
+                    <div className="absolute right-0 top-full mt-1.5 z-40 w-52 rounded-xl border border-[#DFD8CA] bg-white shadow-xl py-1.5 text-xs">
+                      {visibleMedia.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMobileMenu(false);
+                            setLightboxId(visibleMedia[0].id);
+                            setSlideshowPlaying(true);
+                            setPinEditMode(false);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 text-stone-800 hover:bg-[#FAF8F4] cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5 text-emerald-900 shrink-0" />
+                          <span>Trình chiếu Liveshow</span>
+                        </button>
+                      )}
+                      {canManage && onSaveSetting && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMobileMenu(false);
+                            setShowStorageConfig((prev) => !prev);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 text-stone-800 hover:bg-[#FAF8F4] cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2.5">
+                            <CloudCog className="w-3.5 h-3.5 text-emerald-900 shrink-0" />
+                            <span>Cấu hình Kho R2</span>
+                          </span>
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              storageConfig?.uploadEndpointUrl ? 'bg-emerald-500' : 'bg-amber-500'
+                            }`}
+                          />
+                        </button>
+                      )}
+                      {canManage && visibleMedia.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMobileMenu(false);
+                            setBulkMode((prev) => {
+                              if (prev) {
+                                setSelectedIds([]);
+                                setConfirmBulkDelete(false);
+                              }
+                              return !prev;
+                            });
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 text-stone-800 hover:bg-[#FAF8F4] cursor-pointer"
+                        >
+                          <CheckSquare className="w-3.5 h-3.5 text-emerald-900 shrink-0" />
+                          <span>{bulkMode ? 'Thoát chọn nhiều' : 'Quản lý hàng loạt'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
             {!asPage && (
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Đóng thư viện ảnh"
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-stone-600 hover:bg-stone-100 cursor-pointer"
+                className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-stone-600 hover:bg-stone-100 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -614,7 +711,7 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-3 sm:space-y-5">
           {feedback && (
             <div
               role="status"
@@ -725,8 +822,136 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
             />
           )}
 
-          {/* Clean Global Gallery Filter Bar (No Albums here — Albums live inside each member's Kho ảnh) */}
-          <div className="bg-white border border-[#E6E1D6] rounded-xl p-4 space-y-3">
+          {/* Compact Mobile Filter Strip (flat, 2 slim lines so photos show immediately) */}
+          <div className="sm:hidden space-y-2">
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  aria-label="Tìm tư liệu ảnh và video"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Tìm ảnh, người trong ảnh..."
+                  className="w-full min-h-[38px] pl-9 pr-3 rounded-lg bg-[#FAF8F4] border border-[#D8D1C4] text-stone-900 focus:outline-none focus:border-emerald-800"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMobileFilters((p) => !p)}
+                aria-expanded={showMobileFilters}
+                className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                  showMobileFilters || memberFilterId !== 'all'
+                    ? 'border-emerald-900 bg-emerald-50 text-emerald-950'
+                    : 'border-[#D8D1C4] bg-[#FAF8F4] text-stone-700'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Lọc{memberFilterId !== 'all' ? ' (1)' : ''}</span>
+              </button>
+            </div>
+
+            {/* Single horizontal scrollable filter rail */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {(
+                [
+                  { id: 'all', label: `Tất cả (${counts.total})` },
+                  { id: 'image', label: `Ảnh (${counts.images})` },
+                  ...(counts.videos > 0 || categoryFilter === 'video'
+                    ? [{ id: 'video' as const, label: `Video (${counts.videos})` }]
+                    : []),
+                  ...(counts.documents > 0 || categoryFilter === 'document'
+                    ? [{ id: 'document' as const, label: `Tài liệu (${counts.documents})` }]
+                    : []),
+                  { id: 'GiaDinh', label: 'Gia đình' },
+                  { id: 'CaNhan', label: 'Cá nhân' },
+                  { id: 'SuKien', label: 'Sự kiện' },
+                ] as const
+              ).map((chip) => {
+                const active = categoryFilter === chip.id;
+                const isSubCat =
+                  chip.id === 'GiaDinh' || chip.id === 'CaNhan' || chip.id === 'SuKien';
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() =>
+                      setCategoryFilter((prev) =>
+                        isSubCat && prev === chip.id ? 'all' : chip.id
+                      )
+                    }
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
+                      active
+                        ? isSubCat
+                          ? 'border-amber-900 bg-amber-900 text-white'
+                          : 'border-emerald-900 bg-emerald-900 text-white'
+                        : 'border-[#DFD8CA] bg-white text-stone-700'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+
+              {avatarVisibleCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCategoryFilter((prev) => (prev === 'DaiDien' ? 'all' : 'DaiDien'))
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
+                    categoryFilter === 'DaiDien'
+                      ? 'border-rose-800 bg-rose-800 text-white'
+                      : 'border-rose-200 bg-rose-50/70 text-rose-900'
+                  }`}
+                >
+                  <Lock className="w-3 h-3" aria-hidden="true" />
+                  <span>Đại diện ({avatarVisibleCount})</span>
+                </button>
+              )}
+            </div>
+
+            {showMobileFilters && (
+              <div className="rounded-xl border border-[#E6E1D6] bg-[#FAF8F4] p-2.5 space-y-2">
+                <div className="flex items-center gap-2">
+                  <select
+                    aria-label="Lọc theo thành viên"
+                    value={memberFilterId}
+                    onChange={(e) => setMemberFilterId(e.target.value)}
+                    className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg bg-white border border-[#D8D1C4] text-xs text-stone-900"
+                  >
+                    <option value="all">Tất cả thành viên</option>
+                    {members
+                      .filter((m) => !m.isDeleted)
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>
+                          Đời {m.generation} · {m.fullName}
+                        </option>
+                      ))}
+                  </select>
+                  {(memberFilterId !== 'all' || categoryFilter !== 'all' || search.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMemberFilterId('all');
+                        setCategoryFilter('all');
+                        setSearch('');
+                      }}
+                      className="px-2.5 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 shrink-0 cursor-pointer"
+                    >
+                      Đặt lại
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Global Gallery Filter Bar (No Albums here — Albums live inside each member's Kho ảnh) */}
+          <div className="hidden sm:block bg-white border border-[#E6E1D6] rounded-xl p-4 space-y-3">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
               <div className="lg:col-span-4 relative">
                 <Search
@@ -857,10 +1082,11 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                 )}
               </div>
             </div>
+          </div>
 
-            {/* Bulk Management Action Bar */}
-            {canManage && bulkMode && (
-              <div className="pt-3 border-t border-[#EFECE4] flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          {/* Bulk Management Action Bar (visible on both Mobile & Desktop when active) */}
+          {canManage && bulkMode && (
+            <div className="rounded-xl border border-emerald-900/25 bg-[#FAF8F4] p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -940,7 +1166,6 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                 )}
               </div>
             )}
-          </div>
 
           {/* Media Grid */}
           {visibleMedia.length === 0 ? (

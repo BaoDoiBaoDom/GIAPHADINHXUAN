@@ -19,7 +19,22 @@
     background-color: #faf8f4;
     color: #1c1917;
     scroll-behavior: smooth;
+    overflow-x: clip;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Prevent iOS Safari automatic viewport zoom when focusing inputs with font-size < 16px */
+  @media (max-width: 767px) {
+    input[type="text"],
+    input[type="search"],
+    input[type="tel"],
+    input[type="email"],
+    input[type="password"],
+    input[type="number"],
+    input[type="url"],
+    textarea {
+      font-size: max(16px, 1em);
+    }
   }
 
   /* 4 distinct, clearly visible font size steps */

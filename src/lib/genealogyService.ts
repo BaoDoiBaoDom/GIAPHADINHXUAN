@@ -994,7 +994,7 @@ export async function saveAlbumToFirestore(album: Album, uid: string): Promise<v
     const ref = doc(db, 'albums', id);
     const existing = await getDoc(ref);
     const payload: Record<string, unknown> = {
-      id,
+      ...(existing.exists() ? {} : { id }),
       memberId: clampString(album.memberId, LIMITS.idMax),
       title: clampString(album.title, LIMITS.albumTitleMax),
       description: clampString(album.description, LIMITS.albumDescMax),

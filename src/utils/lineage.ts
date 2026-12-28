@@ -608,6 +608,76 @@ export function computeLineageAndTagsMap(
 }
 
 /**
+ * Detects whether a branch string is merely the default patrilineal clan name
+ * ("Đinh Xuân", "Họ Đinh Xuân", "Dòng họ Đinh Xuân", "Chính tộc Đinh Xuân")
+ * which legacy GAS sheets filled into blank rows including Ngoại tộc profiles.
+ */
+export function isDefaultDinhXuanBranchLabel(branch?: string): boolean {
+  const norm = normalizeTextVi(branch ?? '').replace(/\s+/g, ' ').trim();
+  if (!norm) return true;
+  return (
+    norm === 'dinh xuan' ||
+    norm === 'ho dinh xuan' ||
+    norm === 'dong ho dinh xuan' ||
+    norm === 'toc dinh xuan' ||
+    norm === 'chinh toc dinh xuan'
+  );
+}
+
+/**
+ * Returns true when `lineageMap` has at least one identified Đinh Xuân patrilineal member.
+ */
+export function hasIdentifiedDinhXuanClan(
+  lineageMap?: Record<string, LineageInfo>
+): boolean {
+  if (!lineageMap) return false;
+  return Object.values(lineageMap).some((info) => info.isBloodDinhXuan);
+}
+
+/**
+ * Resolves the accurate display branch / clan label for a member:
+ * - Blood Đinh Xuân & Dâu/Rể Đinh Xuân: keeps `member.branch`.
+ * - Ngoại tộc / Hệ bên ngoại / Thông gia (`!isBloodDinhXuan && !isInLawDinhXuan`):
+ *   - Never displays the false default `"Đinh Xuân"` label.
+ *   - Uses an explicit non-Đinh Xuân `DONG_HO` tag (`lineage.dongHoName`) if present.
+ *   - Otherwise keeps `member.branch` only if it is a meaningful external branch/clan name
+ *     and not redundant with `doiLabel`.
+ */
+export function getDisplayBranchLabel(
+  member: Pick<Member, 'id' | 'branch'>,
+  lineage?: LineageInfo,
+  hasDinhXuanClan = true
+): string {
+  const rawBranch = (member.branch ?? '').trim();
+  const isExternal =
+    Boolean(lineage) &&
+    hasDinhXuanClan &&
+    !lineage!.isBloodDinhXuan &&
+    !lineage!.isInLawDinhXuan;
+
+  if (isExternal) {
+    const externalClan = (lineage?.dongHoName ?? '').trim();
+    if (externalClan && !isDefaultDinhXuanBranchLabel(externalClan)) {
+      return externalClan;
+    }
+    if (rawBranch && !isDefaultDinhXuanBranchLabel(rawBranch)) {
+      const rawNorm = normalizeTextVi(rawBranch).replace(/\s+/g, ' ').trim();
+      const doiNorm = normalizeTextVi(lineage?.doiLabel ?? '');
+      if (
+        (rawNorm === 'he ben ngoai' || rawNorm === 'ngoai toc' || rawNorm === 'ben ngoai') &&
+        (doiNorm.includes('ngoai') || doiNorm.includes('thong gia'))
+      ) {
+        return '';
+      }
+      return rawBranch;
+    }
+    return '';
+  }
+
+  return rawBranch;
+}
+
+/**
  * Exact port of 3-tier `clanStatsSummary` from V6.2.0:
  * Separates Patrilineal Đinh Xuân bloodline, Đinh Xuân In-laws, and Maternal/Other profiles.
  */

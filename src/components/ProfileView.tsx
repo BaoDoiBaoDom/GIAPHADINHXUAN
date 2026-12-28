@@ -76,6 +76,8 @@ import { getAncestorChain } from '../utils/treeV2';
 import {
   buildMaternalChainNodes,
   buildPatrilinealChainNodes,
+  getDisplayBranchLabel,
+  hasIdentifiedDinhXuanClan,
   type AncestorBadgeTone,
   type AncestorChainNode,
 } from '../utils/lineage';
@@ -392,9 +394,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [selectedAlbumId, setSelectedAlbumId] = useState<string>('all');
   const [mediaFilterType, setMediaFilterType] = useState<'all' | 'image' | 'video' | 'document'>('all');
   const [showCreateAlbum, setShowCreateAlbum] = useState(false);
+  const [showManageAlbums, setShowManageAlbums] = useState(false);
+  const [editingAlbumId, setEditingAlbumId] = useState<string | null>(null);
   const [newAlbumTitle, setNewAlbumTitle] = useState('');
+  const [newAlbumDesc, setNewAlbumDesc] = useState('');
   const [newAlbumVis, setNewAlbumVis] = useState<MediaVisibility>('members');
+  const [albumFormError, setAlbumFormError] = useState<string | null>(null);
   const [albumSaving, setAlbumSaving] = useState(false);
+  const [deletingAlbumBusy, setDeletingAlbumBusy] = useState(false);
   const [confirmDeleteAlbumId, setConfirmDeleteAlbumId] = useState<string | null>(null);
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
   const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
@@ -438,6 +445,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setEditingMarriageId(null);
     setSelectedAlbumId('all');
     setMediaFilterType('all');
+    setShowCreateAlbum(false);
+    setShowManageAlbums(false);
+    setEditingAlbumId(null);
+    setNewAlbumTitle('');
+    setNewAlbumDesc('');
+    setAlbumFormError(null);
+    setConfirmDeleteAlbumId(null);
     setLightboxId(null);
     setSlideshowPlaying(false);
     setPinEditMode(false);
@@ -768,6 +782,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     return list.slice(0, 24);
   }, [members, pinMemberSearch]);
 
+  const hasDinhXuanClan = useMemo(
+    () => hasIdentifiedDinhXuanClan(lineageMap),
+    [lineageMap]
+  );
+
+  const displayBranch = useMemo(
+    () => getDisplayBranchLabel(member, lineage, hasDinhXuanClan),
+    [member, lineage, hasDinhXuanClan]
+  );
+
   const originStatusLabel = useMemo(() => {
     if (!lineage) return null;
     if (lineage.isBloodDinhXuan) return 'Nội tộc (Huyết thống Đinh Xuân)';
@@ -1016,24 +1040,125 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
-  const handleCreatePersonalAlbum = async (e: React.FormEvent) => {
+  const formatAlbumLabel = (alb: Album): string => {
+    if (alb.memberId && alb.memberId !== member.id) {
+      const owner = getMemberById(members, alb.memberId);
+      if (owner) return `${alb.title} (${owner.fullName})`;
+    }
+    return alb.title;
+  };
+
+  const canManageAlbum = (alb: Album): boolean => {
+    if (!canSelfManage) return false;
+    if (isManagerOrAdmin) return true;
+    return !alb.memberId || alb.memberId === member.id;
+  };
+
+  const openCreateAlbumForm = () => {
+    setEditingAlbumId(null);
+    setNewAlbumTitle('');
+    setNewAlbumDesc('');
+    setNewAlbumVis('members');
+    setAlbumFormError(null);
+    setShowCreateAlbum(true);
+  };
+
+  const openEditAlbumForm = (alb: Album) => {
+    setEditingAlbumId(alb.id);
+    setNewAlbumTitle(alb.title);
+    setNewAlbumDesc(alb.description ?? '');
+    setNewAlbumVis(alb.visibility ?? 'members');
+    setAlbumFormError(null);
+    setShowCreateAlbum(true);
+  };
+
+  const handleSavePersonalAlbum = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onSaveAlbum || !newAlbumTitle.trim()) return;
+    if (!onSaveAlbum) return;
+    const cleanTitle = newAlbumTitle.trim();
+    if (!cleanTitle) {
+      setAlbumFormError('Vui lòng nhập tên Album.');
+      return;
+    }
+
+    const existingTarget = editingAlbumId
+      ? albums.find((a) => a.id === editingAlbumId)
+      : undefined;
+    const targetOwnerId = existingTarget?.memberId ?? member.id;
+    const normTitle = normalizeVietnamese(cleanTitle);
+    const duplicate = albums.find(
+      (a) =>
+        a.id !== editingAlbumId &&
+        (a.memberId ?? '') === (targetOwnerId ?? '') &&
+        normalizeVietnamese(a.title) === normTitle
+    );
+    if (duplicate) {
+      setAlbumFormError(
+        `Album "${duplicate.title}" đã tồn tại trong hồ sơ này. Vui lòng chọn tên khác hoặc sửa Album có sẵn.`
+      );
+      return;
+    }
+
+    setAlbumFormError(null);
     setAlbumSaving(true);
     try {
-      const nextAlbum: Album = {
-        id: sanitizeId(`ALB_${member.id}_${Date.now().toString(36)}`),
-        memberId: member.id,
-        title: newAlbumTitle.trim(),
-        visibility: newAlbumVis,
-      };
+      const nextAlbum: Album = existingTarget
+        ? {
+            ...existingTarget,
+            title: cleanTitle,
+            description: newAlbumDesc.trim() || undefined,
+            visibility: newAlbumVis,
+          }
+        : {
+            id: sanitizeId(`ALB_${member.id}_${Date.now().toString(36)}`),
+            memberId: member.id,
+            title: cleanTitle,
+            description: newAlbumDesc.trim() || undefined,
+            visibility: newAlbumVis,
+          };
       await onSaveAlbum(nextAlbum);
       setSelectedAlbumId(nextAlbum.id);
+      setEditingAlbumId(null);
       setNewAlbumTitle('');
+      setNewAlbumDesc('');
       setShowCreateAlbum(false);
-      setMediaFeedback(`Đã tạo Album cá nhân "${nextAlbum.title}".`);
+      setMediaFeedback(
+        existingTarget
+          ? `Đã cập nhật Album "${nextAlbum.title}".`
+          : `Đã tạo Album cá nhân "${nextAlbum.title}".`
+      );
+    } catch (err) {
+      setAlbumFormError(
+        err instanceof Error ? err.message : 'Không thể lưu Album lúc này. Vui lòng thử lại.'
+      );
     } finally {
       setAlbumSaving(false);
+    }
+  };
+
+  const handleConfirmDeleteAlbum = async (alb: Album) => {
+    if (!onDeleteAlbum) return;
+    setDeletingAlbumBusy(true);
+    try {
+      const photoCount = memberMedia.filter((m) => m.albumId === alb.id).length;
+      await onDeleteAlbum(alb.id);
+      if (selectedAlbumId === alb.id) setSelectedAlbumId('all');
+      if (editingAlbumId === alb.id) {
+        setEditingAlbumId(null);
+        setShowCreateAlbum(false);
+      }
+      setConfirmDeleteAlbumId(null);
+      setMediaFeedback(
+        photoCount > 0
+          ? `Đã xóa Album "${alb.title}". Toàn bộ ${photoCount} tư liệu bên trong vẫn được giữ nguyên trong Kho ảnh.`
+          : `Đã xóa Album "${alb.title}".`
+      );
+    } catch (err) {
+      setMediaFeedback(
+        err instanceof Error ? err.message : 'Không thể xóa Album lúc này. Kiểm tra quyền tài khoản.'
+      );
+    } finally {
+      setDeletingAlbumBusy(false);
     }
   };
 
@@ -1362,7 +1487,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           ĐINH XUÂN TỘC PHẢ · BẢN TRÍCH LỤC LÝ LỊCH THÀNH VIÊN
         </p>
         <p className="font-serif text-2xl font-bold text-stone-950 mt-0.5">
-          {member.fullName} ({doiLabel} · {member.branch})
+          {member.fullName} ({doiLabel}
+          {displayBranch ? ` · ${displayBranch}` : ''})
         </p>
         <p className="text-xs text-stone-600 mt-1">
           Mã hồ sơ: {member.id} · Ngày in: {new Date().toLocaleDateString('vi-VN')}
@@ -1399,7 +1525,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <div className="absolute inset-0 bg-gradient-to-t from-stone-950/65 via-stone-950/15 to-transparent" />
           <div className="absolute top-2.5 left-3 sm:left-5 flex flex-wrap items-center gap-1.5">
             <span className="px-2 py-0.5 rounded-md bg-stone-950/55 backdrop-blur-xs text-[11px] font-medium text-white/95 tabular-nums">
-              {member.id} · {doiLabel} · {member.branch}
+              {member.id} · {doiLabel}
+              {displayBranch ? ` · ${displayBranch}` : ''}
             </span>
             {longevityInfo && (
               <span
@@ -1851,7 +1978,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[136px_1fr] items-baseline gap-3 py-2.5 text-[13px] leading-snug">
                   <dt className="text-stone-500 font-normal">Đời / Chi nhánh</dt>
                   <dd className="text-stone-900 font-medium text-right break-words tabular-nums">
-                    {doiLabel} · {member.branch}
+                    {doiLabel}
+                    {displayBranch ? ` · ${displayBranch}` : ''}
                     {member.birthOrder ? ` · Con thứ ${member.birthOrder}` : ''}
                   </dd>
                 </div>
@@ -3359,16 +3487,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {canSelfManage && onSaveAlbum && (
                 <button
                   type="button"
-                  onClick={() => setShowCreateAlbum((p) => !p)}
+                  onClick={() => {
+                    if (showManageAlbums) {
+                      setShowManageAlbums(false);
+                      setShowCreateAlbum(false);
+                      setEditingAlbumId(null);
+                    } else {
+                      setShowManageAlbums(true);
+                    }
+                  }}
                   className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-                    showCreateAlbum
+                    showManageAlbums || showCreateAlbum
                       ? 'border-emerald-900 bg-emerald-50 text-emerald-950'
                       : 'border-[#D8D1C4] bg-white text-stone-800 hover:bg-stone-50'
                   }`}
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
                   <span className="sm:hidden">Album</span>
-                  <span className="hidden sm:inline">Tạo Album</span>
+                  <span className="hidden sm:inline">Quản lý Album</span>
                 </button>
               )}
               {isManagerOrAdmin && onSaveSetting && (
@@ -3517,92 +3653,344 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             />
           )}
 
-          {/* Create Personal Album Form */}
+          {/* Album Manager Drawer (Add / Edit / Delete Albums cleanly on Mobile & Desktop) */}
+          {canSelfManage && showManageAlbums && onSaveAlbum && (
+            <div className="rounded-xl border border-emerald-900/20 bg-[#FAF8F4] p-3.5 sm:p-4 space-y-3 no-print">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs sm:text-sm font-semibold text-stone-900 flex items-center gap-1.5">
+                    <FolderOpen className="w-4 h-4 text-emerald-900" aria-hidden="true" />
+                    <span>Quản lý Album cá nhân ({memberAlbums.length})</span>
+                  </h3>
+                  <p className="text-[11px] text-stone-500 mt-0.5">
+                    Thêm mới, đổi tên, chỉnh quyền xem hoặc xóa Album (ảnh bên trong luôn được giữ nguyên).
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={openCreateAlbumForm}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Tạo Album mới</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowManageAlbums(false);
+                      setShowCreateAlbum(false);
+                      setEditingAlbumId(null);
+                      setConfirmDeleteAlbumId(null);
+                    }}
+                    aria-label="Đóng bảng quản lý Album"
+                    className="p-1.5 rounded-lg border border-[#D8D1C4] bg-white text-stone-600 hover:bg-stone-100 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {memberAlbums.length === 0 ? (
+                <p className="text-xs text-stone-500 italic bg-white border border-dashed border-[#DFD8CA] rounded-lg px-3 py-3">
+                  Chưa có Album nào. Nhấn &ldquo;Tạo Album mới&rdquo; để phân nhóm ảnh kỷ niệm.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#EFECE4] rounded-lg border border-[#E6E1D6] bg-white overflow-hidden">
+                  {memberAlbums.map((alb) => {
+                    const cnt = memberMedia.filter((m) => m.albumId === alb.id).length;
+                    const manageable = canManageAlbum(alb);
+                    const isForeign = Boolean(alb.memberId && alb.memberId !== member.id);
+                    const visText =
+                      alb.visibility === 'public'
+                        ? 'Công khai'
+                        : alb.visibility === 'private'
+                          ? 'Riêng tư'
+                          : 'Gia đình (5 đời)';
+                    return (
+                      <div
+                        key={alb.id}
+                        className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAlbumId(alb.id)}
+                          className="min-w-0 flex-1 text-left cursor-pointer group"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-stone-900 group-hover:text-emerald-900 truncate">
+                              {formatAlbumLabel(alb)}
+                            </span>
+                            <span className="text-[11px] text-stone-500 tabular-nums">({cnt} ảnh)</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                alb.visibility === 'private'
+                                  ? 'bg-rose-50 text-rose-800 border border-rose-200/70'
+                                  : alb.visibility === 'public'
+                                    ? 'bg-emerald-50 text-emerald-900 border border-emerald-200/70'
+                                    : 'bg-sky-50 text-sky-900 border border-sky-200/70'
+                              }`}
+                            >
+                              {visText}
+                            </span>
+                            {isForeign && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] bg-stone-100 text-stone-600">
+                                Ảnh được gắn tên
+                              </span>
+                            )}
+                          </div>
+                          {alb.description && (
+                            <p className="text-[11px] text-stone-500 mt-0.5 line-clamp-1">
+                              {alb.description}
+                            </p>
+                          )}
+                        </button>
+
+                        {manageable && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openEditAlbumForm(alb)}
+                              aria-label={`Sửa Album ${alb.title}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-stone-700 hover:bg-white text-[11px] font-medium cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3 text-emerald-900" aria-hidden="true" />
+                              <span>Sửa</span>
+                            </button>
+                            {onDeleteAlbum &&
+                              (confirmDeleteAlbumId === alb.id ? (
+                                <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={deletingAlbumBusy}
+                                    onClick={() => void handleConfirmDeleteAlbum(alb)}
+                                    className="px-2 py-0.5 rounded bg-rose-700 text-white text-[11px] font-semibold hover:bg-rose-800 disabled:opacity-60 cursor-pointer"
+                                  >
+                                    {deletingAlbumBusy ? '...' : 'Xóa'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteAlbumId(null)}
+                                    className="text-[11px] text-stone-600 hover:underline px-1 cursor-pointer"
+                                  >
+                                    Hủy
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  aria-label={`Xóa Album ${alb.title}`}
+                                  onClick={() => setConfirmDeleteAlbumId(alb.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-[11px] font-medium cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                  <span>Xóa</span>
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Create / Edit Personal Album Form */}
           {canSelfManage && showCreateAlbum && onSaveAlbum && (
             <form
-              onSubmit={handleCreatePersonalAlbum}
-              className="rounded-xl border border-emerald-900/25 bg-[#FAF8F4] p-3.5 sm:p-4 flex flex-wrap items-end gap-3"
+              onSubmit={handleSavePersonalAlbum}
+              className="rounded-xl border border-emerald-900/25 bg-[#FAF8F4] p-3.5 sm:p-4 space-y-3 no-print"
             >
-              <div className="flex-1 min-w-[200px] space-y-1">
-                <label htmlFor="personal-album-title" className="block text-xs font-medium text-stone-700">
-                  Tên Album cá nhân *
-                </label>
-                <input
-                  id="personal-album-title"
-                  type="text"
-                  required
-                  value={newAlbumTitle}
-                  onChange={(e) => setNewAlbumTitle(e.target.value)}
-                  placeholder="VD: Ảnh gia đình 2026, Kỷ niệm thời trẻ..."
-                  className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="personal-album-vis" className="block text-xs font-medium text-stone-700">
-                  Quyền xem Album
-                </label>
-                <select
-                  id="personal-album-vis"
-                  value={newAlbumVis}
-                  onChange={(e) => setNewAlbumVis(e.target.value as MediaVisibility)}
-                  className="min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs"
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-emerald-950">
+                  {editingAlbumId ? 'Chỉnh sửa Album' : 'Tạo Album cá nhân mới'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateAlbum(false);
+                    setEditingAlbumId(null);
+                    setAlbumFormError(null);
+                  }}
+                  className="text-xs text-stone-500 hover:text-stone-800 cursor-pointer"
                 >
-                  <option value="public">Công khai</option>
-                  <option value="members">Gia đình (5 đời)</option>
-                  <option value="private">Riêng tư</option>
-                </select>
+                  Đóng
+                </button>
               </div>
-              <div className="flex items-center gap-2">
+              {albumFormError && (
+                <p className="text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                  {albumFormError}
+                </p>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                <div className="sm:col-span-5 space-y-1">
+                  <label htmlFor="personal-album-title" className="block text-xs font-medium text-stone-700">
+                    Tên Album *
+                  </label>
+                  <input
+                    id="personal-album-title"
+                    type="text"
+                    required
+                    value={newAlbumTitle}
+                    onChange={(e) => {
+                      setNewAlbumTitle(e.target.value);
+                      if (albumFormError) setAlbumFormError(null);
+                    }}
+                    placeholder="VD: Ảnh gia đình 2026, Kỷ niệm thời trẻ..."
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-4 space-y-1">
+                  <label htmlFor="personal-album-desc" className="block text-xs font-medium text-stone-700">
+                    Mô tả ngắn (tùy chọn)
+                  </label>
+                  <input
+                    id="personal-album-desc"
+                    type="text"
+                    value={newAlbumDesc}
+                    onChange={(e) => setNewAlbumDesc(e.target.value)}
+                    placeholder="Ghi chú dịp chụp, địa điểm..."
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-3 space-y-1">
+                  <label htmlFor="personal-album-vis" className="block text-xs font-medium text-stone-700">
+                    Quyền xem Album
+                  </label>
+                  <select
+                    id="personal-album-vis"
+                    value={newAlbumVis}
+                    onChange={(e) => setNewAlbumVis(e.target.value as MediaVisibility)}
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs"
+                  >
+                    <option value="public">Công khai</option>
+                    <option value="members">Gia đình (5 đời)</option>
+                    <option value="private">Riêng tư</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateAlbum(false);
+                    setEditingAlbumId(null);
+                    setAlbumFormError(null);
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs cursor-pointer"
+                >
+                  Hủy
+                </button>
                 <button
                   type="submit"
                   disabled={albumSaving}
-                  className="min-h-[38px] px-4 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                  className="min-h-[36px] px-4 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
                 >
-                  {albumSaving ? 'Đang tạo...' : 'Lưu Album'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateAlbum(false)}
-                  className="min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs cursor-pointer"
-                >
-                  Hủy
+                  {albumSaving
+                    ? 'Đang lưu...'
+                    : editingAlbumId
+                      ? 'Lưu thay đổi'
+                      : 'Tạo Album'}
                 </button>
               </div>
             </form>
           )}
 
-          {/* Compact Filter Strip: 2-col Selects on Mobile (zero clipped pills!), Chips + Segmented on Desktop */}
-          <div className="grid grid-cols-2 gap-2 sm:hidden no-print">
-            <select
-              aria-label="Lọc theo Album cá nhân"
-              value={selectedAlbumId}
-              onChange={(e) => setSelectedAlbumId(e.target.value)}
-              className="min-h-[36px] px-2.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 truncate"
-            >
-              <option value="all">Album: Tất cả ({memberMedia.length})</option>
-              {memberAlbums.map((alb) => {
-                const cnt = memberMedia.filter((m) => m.albumId === alb.id).length;
-                return (
-                  <option key={alb.id} value={alb.id}>
-                    {alb.title} ({cnt})
-                  </option>
-                );
-              })}
-            </select>
-            <select
-              aria-label="Lọc theo loại tư liệu"
-              value={mediaFilterType}
-              onChange={(e) =>
-                setMediaFilterType(e.target.value as 'all' | 'image' | 'video' | 'document')
-              }
-              className="min-h-[36px] px-2.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800"
-            >
-              <option value="all">Loại: Tất cả</option>
-              <option value="image">Chỉ xem Ảnh</option>
-              <option value="video">Chỉ xem Video</option>
-              <option value="document">Chỉ xem Tài liệu</option>
-            </select>
-          </div>
+          {/* Compact Filter Strip: Mobile Selects + Quick Edit/Delete on selected Album; Chips + Segmented on Desktop */}
+          {(() => {
+            const activeAlbumObj =
+              selectedAlbumId !== 'all'
+                ? memberAlbums.find((a) => a.id === selectedAlbumId)
+                : undefined;
+            const canEditActiveAlbum = Boolean(activeAlbumObj && canManageAlbum(activeAlbumObj));
+            return (
+              <div className="sm:hidden space-y-2 no-print">
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    aria-label="Lọc theo Album cá nhân"
+                    value={selectedAlbumId}
+                    onChange={(e) => {
+                      setSelectedAlbumId(e.target.value);
+                      setConfirmDeleteAlbumId(null);
+                    }}
+                    className="min-h-[36px] px-2.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800 truncate"
+                  >
+                    <option value="all">Album: Tất cả ({memberMedia.length})</option>
+                    {memberAlbums.map((alb) => {
+                      const cnt = memberMedia.filter((m) => m.albumId === alb.id).length;
+                      return (
+                        <option key={alb.id} value={alb.id}>
+                          {formatAlbumLabel(alb)} ({cnt})
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <select
+                    aria-label="Lọc theo loại tư liệu"
+                    value={mediaFilterType}
+                    onChange={(e) =>
+                      setMediaFilterType(e.target.value as 'all' | 'image' | 'video' | 'document')
+                    }
+                    className="min-h-[36px] px-2.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-800"
+                  >
+                    <option value="all">Loại: Tất cả</option>
+                    <option value="image">Chỉ xem Ảnh</option>
+                    <option value="video">Chỉ xem Video</option>
+                    <option value="document">Chỉ xem Tài liệu</option>
+                  </select>
+                </div>
+
+                {activeAlbumObj && canEditActiveAlbum && onSaveAlbum && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E6E1D6] bg-[#FAF8F4] px-2.5 py-1.5 text-xs">
+                    <span className="truncate font-medium text-stone-700">
+                      Album: <strong>{activeAlbumObj.title}</strong>
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditAlbumForm(activeAlbumObj)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D8D1C4] bg-white text-[11px] font-medium text-stone-800 cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3 text-emerald-900" aria-hidden="true" />
+                        <span>Sửa</span>
+                      </button>
+                      {onDeleteAlbum &&
+                        (confirmDeleteAlbumId === activeAlbumObj.id ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={deletingAlbumBusy}
+                              onClick={() => void handleConfirmDeleteAlbum(activeAlbumObj)}
+                              className="px-2 py-1 rounded bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Xác nhận xóa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteAlbumId(null)}
+                              className="px-1.5 py-1 text-[11px] text-stone-600 cursor-pointer"
+                            >
+                              Hủy
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteAlbumId(activeAlbumObj.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-200 bg-white text-[11px] font-medium text-rose-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" aria-hidden="true" />
+                            <span>Xóa</span>
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="hidden sm:flex flex-wrap items-center justify-between gap-2.5 no-print">
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 max-w-full">
@@ -3620,11 +4008,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {memberAlbums.map((alb) => {
                 const cnt = memberMedia.filter((m) => m.albumId === alb.id).length;
                 const active = selectedAlbumId === alb.id;
+                const manageable = canManageAlbum(alb);
                 return (
                   <div key={alb.id} className="inline-flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => setSelectedAlbumId(alb.id)}
+                      onClick={() => {
+                        setSelectedAlbumId(alb.id);
+                        setConfirmDeleteAlbumId(null);
+                      }}
                       className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
                         active
                           ? 'bg-emerald-900 text-white'
@@ -3633,27 +4025,44 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     >
                       <FolderOpen className="w-3 h-3 opacity-80" aria-hidden="true" />
                       <span>
-                        {alb.title} ({cnt})
+                        {formatAlbumLabel(alb)} ({cnt})
                       </span>
                     </button>
-                    {canSelfManage && onDeleteAlbum && active && (
+                    {manageable && active && onSaveAlbum && (
+                      <button
+                        type="button"
+                        aria-label={`Sửa album ${alb.title}`}
+                        title="Đổi tên / Chỉnh quyền xem Album"
+                        onClick={() => openEditAlbumForm(alb)}
+                        className="p-1.5 rounded border border-[#D8D1C4] bg-white text-emerald-900 hover:bg-emerald-50 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {manageable && onDeleteAlbum && active && (
                       confirmDeleteAlbumId === alb.id ? (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await onDeleteAlbum(alb.id);
-                            setSelectedAlbumId('all');
-                            setConfirmDeleteAlbumId(null);
-                            setMediaFeedback(`Đã xóa Album "${alb.title}".`);
-                          }}
-                          className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer"
-                        >
-                          Xóa
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={deletingAlbumBusy}
+                            onClick={() => void handleConfirmDeleteAlbum(alb)}
+                            className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer"
+                          >
+                            Xóa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteAlbumId(null)}
+                            className="px-1.5 py-1 rounded border border-[#D8D1C4] bg-white text-stone-600 text-[10px] cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </div>
                       ) : (
                         <button
                           type="button"
                           aria-label={`Xóa album ${alb.title}`}
+                          title="Xóa Album (giữ nguyên ảnh)"
                           onClick={() => setConfirmDeleteAlbumId(alb.id)}
                           className="p-1.5 rounded border border-rose-200 text-rose-700 hover:bg-rose-50 cursor-pointer"
                         >

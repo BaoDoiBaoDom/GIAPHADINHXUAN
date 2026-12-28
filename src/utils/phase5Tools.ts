@@ -11,7 +11,12 @@ import type {
   TagAssignment,
 } from '../types/genealogy';
 import { buildEffectiveTagMap, normalizeVietnamese } from './genealogy';
-import { computeLineageAndTagsMap, evaluateDirectoryFilters } from './lineage';
+import {
+  computeLineageAndTagsMap,
+  evaluateDirectoryFilters,
+  getDisplayBranchLabel,
+  hasIdentifiedDinhXuanClan,
+} from './lineage';
 import {
   buildFamilyRelationIndex,
   evaluateMemberSmartMatch,
@@ -231,17 +236,24 @@ export function searchGlobalCommandPalette(
         return (a.birthYear ?? 9999) - (b.birthYear ?? 9999);
       })
       .slice(0, 6)
-      .map<CommandPaletteItem>((m, i) => ({
-        id: `cmd-m-${m.id}`,
-        category: 'member',
-        targetId: m.id,
-        title: m.fullName,
-        subtitle: `${lineageMap?.[m.id]?.doiLabel ?? `Đời ${m.generation}`} · ${m.branch}${
-          m.birthYear ? ` · ${m.birthYear}` : ''
-        }`,
-        badge: m.id,
-        score: 100 - i,
-      }));
+      .map<CommandPaletteItem>((m, i) => {
+        const displayBranch = getDisplayBranchLabel(
+          m,
+          lineageMap?.[m.id],
+          hasIdentifiedDinhXuanClan(lineageMap)
+        );
+        return {
+          id: `cmd-m-${m.id}`,
+          category: 'member',
+          targetId: m.id,
+          title: m.fullName,
+          subtitle: `${lineageMap?.[m.id]?.doiLabel ?? `Đời ${m.generation}`}${
+            displayBranch ? ` · ${displayBranch}` : ''
+          }${m.birthYear ? ` · ${m.birthYear}` : ''}`,
+          badge: m.id,
+          score: 100 - i,
+        };
+      });
 
     const quickEvents = events.slice(0, 3).map<CommandPaletteItem>((ev, i) => ({
       id: `cmd-e-${ev.id}`,
@@ -288,14 +300,19 @@ export function searchGlobalCommandPalette(
     if (!res.matched) continue;
 
     const doi = safeLineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
+    const displayBranch = getDisplayBranchLabel(
+      m,
+      safeLineageMap[m.id],
+      hasIdentifiedDinhXuanClan(safeLineageMap)
+    );
     results.push({
       id: `cmd-m-${m.id}`,
       category: 'member',
       targetId: m.id,
       title: m.fullName,
-      subtitle: `${doi} · ${m.branch}${m.birthYear ? ` · ${m.birthYear}` : ''}${
-        m.province ? ` · ${m.province}` : ''
-      }`,
+      subtitle: `${doi}${displayBranch ? ` · ${displayBranch}` : ''}${
+        m.birthYear ? ` · ${m.birthYear}` : ''
+      }${m.province ? ` · ${m.province}` : ''}`,
       badge: m.id,
       matchReason: res.matchReason || undefined,
       highlightTerms: res.highlightTerms,

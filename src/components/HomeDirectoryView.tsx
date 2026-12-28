@@ -25,7 +25,11 @@ import type {
 } from '../types/genealogy';
 import { formatLunarShort } from '../utils/alerts';
 import { getActiveMembers } from '../utils/genealogy';
-import { evaluateDirectoryFilters, getClanGenerationBucket } from '../utils/lineage';
+import {
+  evaluateDirectoryFilters,
+  getClanGenerationBucket,
+  getDisplayBranchLabel,
+} from '../utils/lineage';
 import {
   buildFamilyRelationIndex,
   buildSmartQuickChips,
@@ -666,7 +670,9 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
                           )}
                           <p className="text-[11.5px] text-stone-500 truncate tabular-nums">
                             {parentLine ? `${parentLine} · ` : ''}
-                            {member.birthYear ? `SN ${member.birthYear}` : member.branch}
+                            {member.birthYear
+                              ? `SN ${member.birthYear}`
+                              : getDisplayBranchLabel(member, lineageMap[member.id], hasDinhXuanClan)}
                             {member.province ? ` · ${member.province}` : ''}
                           </p>
                         </div>
@@ -1556,9 +1562,7 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
               const doiLabel =
                 lin?.doiLabel ??
                 (hasDinhXuanClan ? 'Hệ bên ngoại / Thông gia' : `Đời ${member.generation}`);
-              const showBranch =
-                Boolean(member.branch) &&
-                (!isExternalMember || member.branch !== 'Đinh Xuân');
+              const displayBranch = getDisplayBranchLabel(member, lin, hasDinhXuanClan);
               const years = member.birthYear
                 ? member.isLiving
                   ? `Sinh ${member.birthYear}`
@@ -1611,7 +1615,7 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
                         >
                           {doiLabel}
                         </span>
-                        {showBranch ? ` · ${member.branch}` : ''}
+                        {displayBranch ? ` · ${displayBranch}` : ''}
                         {years ? ` · ${years}` : ''}
                       </p>
                       {subDetail && (
