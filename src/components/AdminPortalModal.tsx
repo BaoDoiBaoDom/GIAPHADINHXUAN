@@ -15,6 +15,7 @@ import {
   Lock,
   LogIn,
   LogOut,
+  MapPin,
   Plus,
   RotateCcw,
   ShieldCheck,
@@ -73,6 +74,9 @@ import {
 import type { MergePlanResult } from '../utils/phase4Tools';
 import { AdminTagsPanel } from './AdminTagsPanel';
 import { AdminHealthBackupPanel } from './AdminHealthBackupPanel';
+import { AdminLocationHygienePanel } from './AdminLocationHygienePanel';
+import { LivingLocationInput } from './LivingLocationInput';
+import { LocationPinPickerModal } from './LocationPinPickerModal';
 import { AdminTrashAuditPanel } from './AdminTrashAuditPanel';
 import { AdminAccountsPanel } from './AdminAccountsPanel';
 import { PhotoPickerModal } from './PhotoPickerModal';
@@ -378,6 +382,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   const [familyCoverUrl, setFamilyCoverUrl] = useState(editingMember?.familyCoverUrl ?? '');
   const [photoPickerTarget, setPhotoPickerTarget] = useState<'avatar' | 'cover' | null>(null);
   const [photoPickerInitialTab, setPhotoPickerInitialTab] = useState<'upload' | 'library'>('upload');
+  const [locationPickerTarget, setLocationPickerTarget] = useState<'living' | 'burial' | null>(null);
   const openPhotoPicker = (target: 'avatar' | 'cover', initialTab: 'upload' | 'library') => {
     setPhotoPickerInitialTab(initialTab);
     setPhotoPickerTarget(target);
@@ -2074,22 +2079,17 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       />
                     </div>
 
-                    {/* Row 3: Nơi ở hiện nay & Tự nhận diện Đời / Chi nhánh (chuẩn GAS) */}
-                    <div className="sm:col-span-5 space-y-1">
-                      <label htmlFor="m-prov" className="block text-xs font-medium text-stone-700">
-                        Nơi ở hiện nay
-                      </label>
-                      <input
+                    {/* Row 3: Nơi ở hiện nay (2 cấp chuẩn 2025) & Tự nhận diện Đời / Chi nhánh */}
+                    <div className="sm:col-span-12">
+                      <LivingLocationInput
                         id="m-prov"
-                        type="text"
                         value={province}
-                        onChange={(e) => setProvince(e.target.value)}
-                        placeholder="VD: TP. Hồ Chí Minh, Hà Nội, Nghệ An..."
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm text-stone-900"
+                        onChange={setProvince}
+                        onOpenMapPicker={() => setLocationPickerTarget('living')}
                       />
                     </div>
 
-                    <div className="sm:col-span-7 space-y-1">
+                    <div className="sm:col-span-12 space-y-1">
                       <span className="block text-xs font-medium text-stone-700">
                         Thế hệ &amp; Chi nhánh (tự nhận diện)
                       </span>
@@ -2822,9 +2822,19 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                         </div>
                         {!isLiving && (
                           <div className="sm:col-span-2 space-y-1">
-                            <label htmlFor="m-burial" className="block text-xs font-medium text-stone-700">
-                              Nơi an táng (hỗ trợ kèm link Google Maps hoặc tọa độ GPS)
-                            </label>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label htmlFor="m-burial" className="block text-xs font-medium text-stone-700">
+                                Nơi an táng (hỗ trợ kèm link Google Maps hoặc tọa độ GPS)
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => setLocationPickerTarget('burial')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-800/30 bg-amber-50 text-amber-950 text-[11px] font-medium hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                              >
+                                <MapPin className="w-3 h-3" aria-hidden="true" />
+                                <span>Ghim GPS / Vệ tinh</span>
+                              </button>
+                            </div>
                             <input
                               id="m-burial"
                               type="text"
@@ -3346,6 +3356,12 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                 onImportGedcom={onImportGedcom}
                 onNotify={(msg) => setStatusMessage(msg)}
               />
+              <AdminLocationHygienePanel
+                members={activeMembers}
+                canManage={canManage}
+                onUpdateMember={(updated) => onSaveMember(updated)}
+                onNotify={(msg) => setStatusMessage(msg)}
+              />
               {canManage && storageConfig && (
                 <R2StorageConfigPanel
                   storageConfig={storageConfig}
@@ -3786,6 +3802,27 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
           onClose={() => setPhotoPickerTarget(null)}
         />
       )}
+
+      <LocationPinPickerModal
+        open={Boolean(locationPickerTarget)}
+        mode={locationPickerTarget ?? 'living'}
+        title={
+          locationPickerTarget === 'burial'
+            ? `Ghim GPS / Vệ tinh mộ phần — ${fullName || editingMember?.fullName || 'Hồ sơ mới'}`
+            : `Chấm vị trí Phường/Xã — ${fullName || editingMember?.fullName || 'Hồ sơ mới'}`
+        }
+        initialValue={locationPickerTarget === 'burial' ? burialPlace : province}
+        fallbackLocationHint={hometown || birthPlace}
+        onClose={() => setLocationPickerTarget(null)}
+        onConfirm={(res) => {
+          if (locationPickerTarget === 'burial') {
+            setBurialPlace(res.formattedValue);
+          } else {
+            setProvince(res.formattedValue);
+          }
+          setLocationPickerTarget(null);
+        }}
+      />
     </div>
   );
 };

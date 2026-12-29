@@ -3961,6 +3961,16 @@ export default function App() {
           clanName={clanName}
           ancestralHallAddress={ancestralHallAddress}
           onSelectProfile={openQuickProfile}
+          canEditMember={(memberId) =>
+            canManage ||
+            canEditMemberRecord({
+              roleTier,
+              verifiedMemberId: effectiveVerifiedMemberId,
+              targetMemberId: memberId,
+              fiveGenScopeIds,
+            })
+          }
+          onUpdateMember={handleSelfUpdateProfile}
         />
       )}
 

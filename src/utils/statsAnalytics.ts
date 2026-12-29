@@ -13,6 +13,7 @@ import {
   normalizeTextVi,
 } from './lineage';
 import type { PatrilinealBranchReport } from './phase4Tools';
+import { parseTwoTierLivingLocation } from './vnAdmin2025';
 
 // ============================================================================
 // 1. MỪNG THỌ 2 LỚP: DANH XƯNG TRUYỀN THỐNG & ĐIỀU 21 LUẬT NGƯỜI CAO TUỔI
@@ -542,7 +543,11 @@ export function computeExternalKinshipAnalytics(params: {
       registerSurnameMember(m, 'in_law_family');
     }
 
-    const prov = m.province?.trim() || 'Chưa cập nhật';
+    const parsedLoc = parseTwoTierLivingLocation(m.province);
+    const prov =
+      parsedLoc.status === 'empty'
+        ? 'Chưa cập nhật'
+        : parsedLoc.provinceLabel || parsedLoc.cleanDisplay || 'Chưa cập nhật';
     const pList = provMap.get(prov) ?? [];
     pList.push(m);
     provMap.set(prov, pList);

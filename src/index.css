@@ -618,3 +618,57 @@ html[data-a11y-motion="reduce"] .home-festive-layer {
     scroll-behavior: auto !important;
   }
 }
+
+/* ============================================================================
+ * CLAN INTERACTIVE LEAFLET MAP STYLING
+ * ============================================================================ */
+.clan-leaflet-container {
+  font-family: var(--font-sans);
+  background: #e8edf0;
+  position: relative;
+  isolation: isolate;
+  z-index: 1;
+}
+.clan-leaflet-container .leaflet-control-attribution {
+  font-size: 10px;
+  background: rgba(250, 248, 244, 0.86) !important;
+  color: #57534e !important;
+  padding: 2px 6px !important;
+  border-top-left-radius: 6px;
+}
+.clan-leaflet-tooltip {
+  background: rgba(28, 25, 23, 0.94) !important;
+  color: #faf8f4 !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 10px !important;
+  padding: 6px 10px !important;
+  font-size: 12px !important;
+  line-height: 1.35 !important;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22) !important;
+}
+.clan-leaflet-tooltip::before {
+  border-top-color: rgba(28, 25, 23, 0.94) !important;
+}
+.clan-map-sovereignty-label {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+.clan-migration-arc-animated {
+  stroke-dasharray: 8 6;
+  animation: clanArcFlow 28s linear infinite;
+}
+@keyframes clanArcFlow {
+  from {
+    stroke-dashoffset: 280;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .clan-migration-arc-animated {
+    animation: none;
+  }
+}
+

@@ -52,6 +52,7 @@ import {
 } from '../utils/smartSearch';
 import type { MediaStorageConfig } from '../utils/mediaTools';
 import { buildChronicleQuotePool, sanitizeSafeImageUrl } from '../utils/rbacTools';
+import { formatCleanLocationLabel } from '../utils/clanMapGeo';
 import { ClanEmblem } from './ClanEmblem';
 import { ChroniclePaperTexture } from './ChronicleDecorations';
 import { HighlightedText } from './HighlightedText';
@@ -1611,11 +1612,11 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                               {member.burialPlace && !member.isLiving ? (
                                 <>
                                   <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                  <span className="truncate">{member.burialPlace}</span>
+                                  <span className="truncate">{formatCleanLocationLabel(member.burialPlace)}</span>
                                 </>
                               ) : (
                                 <span className="truncate">
-                                  {[member.occupation, member.province || member.hometown]
+                                  {[member.occupation, formatCleanLocationLabel(member.province) || member.hometown]
                                     .filter(Boolean)
                                     .join(' · ')}
                                 </span>

@@ -168,6 +168,14 @@ export function aggregateClanGeography(members: Member[]): {
 export function buildGoogleMapsSearchUrl(queryText: string): string {
   const clean = (queryText || '').trim();
   if (!clean) return 'https://www.google.com/maps';
+  const directUrlMatch = clean.match(/https?:\/\/\S+/i);
+  if (directUrlMatch) {
+    return directUrlMatch[0].replace(/[),.;]+$/, '');
+  }
+  const gpsMatch = clean.match(/(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/);
+  if (gpsMatch) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${gpsMatch[1]},${gpsMatch[2]}`)}`;
+  }
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(clean)}`;
 }
 

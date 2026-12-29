@@ -15,6 +15,7 @@ import { getChildren, getMemberById, getSpouses } from '../utils/genealogy';
 import { analyzeKinshipV6 } from '../utils/kinship';
 import { getDisplayBranchLabel, hasIdentifiedDinhXuanClan } from '../utils/lineage';
 import { classifyAllMembersKinship } from '../utils/statsAnalytics';
+import { formatCleanLocationLabel } from '../utils/clanMapGeo';
 import { MemberAvatar } from './MemberAvatar';
 
 function formatMemberYears(member: Member): string {
@@ -143,12 +144,13 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
   const displayBranch =
     kInfo?.safeBranchLabel?.trim() || getDisplayBranchLabel(member, info, hasDinhXuanClan);
   const lifespan = formatMemberYears(member);
+  const cleanProvince = formatCleanLocationLabel(member.province);
   const locationLabel =
     member.hometown &&
-    member.province &&
-    member.hometown.toLowerCase().includes(member.province.toLowerCase())
+    cleanProvince &&
+    member.hometown.toLowerCase().includes(cleanProvince.toLowerCase())
       ? member.hometown
-      : [member.hometown, member.province].filter(Boolean).join(', ');
+      : [member.hometown, cleanProvince].filter(Boolean).join(', ');
   const hasBasicFacts = Boolean(
     member.birthDate ||
       (!member.isLiving && member.lunarMemorialDate) ||

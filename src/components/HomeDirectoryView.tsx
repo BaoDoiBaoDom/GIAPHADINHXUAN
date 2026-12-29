@@ -31,6 +31,7 @@ import {
   getDisplayBranchLabel,
 } from '../utils/lineage';
 import { classifyAllMembersKinship } from '../utils/statsAnalytics';
+import { formatCleanLocationLabel } from '../utils/clanMapGeo';
 import {
   buildFamilyRelationIndex,
   buildSmartQuickChips,
@@ -142,7 +143,7 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
       [
         ...new Set(
           activeMembers
-            .map((m) => m.province?.trim())
+            .map((m) => formatCleanLocationLabel(m.province))
             .filter((p): p is string => Boolean(p))
         ),
       ].sort((a, b) => a.localeCompare(b, 'vi')),
@@ -680,7 +681,7 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
                               ? `SN ${member.birthYear}`
                               : kinshipMap[member.id]?.safeBranchLabel ||
                                 getDisplayBranchLabel(member, lineageMap[member.id], hasDinhXuanClan)}
-                            {member.province ? ` · ${member.province}` : ''}
+                            {member.province ? ` · ${formatCleanLocationLabel(member.province)}` : ''}
                           </p>
                         </div>
                       </button>
@@ -1584,7 +1585,7 @@ export const HomeDirectoryView: React.FC<HomeDirectoryViewProps> = ({
                 !member.isLiving && member.lunarMemorialDate
                   ? `Giỗ ${formatLunarShort(member.lunarMemorialDate, member.isLunarLeapDeath)}`
                   : null,
-                member.province,
+                formatCleanLocationLabel(member.province),
                 member.occupation,
               ]
                 .filter(Boolean)

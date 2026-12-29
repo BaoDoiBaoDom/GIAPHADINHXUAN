@@ -1053,7 +1053,12 @@ export function evaluateDirectoryFilters(
     if (filter.gender !== 'all' && m.gender !== filter.gender) return false;
     if (filter.status === 'living' && !m.isLiving) return false;
     if (filter.status === 'deceased' && m.isLiving) return false;
-    if (filter.province !== 'all' && (m.province ?? '').trim() !== filter.province) return false;
+    if (
+      filter.province !== 'all' &&
+      (m.province ?? '').replace(/\s*[|—–-]\s*-?\d{1,2}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}/g, '').trim() !==
+        filter.province
+    )
+      return false;
     if (filter.onlyClanMemorial && !m.isClanMemorial) return false;
     if (applyTag && filter.tagId !== 'all') {
       if (!memberMatchesTag(m.id, filter.tagId, lineageMap, effectiveTagMap)) return false;

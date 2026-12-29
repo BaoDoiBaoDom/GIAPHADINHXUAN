@@ -334,7 +334,7 @@ test('computeExternalKinshipAnalytics breaks down Hệ Ngoại & Thông gia accu
   // Tỉnh thành bên ngoại
   const topProv = ext.byProvince.map((p) => `${p.province}:${p.total}`);
   assert.ok(topProv.includes('TP. Hồ Chí Minh:2'));
-  assert.ok(topProv.includes('Huế:2'));
+  assert.ok(topProv.includes('TP. Huế:2'));
 
   // Mừng thọ 2 lớp riêng cho Thông gia & Hệ Ngoại (TG_FATHER 100 tuổi Chủ tịch nước + TG_MOTHER 95 tuổi + EXT_BROTHER 66 tuổi Thọ)
   assert.equal(ext.longevity.totalTraditionalCount, 3);

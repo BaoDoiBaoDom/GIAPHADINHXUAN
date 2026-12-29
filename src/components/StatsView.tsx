@@ -7,6 +7,8 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   GitBranch,
   Heart,
   Link2,
@@ -47,6 +49,8 @@ import {
   type TimelineKinshipScope,
 } from '../utils/statsAnalytics';
 import { computeDataCompletenessMetrics } from '../utils/syncEngine';
+import type { AdminDivisionStandard } from '../utils/clanMapGeo';
+import { aggregateTwoTierProvinceStats } from '../utils/vnAdmin2025';
 import { MemberAvatar } from './MemberAvatar';
 
 interface StatsViewProps {
@@ -83,6 +87,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
   const [extLongevityMode, setExtLongevityMode] = useState<'traditional' | 'statutory'>('statutory');
   const [extGroupMode, setExtGroupMode] = useState<'clusters' | 'surnames'>('clusters');
   const [provinceLivingOnly, setProvinceLivingOnly] = useState(false);
+  const [provinceStandard, setProvinceStandard] = useState<AdminDivisionStandard>('vn_2025');
+  const [expandedProvinceKey, setExpandedProvinceKey] = useState<string | null>(null);
   const [tagLivingOnly, setTagLivingOnly] = useState(false);
   const [timelineKind, setTimelineKind] = useState<'all' | TimelineEntryKind>('all');
   const [timelineKinshipScope, setTimelineKinshipScope] =
@@ -141,36 +147,18 @@ export const StatsView: React.FC<StatsViewProps> = ({
           ? `Nội tộc, Dâu/Rể & Cháu ngoại (${scopedMembers.length})`
           : `Toàn sổ gồm Ngoại & Thông gia (${scopedMembers.length})`;
 
-  const provinceRows = useMemo(() => {
-    const provMap = new Map<string, Member[]>();
-    const source = activeMembers.length > 0 ? scopedMembers : [];
-    if (source.length === 0 && stats.byProvince.length > 0) {
-      return stats.byProvince
-        .map((row) => {
-          const list = provinceLivingOnly
-            ? row.members.filter((m) => m.isLiving)
-            : row.members;
-          return { province: row.province, count: list.length, members: list };
-        })
-        .filter((r) => r.count > 0)
-        .sort((a, b) => b.count - a.count);
-    }
-    for (const m of source) {
-      if (provinceLivingOnly && !m.isLiving) continue;
-      const prov = m.province?.trim() || 'Chưa cập nhật';
-      const list = provMap.get(prov) ?? [];
-      list.push(m);
-      provMap.set(prov, list);
-    }
-    return [...provMap.entries()]
-      .map(([province, list]) => ({ province, count: list.length, members: list }))
-      .filter((r) => r.count > 0)
-      .sort((a, b) => {
-        if (a.province === 'Chưa cập nhật') return 1;
-        if (b.province === 'Chưa cập nhật') return -1;
-        return b.count - a.count || a.province.localeCompare(b.province, 'vi');
-      });
-  }, [activeMembers.length, scopedMembers, stats.byProvince, provinceLivingOnly]);
+  const twoTierProvinceStats = useMemo(() => {
+    const baseSource =
+      activeMembers.length > 0
+        ? scopedMembers
+        : stats.byProvince.flatMap((row) => row.members);
+    const filtered = provinceLivingOnly
+      ? baseSource.filter((m) => m.isLiving)
+      : baseSource;
+    return aggregateTwoTierProvinceStats(filtered, provinceStandard);
+  }, [activeMembers.length, scopedMembers, stats.byProvince, provinceLivingOnly, provinceStandard]);
+
+  const provinceRows = twoTierProvinceStats.rows;
 
   const tagStatsRows = useMemo(() => {
     if (tags.length === 0 || members.length === 0) return [];
@@ -1357,69 +1345,204 @@ export const StatsView: React.FC<StatsViewProps> = ({
           </div>
         </section>
 
-        {/* Geographic Province Distribution */}
-        <section className="bg-white border border-[#E6E1D6] rounded-2xl p-6 space-y-5">
-          <div className="flex items-start justify-between gap-3">
+        {/* Geographic Province Distribution (2-Tier: 34 Provinces 2025 -> Expandable Wards/Communes) */}
+        <section className="bg-white border border-[#E6E1D6] rounded-2xl p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
             <div>
               <h2 className="font-serif text-xl font-semibold text-stone-900">
-                Tỉnh / Thành phố cư trú
+                Tỉnh / Thành phố &amp; Phường/Xã cư trú
               </h2>
               <p className="text-xs text-stone-500 mt-0.5">
                 Phạm vi: <strong className="text-stone-700">{scopeBadgeLabel}</strong>
               </p>
+              <p className="text-[11.5px] text-stone-500 mt-1 tabular-nums">
+                Chuẩn 2 cấp: <strong className="text-emerald-900">{twoTierProvinceStats.standard2TierCount}</strong>
+                {' · '}Cấp Tỉnh: <strong className="text-stone-700">{twoTierProvinceStats.provinceOnlyCount}</strong>
+                {twoTierProvinceStats.overseasCount > 0 && (
+                  <>
+                    {' · '}Hải ngoại: <strong className="text-stone-700">{twoTierProvinceStats.overseasCount}</strong>
+                  </>
+                )}
+                {twoTierProvinceStats.emptyCount > 0 && (
+                  <>
+                    {' · '}Chưa ghi: <strong className="text-amber-800">{twoTierProvinceStats.emptyCount}</strong>
+                  </>
+                )}
+              </p>
             </div>
-            <div
-              className="flex items-center p-0.5 rounded-lg bg-[#EFECE4] border border-[#E6E1D6]"
-              role="group"
-              aria-label="Chế độ lọc tỉnh thành"
-            >
-              <button
-                type="button"
-                onClick={() => setProvinceLivingOnly(false)}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
-                  !provinceLivingOnly ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-600'
-                }`}
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <div
+                className="flex items-center p-0.5 rounded-lg bg-[#EFECE4] border border-[#E6E1D6]"
+                role="group"
+                aria-label="Chuẩn địa giới thống kê"
               >
-                Tất cả
-              </button>
-              <button
-                type="button"
-                onClick={() => setProvinceLivingOnly(true)}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
-                  provinceLivingOnly ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-600'
-                }`}
+                <button
+                  type="button"
+                  onClick={() => setProvinceStandard('vn_2025')}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                    provinceStandard === 'vn_2025' ? 'bg-emerald-900 text-white' : 'text-stone-600'
+                  }`}
+                >
+                  34 tỉnh 2025
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProvinceStandard('legacy_63')}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                    provinceStandard === 'legacy_63' ? 'bg-emerald-900 text-white' : 'text-stone-600'
+                  }`}
+                >
+                  63 tỉnh cũ
+                </button>
+              </div>
+              <div
+                className="flex items-center p-0.5 rounded-lg bg-[#EFECE4] border border-[#E6E1D6]"
+                role="group"
+                aria-label="Chế độ lọc tỉnh thành"
               >
-                Còn sống
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setProvinceLivingOnly(false)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                    !provinceLivingOnly ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-600'
+                  }`}
+                >
+                  Tất cả
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProvinceLivingOnly(true)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                    provinceLivingOnly ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-600'
+                  }`}
+                >
+                  Còn sống
+                </button>
+              </div>
             </div>
           </div>
-          <div className="space-y-3">
-            {provinceRows.map((row) => (
-              <button
-                key={row.province}
-                type="button"
-                onClick={() =>
-                  openDrilldown({
-                    label: `Khu vực: ${row.province}${provinceLivingOnly ? ' (còn sống)' : ''}`,
-                    members: row.members,
-                  })
-                }
-                className="w-full text-left group space-y-1.5 py-1 cursor-pointer"
-              >
-                <div className="flex items-center justify-between text-sm">
-                  <span className="font-medium text-stone-800 group-hover:text-emerald-900">
-                    {row.province}
-                  </span>
-                  <span className="text-xs text-stone-600 tabular-nums">{row.count} người</span>
+
+          <div className="space-y-2.5">
+            {provinceRows.map((row) => {
+              const canExpandWards = !row.isUnmapped && row.wards.length > 0;
+              const isExpanded = expandedProvinceKey === row.key;
+              return (
+                <div key={row.key} className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-sm">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {canExpandWards ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedProvinceKey((cur) => (cur === row.key ? null : row.key))
+                          }
+                          aria-expanded={isExpanded}
+                          className="inline-flex items-center gap-1 font-medium text-stone-800 hover:text-emerald-900 text-left truncate cursor-pointer"
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" aria-hidden="true" />
+                          )}
+                          <span className="truncate">{row.provinceLabel}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openDrilldown({
+                              label: `Khu vực: ${row.provinceLabel}${provinceLivingOnly ? ' (còn sống)' : ''}`,
+                              members: row.members,
+                            })
+                          }
+                          className="font-medium text-stone-700 hover:text-emerald-900 text-left truncate cursor-pointer"
+                        >
+                          {row.provinceLabel}
+                        </button>
+                      )}
+                      {row.specifiedWardCount > 0 && (
+                        <span className="text-[11px] text-emerald-900/80 whitespace-nowrap shrink-0">
+                          · {row.wards.filter((w) => !w.isUnspecified).length} phường/xã
+                        </span>
+                      )}
+                      {provinceStandard === 'vn_2025' && row.legacySubLabels.length > 0 && (
+                        <span className="hidden sm:inline text-[11px] text-stone-400 truncate">
+                          ({row.legacySubLabels.join(', ')})
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openDrilldown({
+                          label: `Khu vực: ${row.provinceLabel}${provinceLivingOnly ? ' (còn sống)' : ''}`,
+                          members: row.members,
+                        })
+                      }
+                      className="text-xs font-medium text-stone-600 hover:text-emerald-900 hover:underline tabular-nums shrink-0 cursor-pointer whitespace-nowrap"
+                    >
+                      {row.count} người
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      canExpandWards
+                        ? setExpandedProvinceKey((cur) => (cur === row.key ? null : row.key))
+                        : openDrilldown({
+                            label: `Khu vực: ${row.provinceLabel}${provinceLivingOnly ? ' (còn sống)' : ''}`,
+                            members: row.members,
+                          })
+                    }
+                    aria-label={`Chi tiết ${row.provinceLabel}`}
+                    className="w-full h-2 rounded-full bg-[#EFECE4] overflow-hidden block cursor-pointer"
+                  >
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        row.isUnmapped ? 'bg-stone-400' : row.isOverseas ? 'bg-sky-700' : 'bg-amber-800'
+                      }`}
+                      style={{ width: `${Math.max(8, (row.count / maxProvCount) * 100)}%` }}
+                    />
+                  </button>
+
+                  {/* Expanded Tier-2 Ward / Commune Sub-Breakdown */}
+                  {isExpanded && canExpandWards && (
+                    <div className="ml-4 pl-3 border-l-2 border-emerald-900/20 pt-1 pb-1.5 space-y-1.5">
+                      {row.wards.map((w) => (
+                        <button
+                          key={w.wardLabel}
+                          type="button"
+                          onClick={() =>
+                            openDrilldown({
+                              label: `${w.wardLabel}, ${row.provinceLabel}${provinceLivingOnly ? ' (còn sống)' : ''}`,
+                              members: w.members,
+                            })
+                          }
+                          className="w-full flex items-center justify-between gap-2 text-xs py-1 px-2 rounded-lg hover:bg-[#FAF8F4] cursor-pointer text-left"
+                        >
+                          <span
+                            className={`truncate ${
+                              w.isUnspecified ? 'text-stone-400 italic' : 'text-stone-700 font-medium'
+                            }`}
+                          >
+                            {w.wardLabel}
+                            {w.isOfficial && (
+                              <span className="ml-1.5 text-[10px] text-emerald-800 font-normal">
+                                chuẩn 2025
+                              </span>
+                            )}
+                          </span>
+                          <span className="text-stone-600 tabular-nums shrink-0">
+                            {w.count} người →
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <div className="w-full h-2 rounded-full bg-[#EFECE4] overflow-hidden">
-                  <div
-                    className="h-full bg-amber-800 rounded-full transition-all"
-                    style={{ width: `${Math.max(8, (row.count / maxProvCount) * 100)}%` }}
-                  />
-                </div>
-              </button>
-            ))}
+              );
+            })}
           </div>
         </section>
       </div>

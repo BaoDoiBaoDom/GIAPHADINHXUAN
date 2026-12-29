@@ -87,6 +87,9 @@ import {
 import { analyzeKinshipV6 } from '../utils/kinship';
 import { classifyAllMembersKinship } from '../utils/statsAnalytics';
 import { buildProfileZaloSummary, splitBurialLocation } from '../utils/x4Tools';
+import { formatCleanLocationLabel } from '../utils/clanMapGeo';
+import { LivingLocationInput } from './LivingLocationInput';
+import { LocationPinPickerModal } from './LocationPinPickerModal';
 import {
   autoConvertSolarDeathToLunar,
   packAcademicAndOccupation,
@@ -359,6 +362,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [draftBirthPlace, setDraftBirthPlace] = useState(member.birthPlace ?? '');
   const [draftHometown, setDraftHometown] = useState(member.hometown ?? '');
   const [draftProvince, setDraftProvince] = useState(member.province ?? '');
+  const [locationPickerTarget, setLocationPickerTarget] = useState<'living' | 'burial' | null>(null);
   const [draftAcademicTitle, setDraftAcademicTitle] = useState('');
   const [draftOccupation, setDraftOccupation] = useState('');
   const [draftCareer, setDraftCareer] = useState(member.careerHistory ?? '');
@@ -1763,7 +1767,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 )}
                 <p className="text-[12.5px] text-stone-600 tabular-nums leading-snug break-words">
                   {member.gender === 'male' ? 'Nam' : 'Nữ'} · {ageOrSpan}
-                  {member.province ? ` · ${member.province}` : ''}
+                  {member.province ? ` · ${formatCleanLocationLabel(member.province)}` : ''}
                   {typeof viewCount === 'number' && viewCount > 0 ? ` · ${viewCount} lượt xem` : ''}
                 </p>
               </div>
@@ -2146,7 +2150,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
                     <dt className="text-stone-500 font-normal min-w-0 break-words">Quê quán / Nơi ở</dt>
                     <dd className="text-stone-900 font-medium text-right break-words min-w-0">
-                      {[member.birthPlace, member.hometown, member.province]
+                      {[member.birthPlace, member.hometown, formatCleanLocationLabel(member.province)]
                         .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
                         .join(', ')}
                     </dd>
@@ -4580,8 +4584,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                         />
                       </label>
-                      <label className="space-y-1">
-                        <span className="font-medium text-stone-700">Nơi an táng / Mộ phần</span>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-stone-700">Nơi an táng / Mộ phần</span>
+                          <button
+                            type="button"
+                            onClick={() => setLocationPickerTarget('burial')}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-amber-800/30 bg-amber-50 text-amber-950 text-[11px] font-medium hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                          >
+                            <MapPin className="w-3 h-3" aria-hidden="true" />
+                            <span>Ghim GPS / Vệ tinh</span>
+                          </button>
+                        </div>
                         <input
                           type="text"
                           value={draftBurialPlace}
@@ -4589,7 +4603,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           placeholder="Nghĩa trang hoặc dán link Maps"
                           className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                         />
-                      </label>
+                      </div>
                     </div>
                     {draftAutoLunarHint && (
                       <p className="text-[11.5px] font-medium text-emerald-900 bg-emerald-50 border border-emerald-900/20 rounded-lg px-3 py-1.5">
@@ -4687,16 +4701,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                       />
                     </label>
-                    <label className="space-y-1">
-                      <span className="font-medium text-stone-700">Nơi ở hiện nay (Tỉnh / TP)</span>
-                      <input
-                        type="text"
+                    <div className="sm:col-span-2">
+                      <LivingLocationInput
+                        id="profile-draft-province"
                         value={draftProvince}
-                        onChange={(e) => setDraftProvince(e.target.value)}
-                        placeholder="VD: TP. Hồ Chí Minh, Nghệ An..."
-                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                        onChange={setDraftProvince}
+                        onOpenMapPicker={() => setLocationPickerTarget('living')}
                       />
-                    </label>
+                    </div>
                     <label className="space-y-1">
                       <span className="font-medium text-stone-700">Quê quán</span>
                       <input
@@ -4968,6 +4980,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Interactive Map Pin Picker for ProfileView (Living 2-tier & Burial GPS/Satellite) */}
+      <LocationPinPickerModal
+        open={Boolean(locationPickerTarget)}
+        mode={locationPickerTarget ?? 'living'}
+        title={
+          locationPickerTarget === 'burial'
+            ? `Ghim GPS / Vệ tinh mộ phần — ${draftFullName || member.fullName}`
+            : `Chấm vị trí Phường/Xã — ${draftFullName || member.fullName}`
+        }
+        initialValue={locationPickerTarget === 'burial' ? draftBurialPlace : draftProvince}
+        fallbackLocationHint={draftHometown || draftBirthPlace}
+        onClose={() => setLocationPickerTarget(null)}
+        onConfirm={(res) => {
+          if (locationPickerTarget === 'burial') {
+            setDraftBurialPlace(res.formattedValue);
+          } else {
+            setDraftProvince(res.formattedValue);
+          }
+          setLocationPickerTarget(null);
+        }}
+      />
 
       {/* 2-Step Personal Media Add/Edit Modal (WITH Personal Albums!) */}
       {mediaModalOpen && onQuickAttachMedia && (
