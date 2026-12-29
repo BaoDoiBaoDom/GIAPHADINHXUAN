@@ -3,11 +3,16 @@ import assert from 'node:assert/strict';
 import type { Member } from '../types/genealogy';
 import { buildTree5 } from './genealogy';
 import {
+  buildRelationSubtreePlan,
+  collapseRootDownOneGeneration,
+  computeAccordionToggleMaps,
   computeSmartV2CollapsedMap,
   computeTreeV1AutoBudget,
   computeTreeV1ExtraGen,
   computeTreeV2Layout,
+  expandRootUpOneGeneration,
   findBloodPathFromRoot,
+  TREE_V2_CFG,
 } from './treeV2';
 
 function makeMember(partial: Partial<Member> & { id: string; fullName: string }): Member {
@@ -236,3 +241,226 @@ test('computeSmartV2CollapsedMap keeps active bloodline open and auto-collapses 
   );
   assert.ok(collapsedLayout.nodeById['FOCUS'], 'Focus node must remain visible');
 });
+
+test('Reingold-Tilford contour packing keeps siblings overlap-free and compactCouple saves horizontal width', () => {
+  const members = createCrowdedFamily();
+  // Add spouses to DAD, FOCUS, UNCLE_1, UNCLE_2 to verify stacked vs side-by-side width savings
+  const spouseMembers: Member[] = [
+    ...members,
+    makeMember({ id: 'MOM', fullName: 'Nguyễn Thị Mẹ', gender: 'female', spouseIds: ['DAD'] }),
+    makeMember({ id: 'WIFE', fullName: 'Trần Thị Vợ', gender: 'female', spouseIds: ['FOCUS'] }),
+    makeMember({ id: 'AUNT_1', fullName: 'Lê Thị Bác 1', gender: 'female', spouseIds: ['UNCLE_1'] }),
+    makeMember({ id: 'AUNT_2', fullName: 'Phạm Thị Bác 2', gender: 'female', spouseIds: ['UNCLE_2'] }),
+  ];
+  const marriages = [
+    { id: 'm1', husbandId: 'DAD', wifeId: 'MOM', status: 'married' as const, order: 1, visibility: 'public' as const },
+    { id: 'm2', husbandId: 'FOCUS', wifeId: 'WIFE', status: 'married' as const, order: 1, visibility: 'public' as const },
+    { id: 'm3', husbandId: 'UNCLE_1', wifeId: 'AUNT_1', status: 'married' as const, order: 1, visibility: 'public' as const },
+    { id: 'm4', husbandId: 'UNCLE_2', wifeId: 'AUNT_2', status: 'married' as const, order: 1, visibility: 'public' as const },
+  ];
+
+  const wideLayout = computeTreeV2Layout({
+    members: spouseMembers,
+    marriages,
+    rootId: 'GP',
+    orientation: 'vertical',
+    compact: false,
+    compactCouple: false,
+    maxDepth: 4,
+    collapsedMap: {},
+  });
+
+  const stackedLayout = computeTreeV2Layout({
+    members: spouseMembers,
+    marriages,
+    rootId: 'GP',
+    orientation: 'vertical',
+    compact: false,
+    compactCouple: true,
+    maxDepth: 4,
+    collapsedMap: {},
+  });
+
+  assert.ok(
+    stackedLayout.width < wideLayout.width,
+    `Expected compactCouple width (${stackedLayout.width}) < side-by-side width (${wideLayout.width})`
+  );
+
+  // Verify zero bounding-box overlap between any two nodes in both layouts
+  for (const layout of [wideLayout, stackedLayout]) {
+    for (let i = 0; i < layout.nodes.length; i++) {
+      const a = layout.nodes[i];
+      for (let j = i + 1; j < layout.nodes.length; j++) {
+        const b = layout.nodes[j];
+        const overlapX = a.x < b.x + b.boxW && a.x + a.boxW > b.x;
+        const overlapY = a.y < b.y + b.boxH && a.y + a.boxH > b.y;
+        assert.equal(
+          overlapX && overlapY,
+          false,
+          `Nodes ${a.id} and ${b.id} must not overlap`
+        );
+      }
+    }
+  }
+});
+
+test('buildRelationSubtreePlan locates LCA, highlights exact connecting branches, and folds unrelated subtrees', () => {
+  const members = createCrowdedFamily();
+  const plan = buildRelationSubtreePlan('FOCUS', 'COUSIN_2_1', members, []);
+  assert.ok(plan, 'Should build relation subtree plan for cousins');
+  assert.equal(plan.rootId, 'GP', 'Common ancestor GP should be selected as subtree root');
+  assert.equal(plan.commonAncestorId, 'GP');
+  assert.ok(plan.highlightPathIds.includes('GP'));
+  assert.ok(plan.highlightPathIds.includes('DAD'));
+  assert.ok(plan.highlightPathIds.includes('FOCUS'));
+  assert.ok(plan.highlightPathIds.includes('UNCLE_2'));
+  assert.ok(plan.highlightPathIds.includes('COUSIN_2_1'));
+
+  // Off-path uncles MUST be collapsed so the relation tree stays laser-focused
+  assert.equal(plan.collapsedMap['UNCLE_1'], true);
+  assert.equal(plan.collapsedMap['UNCLE_3'], true);
+  // Path nodes MUST stay open
+  assert.equal(plan.collapsedMap['GP'], undefined);
+  assert.equal(plan.collapsedMap['DAD'], undefined);
+  assert.equal(plan.collapsedMap['UNCLE_2'], undefined);
+});
+
+test('computeAccordionToggleMaps expands one branch step and collapses sibling branch in Focus Accordion mode', () => {
+  const members = createCrowdedFamily();
+  const initialCollapsed = { UNCLE_1: true, UNCLE_2: true, UNCLE_3: true };
+  const initialExpanded = { DAD: true };
+
+  const layout = computeTreeV2Layout({
+    members,
+    marriages: [],
+    rootId: 'GP',
+    orientation: 'horizontal',
+    compact: false,
+    maxDepth: 4,
+    collapsedMap: initialCollapsed,
+    expandedMap: initialExpanded,
+  });
+
+  const uncle1Node = layout.nodeById['UNCLE_1'];
+  assert.ok(uncle1Node, 'UNCLE_1 must exist in layout');
+
+  // Expand UNCLE_1 with focusAccordion=true -> UNCLE_1 opens, sibling DAD collapses
+  const next = computeAccordionToggleMaps({
+    node: uncle1Node,
+    layout,
+    members,
+    expandedMap: initialExpanded,
+    collapsedMap: initialCollapsed,
+    highlightPathIds: ['GP'],
+    focusAccordion: true,
+  });
+
+  assert.equal(next.didExpand, true);
+  assert.equal(next.nextCollapsed['UNCLE_1'], undefined);
+  assert.equal(next.nextExpanded['UNCLE_1'], true);
+  assert.equal(next.nextCollapsed['DAD'], true);
+  assert.equal(next.nextCollapsed['UNCLE_2'], true);
+  assert.equal(next.nextCollapsed['UNCLE_3'], true);
+});
+
+test('explicit user collapse overrides highlighted bloodline so any branch can be freely folded', () => {
+  const members = createCrowdedFamily();
+  const layout = computeTreeV2Layout({
+    members,
+    marriages: [],
+    rootId: 'GP',
+    orientation: 'horizontal',
+    compact: false,
+    maxDepth: 4,
+    highlightPathIds: ['GP', 'DAD', 'FOCUS'],
+    collapsedMap: { DAD: true },
+  });
+
+  assert.ok(layout.nodeById['DAD'], 'DAD remains visible');
+  assert.equal(layout.nodeById['FOCUS'], undefined, 'FOCUS should be hidden when user collapses DAD');
+  assert.ok(layout.nodeById['DAD'].hiddenChildrenCount > 0, 'DAD shows +N hidden children count');
+});
+
+test('expandRootUpOneGeneration & collapseRootDownOneGeneration move 2-way while preserving open branches', () => {
+  const members = createCrowdedFamily();
+  const up = expandRootUpOneGeneration({
+    rootId: 'DAD',
+    members,
+    marriages: [],
+    expandedMap: { FOCUS: true },
+    collapsedMap: { OLD_1: true },
+    maxDepth: 4,
+  });
+  assert.ok(up, 'Should expand upward from DAD to GP');
+  assert.equal(up.nextRootId, 'GP');
+  assert.equal(up.nextExpanded['GP'], true);
+  assert.equal(up.nextExpanded['FOCUS'], true, 'Must preserve user-opened FOCUS branch');
+  assert.equal(up.nextCollapsed['OLD_1'], true, 'Must preserve user-collapsed OLD_1 branch');
+  assert.equal(up.nextCollapsed['UNCLE_1'], true, 'Newly revealed sibling UNCLE_1 auto-folds cleanly');
+  assert.equal(up.nextMaxDepth, 5);
+
+  const down = collapseRootDownOneGeneration({
+    rootId: up.nextRootId,
+    focusId: 'FOCUS',
+    members,
+    marriages: [],
+    expandedMap: up.nextExpanded,
+    collapsedMap: up.nextCollapsed,
+    maxDepth: up.nextMaxDepth,
+  });
+  assert.ok(down, 'Should collapse 1 ancestor generation back down to DAD');
+  assert.equal(down.nextRootId, 'DAD');
+  assert.equal(down.nextExpanded['FOCUS'], true, 'Must preserve open branches when folding top tier');
+  assert.equal(down.nextMaxDepth, 4);
+});
+
+test('Unified fused couple card has zero gap & compact circular pairs align along generation axis', () => {
+  const members: Member[] = [
+    makeMember({ id: 'DAD', fullName: 'Đinh Xuân Cha', birthYear: 1950 }),
+    makeMember({ id: 'MOM', fullName: 'Nguyễn Thị Mẹ', gender: 'female', spouseIds: ['DAD'] }),
+    makeMember({ id: 'SON', fullName: 'Đinh Xuân Con', fatherId: 'DAD', birthYear: 1980 }),
+  ];
+  const marriages = [
+    { id: 'm1', husbandId: 'DAD', wifeId: 'MOM', status: 'married' as const, order: 1, visibility: 'public' as const },
+  ];
+
+  // Unified fused couple card (compact=false, compactCouple=true) -> 0px gap
+  const fused = computeTreeV2Layout({
+    members,
+    marriages,
+    rootId: 'DAD',
+    orientation: 'horizontal',
+    compact: false,
+    compactCouple: true,
+    showSpouses: true,
+  });
+  const dadFused = fused.nodeById['DAD'];
+  assert.equal(dadFused.spouseY, dadFused.primaryY + dadFused.primaryH);
+  assert.equal(dadFused.boxH, dadFused.primaryH + dadFused.spouseH);
+
+  // Compact circular horizontal -> spouse sits right along horizontal generation axis (zero extra height!)
+  const circH = computeTreeV2Layout({
+    members,
+    marriages,
+    rootId: 'DAD',
+    orientation: 'horizontal',
+    compact: true,
+    showSpouses: true,
+  });
+  assert.equal(circH.nodeById['DAD'].boxH, TREE_V2_CFG.COMPACT.PRIMARY_H);
+  assert.ok(circH.nodeById['DAD'].spouseX >= circH.nodeById['DAD'].primaryX + circH.nodeById['DAD'].primaryW);
+
+  // Compact circular vertical -> spouse sits below along vertical generation axis (zero extra width!)
+  const circV = computeTreeV2Layout({
+    members,
+    marriages,
+    rootId: 'DAD',
+    orientation: 'vertical',
+    compact: true,
+    showSpouses: true,
+  });
+  assert.equal(circV.nodeById['DAD'].boxW, TREE_V2_CFG.COMPACT.PRIMARY_W);
+  assert.equal(circV.nodeById['DAD'].spouseY, circV.nodeById['DAD'].primaryY + circV.nodeById['DAD'].primaryH);
+});
+
+

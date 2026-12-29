@@ -1,7 +1,17 @@
-import type { LineageInfo, Marriage, Member, Tree5ChildNode, Tree5Model } from '../types/genealogy';
+import type {
+  KinshipResult,
+  LineageInfo,
+  Marriage,
+  Member,
+  Tree5ChildNode,
+  Tree5Model,
+} from '../types/genealogy';
 import { getActiveMembers, getChildren, getSpouses } from './genealogy';
+import { analyzeKinshipV6 } from './kinship';
 
 export type TreeV2Orientation = 'vertical' | 'horizontal';
+export type TreeV2Theme = 'light' | 'classic-gold';
+export type TreeV2MobileView = 'tree' | 'drilldown';
 
 export const TREE_V2_PREFS_KEY = 'gp_dinhxuan_treev2_prefs_v62';
 
@@ -10,43 +20,53 @@ export interface TreeV2Prefs {
   showSpouses: boolean;
   patrilinealOnly: boolean;
   compact: boolean;
+  theme: TreeV2Theme;
+  focusAccordion: boolean;
+  mobileView: TreeV2MobileView;
+  compactCouple: boolean;
 }
 
 export const DEFAULT_TREE_V2_PREFS: TreeV2Prefs = {
-  orientation: 'vertical',
+  orientation: 'horizontal',
   showSpouses: true,
   patrilinealOnly: false,
   compact: false,
+  theme: 'light',
+  focusAccordion: false,
+  mobileView: 'tree',
+  compactCouple: true,
 };
 
 export const TREE_V2_CFG = {
-  MIN_ZOOM: 0.35,
-  MAX_ZOOM: 1.5,
+  MIN_ZOOM: 0.25,
+  MAX_ZOOM: 2.5,
   DEFAULT_DEPTH_NORMAL: 4, // 5 tiers (depth 0..4)
   DEFAULT_DEPTH_CLAN: 3, // 4 tiers from Thủy tổ
-  MAX_RENDER_NODES: 450,
-  PAD_X: 36,
-  PAD_Y: 34,
+  MAX_RENDER_NODES: 650,
+  PAD_X: 64,
+  PAD_Y: 54,
   NORMAL: {
-    PRIMARY_W: 178,
-    PRIMARY_H: 70,
-    SPOUSE_W: 160,
-    SPOUSE_H: 52,
-    COUPLE_GAP: 12,
-    LEVEL_GAP_V: 58,
-    SIB_GAP_V: 18,
-    LEVEL_GAP_H: 58,
-    SIB_GAP_H: 16,
+    PRIMARY_W: 174,
+    PRIMARY_H: 58,
+    SPOUSE_W: 154,
+    SPOUSE_H: 46,
+    STACKED_SPOUSE_H: 28,
+    COUPLE_GAP: 10,
+    LEVEL_GAP_V: 54,
+    SIB_GAP_V: 16,
+    LEVEL_GAP_H: 68,
+    SIB_GAP_H: 14,
   },
   COMPACT: {
-    PRIMARY_W: 88,
-    PRIMARY_H: 88,
-    SPOUSE_W: 78,
-    SPOUSE_H: 84,
-    COUPLE_GAP: 10,
-    LEVEL_GAP_V: 44,
+    PRIMARY_W: 78,
+    PRIMARY_H: 72,
+    SPOUSE_W: 52,
+    SPOUSE_H: 72,
+    STACKED_SPOUSE_H: 42,
+    COUPLE_GAP: 0,
+    LEVEL_GAP_V: 46,
     SIB_GAP_V: 12,
-    LEVEL_GAP_H: 42,
+    LEVEL_GAP_H: 54,
     SIB_GAP_H: 10,
   },
 } as const;
@@ -56,16 +76,19 @@ export interface TreeV2LayoutNode {
   member: Member;
   lineage?: LineageInfo;
   depth: number;
+  parentId: string | null;
   spouse: Member | null;
   spouseLineage?: LineageInfo;
   extraSpousesCount: number;
   allSpouses: Member[];
   totalChildrenCount: number;
+  totalDescendantCount: number;
   visibleChildrenCount: number;
   hiddenChildrenCount: number;
   hiddenByPatrilineal: boolean;
   isExpanded: boolean;
   isHighlighted: boolean;
+  compactCoupleStacked: boolean;
   // Positioned geometry (in SVG/canvas coordinates)
   x: number;
   y: number;
@@ -115,6 +138,7 @@ export interface TreeV2LayoutOptions {
   showSpouses?: boolean;
   patrilinealOnly?: boolean;
   compact?: boolean;
+  compactCouple?: boolean;
   expandedMap?: Record<string, boolean>;
   collapsedMap?: Record<string, boolean>;
   highlightPathIds?: string[];
@@ -129,10 +153,17 @@ export function loadTreeV2Prefs(): TreeV2Prefs {
     if (!raw) return { ...DEFAULT_TREE_V2_PREFS };
     const parsed = JSON.parse(raw) as Partial<TreeV2Prefs>;
     return {
-      orientation: parsed.orientation === 'horizontal' ? 'horizontal' : 'vertical',
+      orientation: parsed.orientation === 'vertical' ? 'vertical' : 'horizontal',
       showSpouses: typeof parsed.showSpouses === 'boolean' ? parsed.showSpouses : true,
-      patrilinealOnly: typeof parsed.patrilinealOnly === 'boolean' ? parsed.patrilinealOnly : false,
+      patrilinealOnly:
+        typeof parsed.patrilinealOnly === 'boolean' ? parsed.patrilinealOnly : false,
       compact: typeof parsed.compact === 'boolean' ? parsed.compact : false,
+      theme: parsed.theme === 'classic-gold' ? 'classic-gold' : 'light',
+      focusAccordion:
+        typeof parsed.focusAccordion === 'boolean' ? parsed.focusAccordion : false,
+      mobileView: parsed.mobileView === 'drilldown' ? 'drilldown' : 'tree',
+      compactCouple:
+        typeof parsed.compactCouple === 'boolean' ? parsed.compactCouple : true,
     };
   } catch {
     return { ...DEFAULT_TREE_V2_PREFS };
@@ -308,13 +339,16 @@ interface InternalTreeNode {
   id: string;
   member: Member;
   depth: number;
+  parentId: string | null;
   spouse: Member | null;
   extraSpousesCount: number;
   allSpouses: Member[];
   totalChildrenCount: number;
+  totalDescendantCount: number;
   hiddenByPatrilineal: boolean;
   isExpanded: boolean;
   isHighlighted: boolean;
+  compactCoupleStacked: boolean;
   children: InternalTreeNode[];
   boxW: number;
   boxH: number;
@@ -323,15 +357,69 @@ interface InternalTreeNode {
   spouseW: number;
   spouseH: number;
   coupleGap: number;
-  subtreeSpan: number;
+  // Reingold-Tilford contour packing fields along sibling axis
+  prelim: number;
+  mod: number;
+  leftContour: number[];
+  rightContour: number[];
   x: number;
   y: number;
 }
 
 /**
- * Pure Tidy Tree layout engine ported directly from V6.2.0 `giapha-pwa/js/treeV2Pwa.js`.
- * Supports Vertical (top-down) and Horizontal (left-right), couple cards, per-node expand/collapse,
- * patrilineal-only filter, highlight bloodline auto-expansion, and MAX_RENDER_NODES guard.
+ * Computes descendant counts in O(N) using a memoized map so "+N" pills show exact hidden subtree counts.
+ */
+function buildDescendantCountMap(
+  active: Member[],
+  patrilinealOnly: boolean
+): Map<string, number> {
+  const childrenByParent = new Map<string, Member[]>();
+  for (const m of active) {
+    if (m.fatherId) {
+      const list = childrenByParent.get(m.fatherId) ?? [];
+      list.push(m);
+      childrenByParent.set(m.fatherId, list);
+    }
+    if (m.motherId && m.motherId !== m.fatherId) {
+      const list = childrenByParent.get(m.motherId) ?? [];
+      list.push(m);
+      childrenByParent.set(m.motherId, list);
+    }
+  }
+
+  const byId = new Map(active.map((m) => [m.id, m]));
+  const memo = new Map<string, number>();
+
+  const countFor = (id: string, visiting: Set<string>, depth: number): number => {
+    if (memo.has(id)) return memo.get(id)!;
+    if (visiting.has(id) || depth > 20) return 0;
+    const member = byId.get(id);
+    if (!member) return 0;
+    if (patrilinealOnly && depth > 0 && member.gender === 'female') return 0;
+
+    visiting.add(id);
+    const kids = childrenByParent.get(id) ?? [];
+    let total = 0;
+    for (const kid of kids) {
+      if (visiting.has(kid.id)) continue;
+      total += 1 + countFor(kid.id, visiting, depth + 1);
+    }
+    visiting.delete(id);
+    memo.set(id, total);
+    return total;
+  };
+
+  for (const m of active) {
+    countFor(m.id, new Set<string>(), 0);
+  }
+  return memo;
+}
+
+/**
+ * Pure Reingold–Tilford Contour-Packing Tidy Tree layout engine (V3 upgrade, 100% V2 API compatible).
+ * Packs sibling subtrees tightly into open contour pockets to eliminate wide horizontal sprawl,
+ * supports Vertical (top-down) and Horizontal (left-right), compact stacked couple cards,
+ * per-node expand/collapse, patrilineal-only filter, highlight bloodline auto-expansion, and MAX_RENDER_NODES guard.
  */
 export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutResult {
   const {
@@ -344,6 +432,7 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
     showSpouses = true,
     patrilinealOnly = false,
     compact = false,
+    compactCouple = false,
     expandedMap = {},
     collapsedMap = {},
     highlightPathIds = [],
@@ -371,6 +460,7 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
   }
 
   const dims = compact ? TREE_V2_CFG.COMPACT : TREE_V2_CFG.NORMAL;
+  const descendantCounts = buildDescendantCountMap(active, patrilinealOnly);
   const highlightSet = new Set(highlightPathIds);
   const seenRenderedIds = new Set<string>();
   let nodeCount = 0;
@@ -380,6 +470,7 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
   const buildSubtree = (
     member: Member,
     depth: number,
+    parentId: string | null,
     ancestors: Set<string>
   ): InternalTreeNode | null => {
     if (ancestors.has(member.id) || seenRenderedIds.has(member.id)) return null;
@@ -414,11 +505,10 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
 
     let shouldExpandChildren = false;
     if (allKids.length > 0 && !stoppedByPatrilineal) {
-      if (hasHighlightedDescendant) {
-        shouldExpandChildren = true;
-      } else if (explicitlyCollapsed) {
+      if (explicitlyCollapsed) {
+        // Always respect user's manual collapse, even on highlighted bloodlines
         shouldExpandChildren = false;
-      } else if (explicitlyExpanded) {
+      } else if (explicitlyExpanded || hasHighlightedDescendant) {
         shouldExpandChildren = true;
       } else {
         shouldExpandChildren = depth < maxDepth;
@@ -431,20 +521,48 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
     const childNodes: InternalTreeNode[] = [];
     if (shouldExpandChildren) {
       for (const kid of allKids) {
-        const sub = buildSubtree(kid, depth + 1, nextAncestors);
+        const sub = buildSubtree(kid, depth + 1, member.id, nextAncestors);
         if (sub) childNodes.push(sub);
       }
     }
 
+    // Couple geometry:
+    // - Compact (Circular): place spouse circle along the generation axis to avoid sibling bloat
+    //   (horizontal tree -> right side along X; vertical tree -> directly below along Y).
+    // - Normal (Card): fuse spouse directly into bottom strip of ONE unified card (0px gap)
+    //   in horizontal mode or whenever compactCouple is true.
+    const useStackedCouple = Boolean(primarySpouse)
+      ? compact
+        ? orientation === 'vertical'
+        : orientation === 'horizontal' || compactCouple
+      : false;
+
     let boxW: number = dims.PRIMARY_W;
     let boxH: number = dims.PRIMARY_H;
+    let spouseW: number = dims.SPOUSE_W;
+    let spouseH: number = dims.SPOUSE_H;
+
     if (primarySpouse) {
-      if (orientation === 'vertical') {
+      if (compact) {
+        if (orientation === 'horizontal') {
+          spouseW = dims.SPOUSE_W;
+          spouseH = dims.PRIMARY_H;
+          boxW = dims.PRIMARY_W + spouseW;
+          boxH = dims.PRIMARY_H;
+        } else {
+          spouseW = dims.PRIMARY_W;
+          spouseH = dims.STACKED_SPOUSE_H;
+          boxW = dims.PRIMARY_W;
+          boxH = dims.PRIMARY_H + spouseH;
+        }
+      } else if (useStackedCouple) {
+        spouseW = dims.PRIMARY_W;
+        spouseH = dims.STACKED_SPOUSE_H;
+        boxW = dims.PRIMARY_W;
+        boxH = dims.PRIMARY_H + spouseH;
+      } else {
         boxW = dims.PRIMARY_W + dims.COUPLE_GAP + dims.SPOUSE_W;
         boxH = Math.max(dims.PRIMARY_H, dims.SPOUSE_H);
-      } else {
-        boxW = Math.max(dims.PRIMARY_W, dims.SPOUSE_W);
-        boxH = dims.PRIMARY_H + 6 + dims.SPOUSE_H;
       }
     }
 
@@ -452,28 +570,34 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
       id: member.id,
       member,
       depth,
+      parentId,
       spouse: primarySpouse,
       extraSpousesCount,
       allSpouses,
       totalChildrenCount: allKids.length,
+      totalDescendantCount: descendantCounts.get(member.id) ?? allKids.length,
       hiddenByPatrilineal: stoppedByPatrilineal && allKids.length > 0,
       isExpanded: childNodes.length > 0,
       isHighlighted,
+      compactCoupleStacked: useStackedCouple,
       children: childNodes,
       boxW,
       boxH,
       primaryW: dims.PRIMARY_W,
       primaryH: dims.PRIMARY_H,
-      spouseW: dims.SPOUSE_W,
-      spouseH: dims.SPOUSE_H,
+      spouseW,
+      spouseH,
       coupleGap: dims.COUPLE_GAP,
-      subtreeSpan: 0,
+      prelim: 0,
+      mod: 0,
+      leftContour: [],
+      rightContour: [],
       x: 0,
       y: 0,
     };
   };
 
-  const rootTree = buildSubtree(rootMember, 0, new Set<string>());
+  const rootTree = buildSubtree(rootMember, 0, null, new Set<string>());
   if (!rootTree) {
     return {
       rootId: rootMember.id,
@@ -494,7 +618,7 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
   const sibGap = orientation === 'vertical' ? dims.SIB_GAP_V : dims.SIB_GAP_H;
   const levelGap = orientation === 'vertical' ? dims.LEVEL_GAP_V : dims.LEVEL_GAP_H;
 
-  // Compute max box dimension along depth axis per depth level so tiers align cleanly
+  // Compute max box dimension along depth axis per depth level so generations align cleanly
   const maxDepthSizeByLevel = new Map<number, number>();
   const measureLevels = (node: InternalTreeNode) => {
     const size = orientation === 'vertical' ? node.boxH : node.boxW;
@@ -508,76 +632,123 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
   let acc = orientation === 'vertical' ? TREE_V2_CFG.PAD_Y : TREE_V2_CFG.PAD_X;
   for (let d = 0; d <= maxRenderedDepth; d++) {
     levelOffset.set(d, acc);
-    acc += (maxDepthSizeByLevel.get(d) ?? (orientation === 'vertical' ? dims.PRIMARY_H : dims.PRIMARY_W)) + levelGap;
+    acc +=
+      (maxDepthSizeByLevel.get(d) ??
+        (orientation === 'vertical' ? dims.PRIMARY_H : dims.PRIMARY_W)) + levelGap;
   }
 
-  // Pass 1: compute subtree span along sibling axis
-  const calcSpan = (node: InternalTreeNode): number => {
+  // Pass 1 (Reingold–Tilford Contour Packing): assign tight relative `prelim` center coordinates
+  // `prelim` is the center of the node along the sibling axis, relative to its subtree origin.
+  const computeContours = (node: InternalTreeNode) => {
     const ownSpan = orientation === 'vertical' ? node.boxW : node.boxH;
-    if (node.children.length === 0) {
-      node.subtreeSpan = ownSpan;
-      return ownSpan;
-    }
-    let childrenSpan = 0;
-    for (let i = 0; i < node.children.length; i++) {
-      childrenSpan += calcSpan(node.children[i]);
-      if (i > 0) childrenSpan += sibGap;
-    }
-    node.subtreeSpan = Math.max(ownSpan, childrenSpan);
-    return node.subtreeSpan;
-  };
-  calcSpan(rootTree);
-
-  // Pass 2: assign absolute x, y coordinates
-  const placeNode = (node: InternalTreeNode, spanStart: number) => {
-    const ownSpan = orientation === 'vertical' ? node.boxW : node.boxH;
-    const depthPos = levelOffset.get(node.depth) ?? 0;
+    const half = ownSpan / 2;
 
     if (node.children.length === 0) {
-      const pos = spanStart + (node.subtreeSpan - ownSpan) / 2;
-      if (orientation === 'vertical') {
-        node.x = pos;
-        node.y = depthPos;
-      } else {
-        node.x = depthPos;
-        node.y = pos;
-      }
+      node.prelim = 0;
+      node.leftContour = [-half];
+      node.rightContour = [half];
       return;
     }
 
-    let totalKidsSpan = 0;
-    for (let i = 0; i < node.children.length; i++) {
-      totalKidsSpan += node.children[i].subtreeSpan;
-      if (i > 0) totalKidsSpan += sibGap;
-    }
-
-    let cursor = spanStart + Math.max(0, (node.subtreeSpan - totalKidsSpan) / 2);
     for (const ch of node.children) {
-      placeNode(ch, cursor);
-      cursor += ch.subtreeSpan + sibGap;
+      computeContours(ch);
     }
 
-    const firstChild = node.children[0];
-    const lastChild = node.children[node.children.length - 1];
+    // Place first child at offset 0, then pack every subsequent child tightly against combined rightContour
+    const childOffsets: number[] = [0];
+    let mergedLeft = [...node.children[0].leftContour];
+    let mergedRight = [...node.children[0].rightContour];
+
+    for (let i = 1; i < node.children.length; i++) {
+      const ch = node.children[i];
+      const maxSharedDepth = Math.min(mergedRight.length, ch.leftContour.length);
+      let requiredShift = -Infinity;
+
+      for (let d = 0; d < maxSharedDepth; d++) {
+        const needed = mergedRight[d] + sibGap - ch.leftContour[d];
+        if (needed > requiredShift) requiredShift = needed;
+      }
+      if (!Number.isFinite(requiredShift)) {
+        requiredShift = mergedRight[0] + sibGap - ch.leftContour[0];
+      }
+
+      childOffsets.push(requiredShift);
+
+      // Merge child's contours into combined sibling group contours
+      for (let d = 0; d < ch.leftContour.length; d++) {
+        const shiftedLeft = ch.leftContour[d] + requiredShift;
+        if (d >= mergedLeft.length) {
+          mergedLeft.push(shiftedLeft);
+        } else if (shiftedLeft < mergedLeft[d]) {
+          mergedLeft[d] = shiftedLeft;
+        }
+      }
+      for (let d = 0; d < ch.rightContour.length; d++) {
+        const shiftedRight = ch.rightContour[d] + requiredShift;
+        if (d >= mergedRight.length) {
+          mergedRight.push(shiftedRight);
+        } else if (shiftedRight > mergedRight[d]) {
+          mergedRight[d] = shiftedRight;
+        }
+      }
+    }
+
+    // Center parent cleanly over midpoint of first & last child centers
+    const firstCenter = childOffsets[0];
+    const lastCenter = childOffsets[childOffsets.length - 1];
+    const midCenter = (firstCenter + lastCenter) / 2;
+
+    for (let i = 0; i < node.children.length; i++) {
+      node.children[i].prelim = childOffsets[i] - midCenter;
+    }
+
+    node.prelim = 0;
+    node.leftContour = [-half, ...mergedLeft.map((v) => v - midCenter)];
+    node.rightContour = [half, ...mergedRight.map((v) => v - midCenter)];
+  };
+
+  computeContours(rootTree);
+
+  // Pass 2: convert relative `prelim` centers into absolute x, y coordinates
+  let minSiblingPos = Infinity;
+  const assignRawCoords = (node: InternalTreeNode, centerAcc: number) => {
+    const center = centerAcc + node.prelim;
+    const ownSpan = orientation === 'vertical' ? node.boxW : node.boxH;
+    const startPos = center - ownSpan / 2;
+    const depthPos = levelOffset.get(node.depth) ?? 0;
+
+    if (startPos < minSiblingPos) minSiblingPos = startPos;
 
     if (orientation === 'vertical') {
-      const firstCenter = firstChild.x + firstChild.boxW / 2;
-      const lastCenter = lastChild.x + lastChild.boxW / 2;
-      const midCenter = (firstCenter + lastCenter) / 2;
-      node.x = Math.max(spanStart, midCenter - node.boxW / 2);
+      node.x = startPos;
       node.y = depthPos;
     } else {
-      const firstCenter = firstChild.y + firstChild.boxH / 2;
-      const lastCenter = lastChild.y + lastChild.boxH / 2;
-      const midCenter = (firstCenter + lastCenter) / 2;
       node.x = depthPos;
-      node.y = Math.max(spanStart, midCenter - node.boxH / 2);
+      node.y = startPos;
+    }
+
+    for (const ch of node.children) {
+      assignRawCoords(ch, center);
     }
   };
 
-  placeNode(rootTree, orientation === 'vertical' ? TREE_V2_CFG.PAD_X : TREE_V2_CFG.PAD_Y);
+  assignRawCoords(rootTree, 0);
 
-  // Pass 3: flatten nodes & generate Cubic Bezier edges
+  // Shift entire tree so leftmost/topmost node aligns exactly with PAD_X / PAD_Y
+  const padSibling = orientation === 'vertical' ? TREE_V2_CFG.PAD_X : TREE_V2_CFG.PAD_Y;
+  const globalShift = padSibling - (Number.isFinite(minSiblingPos) ? minSiblingPos : 0);
+
+  const shiftTree = (node: InternalTreeNode) => {
+    if (orientation === 'vertical') {
+      node.x += globalShift;
+    } else {
+      node.y += globalShift;
+    }
+    for (const ch of node.children) shiftTree(ch);
+  };
+  shiftTree(rootTree);
+
+  // Pass 3: flatten nodes & generate smooth Cubic Bezier connectors
   const nodes: TreeV2LayoutNode[] = [];
   const edges: TreeV2LayoutEdge[] = [];
   const nodeById: Record<string, TreeV2LayoutNode> = {};
@@ -589,17 +760,23 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
   const collect = (node: InternalTreeNode) => {
     const primaryX = node.x;
     const primaryY =
-      orientation === 'vertical' && node.spouse
+      !compact && orientation === 'vertical' && node.spouse && !node.compactCoupleStacked
         ? node.y + (node.boxH - node.primaryH) / 2
         : node.y;
-    const spouseX =
-      orientation === 'vertical'
-        ? node.x + node.primaryW + node.coupleGap
-        : node.x;
-    const spouseY =
-      orientation === 'vertical'
-        ? node.y + (node.boxH - node.spouseH) / 2
-        : node.y + node.primaryH + 6;
+    const spouseX = node.compactCoupleStacked
+      ? node.x
+      : compact && orientation === 'horizontal'
+        ? node.x + node.primaryW
+        : orientation === 'vertical'
+          ? node.x + node.primaryW + node.coupleGap
+          : node.x;
+    const spouseY = node.compactCoupleStacked
+      ? node.y + node.primaryH
+      : compact && orientation === 'horizontal'
+        ? node.y
+        : orientation === 'vertical'
+          ? node.y + (node.boxH - node.spouseH) / 2
+          : node.y + node.primaryH;
 
     const hiddenChildrenCount = Math.max(0, node.totalChildrenCount - node.children.length);
     if (hiddenChildrenCount > 0 && !node.hiddenByPatrilineal) hasExpandableNodes = true;
@@ -610,16 +787,19 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
       member: node.member,
       lineage: lineageMap[node.id],
       depth: node.depth,
+      parentId: node.parentId,
       spouse: node.spouse,
       spouseLineage: node.spouse ? lineageMap[node.spouse.id] : undefined,
       extraSpousesCount: node.extraSpousesCount,
       allSpouses: node.allSpouses,
       totalChildrenCount: node.totalChildrenCount,
+      totalDescendantCount: node.totalDescendantCount,
       visibleChildrenCount: node.children.length,
       hiddenChildrenCount,
       hiddenByPatrilineal: node.hiddenByPatrilineal,
       isExpanded: node.isExpanded,
       isHighlighted: node.isHighlighted,
+      compactCoupleStacked: node.compactCoupleStacked,
       x: node.x,
       y: node.y,
       boxW: node.boxW,
@@ -643,19 +823,21 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
     for (const ch of node.children) {
       let pathD = '';
       if (orientation === 'vertical') {
-        const outX = node.spouse
-          ? node.x + node.primaryW + node.coupleGap / 2
-          : node.x + node.primaryW / 2;
+        const outX =
+          !compact && node.spouse && !node.compactCoupleStacked
+            ? node.x + node.primaryW + node.coupleGap / 2
+            : node.x + node.boxW / 2;
         const outY = node.y + node.boxH;
-        const inX = ch.x + ch.primaryW / 2;
+        const inX =
+          ch.compactCoupleStacked || compact ? ch.x + ch.boxW / 2 : ch.x + ch.primaryW / 2;
         const inY = ch.y;
         const midY = (outY + inY) / 2;
         pathD = `M ${outX.toFixed(1)} ${outY.toFixed(1)} C ${outX.toFixed(1)} ${midY.toFixed(1)}, ${inX.toFixed(1)} ${midY.toFixed(1)}, ${inX.toFixed(1)} ${inY.toFixed(1)}`;
       } else {
         const outX = node.x + node.boxW;
-        const outY = node.y + node.primaryH / 2;
+        const outY = compact ? node.y + 24 : node.y + node.boxH / 2;
         const inX = ch.x;
-        const inY = ch.y + ch.primaryH / 2;
+        const inY = compact ? ch.y + 24 : ch.y + ch.boxH / 2;
         const midX = (outX + inX) / 2;
         pathD = `M ${outX.toFixed(1)} ${outY.toFixed(1)} C ${midX.toFixed(1)} ${outY.toFixed(1)}, ${midX.toFixed(1)} ${inY.toFixed(1)}, ${inX.toFixed(1)} ${inY.toFixed(1)}`;
       }
@@ -718,6 +900,339 @@ export function expandOneMoreLevelMap(
   return { nextExpanded, nextCollapsed, addedCount };
 }
 
+/**
+ * Smart branch toggle with optional Focus Accordion:
+ * - When opening a collapsed node, opens 1 level cleanly (auto-folding grandchildren that also have children
+ *   so expanding a branch never explodes the canvas) and optionally folds sibling branches at the same level.
+ */
+export function computeAccordionToggleMaps(params: {
+  node: TreeV2LayoutNode;
+  layout: TreeV2LayoutResult;
+  members: Member[];
+  expandedMap: Record<string, boolean>;
+  collapsedMap: Record<string, boolean>;
+  highlightPathIds?: string[];
+  focusAccordion: boolean;
+}): {
+  nextExpanded: Record<string, boolean>;
+  nextCollapsed: Record<string, boolean>;
+  didExpand: boolean;
+} {
+  const {
+    node,
+    layout,
+    members,
+    expandedMap,
+    collapsedMap,
+    highlightPathIds = [],
+    focusAccordion,
+  } = params;
+
+  const nextExpanded = { ...expandedMap };
+  const nextCollapsed = { ...collapsedMap };
+  const highlightSet = new Set(highlightPathIds);
+
+  if (node.hiddenChildrenCount > 0 && !node.hiddenByPatrilineal) {
+    // Expand this node
+    nextExpanded[node.id] = true;
+    delete nextCollapsed[node.id];
+
+    // Progressive step: fold newly revealed children that themselves have children
+    // unless already explicitly expanded or on highlight line
+    const active = getActiveMembers(members);
+    const directKids = getChildren(node.id, active);
+    for (const kid of directKids) {
+      if (highlightSet.has(kid.id) || nextExpanded[kid.id]) continue;
+      const grandKids = getChildren(kid.id, active);
+      if (grandKids.length > 0) {
+        nextCollapsed[kid.id] = true;
+      }
+    }
+
+    // Focus Accordion: gently collapse sibling branches sharing the same parent (except highlighted spine)
+    if (focusAccordion && node.parentId) {
+      for (const other of layout.nodes) {
+        if (
+          other.id !== node.id &&
+          other.parentId === node.parentId &&
+          other.visibleChildrenCount > 0 &&
+          !highlightSet.has(other.id)
+        ) {
+          nextCollapsed[other.id] = true;
+          delete nextExpanded[other.id];
+        }
+      }
+    }
+
+    return { nextExpanded, nextCollapsed, didExpand: true };
+  }
+
+  if (node.totalChildrenCount > 0) {
+    nextCollapsed[node.id] = true;
+    delete nextExpanded[node.id];
+  }
+
+  return { nextExpanded, nextCollapsed, didExpand: false };
+}
+
+/**
+ * Expands the tree root upward by 1 ancestor generation WITHOUT wiping out the user's currently
+ * opened/collapsed branches below. Newly revealed aunt/uncle side-branches auto-fold as "+N".
+ */
+export function expandRootUpOneGeneration(params: {
+  rootId: string;
+  members: Member[];
+  marriages?: Marriage[];
+  expandedMap: Record<string, boolean>;
+  collapsedMap: Record<string, boolean>;
+  maxDepth: number;
+}): {
+  nextRootId: string;
+  nextExpanded: Record<string, boolean>;
+  nextCollapsed: Record<string, boolean>;
+  nextMaxDepth: number;
+} | null {
+  const { rootId, members, marriages = [], expandedMap, collapsedMap, maxDepth } = params;
+  const active = getActiveMembers(members);
+  const byId = new Map(active.map((m) => [m.id, m]));
+  const cur = byId.get(rootId);
+  if (!cur) return null;
+
+  let parentId =
+    cur.fatherId && byId.has(cur.fatherId)
+      ? cur.fatherId
+      : cur.motherId && byId.has(cur.motherId)
+        ? cur.motherId
+        : '';
+
+  if (!parentId) {
+    const spouses = getSpouses(cur, active, marriages);
+    const rootedSpouse = spouses.find((s) => Boolean(s.fatherId || s.motherId));
+    if (rootedSpouse) {
+      parentId =
+        rootedSpouse.fatherId && byId.has(rootedSpouse.fatherId)
+          ? rootedSpouse.fatherId
+          : rootedSpouse.motherId && byId.has(rootedSpouse.motherId)
+            ? rootedSpouse.motherId
+            : '';
+    }
+  }
+  if (!parentId || !byId.has(parentId)) return null;
+
+  const nextExpanded = { ...expandedMap, [parentId]: true };
+  const nextCollapsed = { ...collapsedMap };
+  delete nextCollapsed[parentId];
+
+  // Auto-fold newly revealed sibling branches of the old root so the tree stays tidy
+  const parentKids = getChildren(parentId, active);
+  for (const sib of parentKids) {
+    if (sib.id === rootId) continue;
+    if (nextExpanded[sib.id]) continue;
+    const sibKids = getChildren(sib.id, active);
+    if (sibKids.length > 0) {
+      nextCollapsed[sib.id] = true;
+    }
+  }
+
+  return {
+    nextRootId: parentId,
+    nextExpanded,
+    nextCollapsed,
+    nextMaxDepth: Math.min(14, maxDepth + 1),
+  };
+}
+
+/**
+ * Finds the immediate child of `rootId` along the bloodline toward `focusId` (or the sole child)
+ * so the user can smoothly "collapse 1 ancestor generation from the top" (reverse of Root Up).
+ */
+export function getNextRootDownId(
+  rootId: string,
+  focusId: string,
+  members: Member[],
+  marriages: Marriage[] = []
+): string | null {
+  if (!rootId || rootId === focusId) return null;
+  const active = getActiveMembers(members);
+  const path = findBloodPathFromRoot(rootId, focusId, active, marriages);
+  if (path.length >= 2) {
+    return path[1];
+  }
+  const kids = getChildren(rootId, active);
+  if (kids.length === 1) {
+    return kids[0].id;
+  }
+  return null;
+}
+
+/**
+ * Collapses the top ancestor tier by 1 generation (steps rootId down toward focusId) while
+ * preserving all expanded/collapsed branch states below.
+ */
+export function collapseRootDownOneGeneration(params: {
+  rootId: string;
+  focusId: string;
+  members: Member[];
+  marriages?: Marriage[];
+  expandedMap: Record<string, boolean>;
+  collapsedMap: Record<string, boolean>;
+  maxDepth: number;
+}): {
+  nextRootId: string;
+  nextExpanded: Record<string, boolean>;
+  nextCollapsed: Record<string, boolean>;
+  nextMaxDepth: number;
+} | null {
+  const { rootId, focusId, members, marriages = [], expandedMap, collapsedMap, maxDepth } = params;
+  const nextRootId = getNextRootDownId(rootId, focusId, members, marriages);
+  if (!nextRootId) return null;
+
+  const nextExpanded = { ...expandedMap };
+  const nextCollapsed = { ...collapsedMap };
+  delete nextCollapsed[nextRootId];
+
+  return {
+    nextRootId,
+    nextExpanded,
+    nextCollapsed,
+    nextMaxDepth: Math.max(3, maxDepth - 1),
+  };
+}
+
+/* ============================================================================
+ * Tree V3 — LCA Relation Subtree & 2-Person Path Analysis Engine
+ * ============================================================================ */
+
+export interface RelationSubtreePlan {
+  personA: Member;
+  personB: Member;
+  kinship: KinshipResult;
+  rootId: string;
+  commonAncestorId: string | null;
+  highlightPathIds: string[];
+  expandedMap: Record<string, boolean>;
+  collapsedMap: Record<string, boolean>;
+  requiredDepth: number;
+  isMarriageBridge: boolean;
+  bridgeLabel?: string;
+}
+
+/**
+ * Builds a laser-focused "Relation Subtree" connecting any two members (A and B) via their
+ * Lowest Common Ancestor (LCA) or marriage bridge, auto-opening ONLY the connecting paths
+ * and collapsing all unrelated off-path branches into expandable "+N" pills.
+ */
+export function buildRelationSubtreePlan(
+  personAId: string,
+  personBId: string,
+  members: Member[],
+  marriages: Marriage[] = [],
+  lineageMap?: Record<string, LineageInfo>
+): RelationSubtreePlan | null {
+  const active = getActiveMembers(members);
+  const byId = new Map(active.map((m) => [m.id, m]));
+  const personA = byId.get(personAId);
+  const personB = byId.get(personBId);
+  if (!personA || !personB) return null;
+
+  const kinship = analyzeKinshipV6(personAId, personBId, active, marriages, lineageMap);
+  if (!kinship) return null;
+
+  // Determine the best tree root so both A and B appear cleanly inside the same subtree whenever possible
+  let rootId = kinship.commonAncestor?.id ?? '';
+  const pathIdsSet = new Set<string>();
+
+  for (const m of kinship.pathFromA) pathIdsSet.add(m.id);
+  for (const m of kinship.pathFromB) pathIdsSet.add(m.id);
+  for (const step of kinship.pathSteps) pathIdsSet.add(step.member.id);
+  pathIdsSet.add(personA.id);
+  pathIdsSet.add(personB.id);
+
+  // If no blood LCA (e.g., direct spouse, thông gia, or multi-step marriage bridge),
+  // pick the earliest-generation bloodline ancestor on the path or climb 2 steps above personA
+  if (!rootId || !byId.has(rootId)) {
+    const rootedOnPath = kinship.pathSteps
+      .map((s) => s.member)
+      .filter((m) => Boolean(m.fatherId || m.motherId || getChildren(m.id, active).length > 0));
+    if (rootedOnPath.length > 0) {
+      // Pick the member with smallest generation (highest ancestor)
+      rootedOnPath.sort((x, y) => (x.generation ?? 99) - (y.generation ?? 99));
+      rootId = computeDefaultTreeV2RootId(rootedOnPath[0].id, active, marriages, 1);
+    } else {
+      rootId = computeDefaultTreeV2RootId(personA.id, active, marriages, 2);
+    }
+  }
+
+  // Ensure paths from rootId down to personA & personB are included in highlightPathIds
+  const downA = findBloodPathFromRoot(rootId, personA.id, active, marriages);
+  const downB = findBloodPathFromRoot(rootId, personB.id, active, marriages);
+
+  const highlightPathIds = Array.from(
+    new Set<string>([rootId, ...downA, ...downB, ...Array.from(pathIdsSet)])
+  );
+
+  // Build strict keep-open set: only ancestors strictly ABOVE A and B along downA / downB stay expanded
+  const openAncestors = new Set<string>([rootId]);
+  for (let i = 0; i < downA.length - 1; i++) openAncestors.add(downA[i]);
+  for (let i = 0; i < downB.length - 1; i++) openAncestors.add(downB[i]);
+
+  const expandedMap: Record<string, boolean> = {};
+  const collapsedMap: Record<string, boolean> = {};
+
+  for (const id of openAncestors) {
+    expandedMap[id] = true;
+  }
+
+  // Walk from rootId along openAncestors and collapse every side-branch child that isn't an open ancestor
+  const visited = new Set<string>([rootId]);
+  const walkCollapse = (curId: string, depth: number) => {
+    if (depth > 16) return;
+    if (!openAncestors.has(curId)) {
+      const kids = getChildren(curId, active);
+      if (kids.length > 0) {
+        collapsedMap[curId] = true;
+      }
+      return;
+    }
+    const kids = getChildren(curId, active);
+    for (const kid of kids) {
+      if (visited.has(kid.id)) continue;
+      visited.add(kid.id);
+      if (!openAncestors.has(kid.id)) {
+        const gkids = getChildren(kid.id, active);
+        if (gkids.length > 0) {
+          collapsedMap[kid.id] = true;
+        }
+      } else {
+        walkCollapse(kid.id, depth + 1);
+      }
+    }
+  };
+  walkCollapse(rootId, 0);
+
+  const maxBranchDepth = Math.max(downA.length - 1, downB.length - 1, 2);
+  const requiredDepth = Math.min(14, Math.max(3, maxBranchDepth + 1));
+
+  const isMarriageBridge =
+    kinship.relationType === 'spouse' ||
+    kinship.relationType === 'inlaw' ||
+    kinship.relationType === 'distant';
+
+  return {
+    personA,
+    personB,
+    kinship,
+    rootId,
+    commonAncestorId: kinship.commonAncestor?.id ?? null,
+    highlightPathIds,
+    expandedMap,
+    collapsedMap,
+    requiredDepth,
+    isMarriageBridge,
+    bridgeLabel: isMarriageBridge ? kinship.summary : undefined,
+  };
+}
+
 /* ============================================================================
  * Tree V1 (Cây 5 đời) — GAS-Parity Auto-Compact & Branch Auto-Collapse Engine
  * ============================================================================ */
@@ -756,10 +1271,6 @@ export interface TreeV1DisplayBudget {
 
 /**
  * Computes GAS-parity display mode and auto-collapse budgets for the 5-generation tree.
- * - Mobile (< 760px) in 'auto' mode automatically switches to compact circular/mini cards so the tree never overflows horizontally.
- * - Dense sibling rows cap at 2+2 (mobile) or 3+3 (desktop, exact GAS Z1 rule).
- * - Dense children rows cap at 4 (mobile) or 5 (desktop, exact GAS Z1 rule).
- * - Dense grandchildren auto-collapse per child into expandable "+N cháu" pills when total grandchildren exceed the screen budget.
  */
 export function computeTreeV1AutoBudget(
   tree5: Tree5Model,
@@ -779,7 +1290,6 @@ export function computeTreeV1AutoBudget(
     1 + tree5.spouses.length + tree5.olderSiblings.length + tree5.youngerSiblings.length;
   const totalGrandchildren = tree5.children.reduce((acc, ch) => acc + ch.grandchildren.length, 0);
 
-  // GAS Z1 rule: 'compact' forces compact, 'full' forces full, 'auto' activates compact on mobile (<760px)
   const effectiveCompact =
     displayMode === 'compact'
       ? true
@@ -911,7 +1421,7 @@ export function computeTreeV1ExtraGen(tree5: Tree5Model, members: Member[]): Tre
 }
 
 /* ============================================================================
- * Tree V2 (Phả đồ toàn họ) — Smart Mobile / Wide-Branch Auto-Collapse Engine
+ * Tree V2/V3 (Phả đồ toàn họ) — Smart Focused 5-Gen Spine Auto-Collapse Engine
  * ============================================================================ */
 
 export interface SmartV2CollapseParams {
@@ -932,9 +1442,10 @@ export interface SmartV2CollapseResult {
 }
 
 /**
- * Automatically collapses off-path wide branches in Phả đồ toàn họ (V2) so mobile screens
- * never sprawl horizontally across thousands of pixels, while keeping the focused person's
- * direct lineage (highlightPathIds) 100% open and scannable.
+ * Progressive "Trục sáng — Nhánh gập" auto-collapse engine:
+ * Keeps the active bloodline (root -> ... -> focusId) 100% open across 5 generations,
+ * while neatly folding off-path side branches into clickable "+N" pills so the user
+ * only expands branches they actively want to inspect (on BOTH desktop and mobile).
  */
 export function computeSmartV2CollapsedMap(
   params: SmartV2CollapseParams
@@ -956,7 +1467,7 @@ export function computeSmartV2CollapsedMap(
   const recommendedMaxDepth = isMobile
     ? isClanRoot
       ? 2
-      : 3
+      : 4
     : isClanRoot
       ? TREE_V2_CFG.DEFAULT_DEPTH_CLAN
       : TREE_V2_CFG.DEFAULT_DEPTH_NORMAL;
@@ -982,13 +1493,14 @@ export function computeSmartV2CollapsedMap(
 
     const isOnFocusLine = keepOpenSet.has(member.id);
 
-    // On mobile: collapse any off-path node at depth >= 1 that has children so side subtrees
-    // appear cleanly as "+N" pills ready to tap, while direct lineage stays fully open.
-    // On desktop: collapse off-path nodes at depth >= 2 when fan-out is wide (>= 2 children or >= 4 siblings).
+    // Progressive Spine Rule:
+    // - On mobile: collapse any off-path node at depth >= 1 that has children.
+    // - On desktop: collapse any off-path node at depth >= 1 when it has children
+    //   (keeping root's direct children visible as selectable branches, and collapsing their subtrees unless on focus spine).
     const shouldCollapse =
       depth >= 1 &&
       !isOnFocusLine &&
-      (isMobile ? true : depth >= 2 && (children.length >= 2 || siblingCountAtLevel >= 4));
+      (isMobile ? true : children.length >= 1 || siblingCountAtLevel >= 3);
 
     if (shouldCollapse) {
       collapsedMap[member.id] = true;
@@ -1011,4 +1523,3 @@ export function computeSmartV2CollapsedMap(
     recommendedMaxDepth,
   };
 }
-
