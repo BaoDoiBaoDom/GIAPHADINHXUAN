@@ -813,12 +813,12 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Main Viewport */}
         <main
-          className={`flex-1 w-full min-w-0 pb-mobile-nav md:pb-10 ${
+          className={`flex-1 w-full min-w-0 ${
             isTreeFullCanvas
-              ? 'px-2 sm:px-5 py-2.5 sm:py-4'
+              ? 'px-1 sm:px-2.5 pt-1.5 sm:pt-2 pb-[calc(62px+env(safe-area-inset-bottom,0px))] md:pb-2 flex flex-col'
               : activeTab === 'chronicle'
-                ? 'max-w-6xl mx-auto px-0 sm:px-6 lg:px-8 py-0 sm:py-6'
-                : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-7'
+                ? 'max-w-6xl mx-auto px-0 sm:px-6 lg:px-8 py-0 sm:py-6 pb-mobile-nav md:pb-10'
+                : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-7 pb-mobile-nav md:pb-10'
           }`}
         >
           {children}

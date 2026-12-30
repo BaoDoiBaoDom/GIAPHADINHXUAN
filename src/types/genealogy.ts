@@ -591,9 +591,19 @@ export interface MemberMarriageInfo {
   spouse: Member;
 }
 
+export interface ResolvedTreeSpouse {
+  spouse: Member;
+  marriage: Marriage;
+  isDivorced: boolean;
+  hasSharedChildren: boolean;
+  displayIndex: number; // 1-based display index among visible tree spouses
+  roleShortLabel: string; // e.g. 'Vợ cả', 'Vợ thứ', 'Vợ', 'Chồng', 'Vợ · Ly hôn'
+}
+
 export interface Tree5ChildNode {
   member: Member;
   spouses: Member[];
+  spouseEntries?: ResolvedTreeSpouse[];
   grandchildren: Member[];
 }
 
@@ -607,6 +617,10 @@ export interface Tree5Model {
   paternalAuntsUncles: Member[];
   maternalAuntsUncles: Member[];
   spouses: Member[];
+  spouseEntries?: ResolvedTreeSpouse[];
+  parentsDivorced?: boolean;
+  paternalGpDivorced?: boolean;
+  maternalGpDivorced?: boolean;
   olderSiblings: Member[];
   youngerSiblings: Member[];
   children: Tree5ChildNode[];

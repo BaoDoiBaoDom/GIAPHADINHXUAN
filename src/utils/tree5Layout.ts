@@ -1,5 +1,5 @@
 import type { LineageInfo, Member, Tree5Model } from '../types/genealogy';
-import { isOlderThan } from './genealogy';
+import { getHalfSiblingTag, isOlderThan, toCircledNumber } from './genealogy';
 
 export type Tree5TierLevel = -2 | -1 | 0 | 1 | 2;
 
@@ -46,6 +46,8 @@ export interface Tree5PersonSlot {
   isSecondaryCircle?: boolean;
   /** True when rendered as a compact card inside a vertical indented Grandchild branch stack */
   isStackedGrandchild?: boolean;
+  /** True when this spouse relationship is marked as divorced */
+  isDivorced?: boolean;
   side: Tree5Side;
 }
 
@@ -57,6 +59,12 @@ export interface Tree5MarriageBridge {
   midX: number;
   midY: number;
   style: 'ceremonial' | 'parents_split' | 'lightweight';
+  /** The spouse member ID connected by this bridge (used for split child descent) */
+  spouseId?: string;
+  /** True when this marriage is divorced — renders neutral dashed line + slash icon instead of heart */
+  isDivorced?: boolean;
+  /** True when separating 3+ adjacent spouses so no heart is drawn between two spouses */
+  isSeparatorOnly?: boolean;
 }
 
 export interface Tree5UnitNode {
@@ -74,6 +82,8 @@ export interface Tree5UnitNode {
   isCouple: boolean;
   /** True ONLY for Focus couple (the sole ceremonial framed unit — Choice 2A) */
   showCeremonialFrame: boolean;
+  /** True for Circle-mode child couples enclosed in a delicate soft capsule (distinguishing couples from siblings) */
+  showCoupleCapsule?: boolean;
   /** True when Child spouses are stacked cleanly as footer bands under Primary */
   stackedSpouses: boolean;
   groupTag?: string;
@@ -229,31 +239,45 @@ const FULL_DIM: DimSpec = {
  */
 const CIRCLE_DIM: DimSpec = {
   isCircle: true,
-  singleW: 84,
+  singleW: 82,
   singleH: 78,
-  gpHalfW: 80,
-  gpBridgeW: 24,
-  parentHalfW: 84,
-  parentBridgeW: 48,
+  gpHalfW: 76,
+  gpBridgeW: 18,
+  parentHalfW: 82,
+  parentBridgeW: 44,
   focusSingleW: 94,
-  focusHalfW: 86,
+  focusHalfW: 82,
   focusH: 86,
-  focusBridgeW: 24,
+  focusBridgeW: 20,
   childSpouseStackedH: 0,
   childSpouseCircleW: 64,
-  childSpouseCircleBridgeW: 16,
+  childSpouseCircleBridgeW: 4,
   gcStackCardW: 142,
   gcStackCardH: 46,
   gcStackGapY: 8,
-  gcStackIndentX: 14,
+  gcStackIndentX: 16,
   gapX: 14,
   groupGapX: 40,
   childClusterGapX: 20,
   tierGapY: 38,
-  childToGcGapY: 40,
+  childToGcGapY: 44,
   padX: 26,
   padY: 26,
 };
+
+const CIRCLE_COUPLE_CAPSULE_PAD_X = 6;
+const CIRCLE_CHILD_PRIMARY_W = 68;
+const CIRCLE_CHILD_COUPLE_H = 80;
+
+function getCircleAvatarRadius(slot: Pick<Tree5PersonSlot, 'isFocus' | 'isSecondaryCircle'>): number {
+  if (slot.isFocus) return 22;
+  if (slot.isSecondaryCircle) return 16;
+  return 19;
+}
+
+function getCircleAvatarCenterY(y: number, isFocusUnit: boolean): number {
+  return y + (isFocusUnit ? 27 : 23);
+}
 
 function fmt(n: number): string {
   return Number.isInteger(n) ? String(n) : n.toFixed(1);
@@ -362,8 +386,49 @@ function buildBracketFanEdges(
 }
 
 /**
- * Builds crisp indented vertical spine + horizontal ticks (├ / └)
- * from (startX, startY) down to a vertical stack of grandchild cards.
+ * Builds ONE continuous smooth vector path from (startX, startY) -> elbowY -> vertical spineX ->
+ * rounded corner directly into (cardLeftX, targetMidY). Eliminates corner kinks and subpixel seams.
+ */
+function buildGrandchildSpinePath(
+  startX: number,
+  startY: number,
+  spineX: number,
+  cardLeftX: number,
+  targetMidY: number,
+  elbowY: number
+): string {
+  const dx = spineX - startX;
+  const dirX = dx >= 0 ? 1 : -1;
+  const dy1 = elbowY - startY;
+  const dy2 = targetMidY - elbowY;
+  const r1 = Math.min(7, Math.abs(dx) / 2, Math.max(0, dy1 - 0.5));
+  const r2 = Math.min(7, Math.abs(dx) / 2, Math.max(0, dy2 / 2));
+  const r3 = Math.min(7, Math.max(0, (cardLeftX - spineX) * 0.72), Math.max(0, dy2 / 2));
+
+  if (Math.abs(dx) < 1) {
+    return [
+      `M ${fmt(spineX)} ${fmt(startY)}`,
+      `L ${fmt(spineX)} ${fmt(targetMidY - r3)}`,
+      `Q ${fmt(spineX)} ${fmt(targetMidY)} ${fmt(spineX + r3)} ${fmt(targetMidY)}`,
+      `L ${fmt(cardLeftX)} ${fmt(targetMidY)}`,
+    ].join(' ');
+  }
+
+  return [
+    `M ${fmt(startX)} ${fmt(startY)}`,
+    `L ${fmt(startX)} ${fmt(elbowY - r1)}`,
+    `Q ${fmt(startX)} ${fmt(elbowY)} ${fmt(startX + dirX * r1)} ${fmt(elbowY)}`,
+    `L ${fmt(spineX - dirX * r2)} ${fmt(elbowY)}`,
+    `Q ${fmt(spineX)} ${fmt(elbowY)} ${fmt(spineX)} ${fmt(elbowY + r2)}`,
+    `L ${fmt(spineX)} ${fmt(targetMidY - r3)}`,
+    `Q ${fmt(spineX)} ${fmt(targetMidY)} ${fmt(spineX + r3)} ${fmt(targetMidY)}`,
+    `L ${fmt(cardLeftX)} ${fmt(targetMidY)}`,
+  ].join(' ');
+}
+
+/**
+ * Builds a single seamless outer spine from chip bottom all the way to the last grandchild,
+ * plus smoothly curved branch offshoots for every upper grandchild (zero broken joints!).
  */
 function buildVerticalBranchStackEdges(
   idPrefix: string,
@@ -376,53 +441,37 @@ function buildVerticalBranchStackEdges(
 ): Tree5Edge[] {
   if (cardMidYs.length === 0) return [];
   const edges: Tree5Edge[] = [];
-  const elbowY = startY + 8;
+  const elbowY = startY + 10;
   const lastMidY = cardMidYs[cardMidYs.length - 1];
-  const r = 6;
 
-  // 1. Entry from chip bottom -> elbow -> vertical spine down to last grandchild
-  const entryPath = buildOrthogonalPath(startX, startY, spineX, elbowY + 6, elbowY, 5);
+  // 1. One continuous outer spine from chip bottom -> smooth turn -> vertical spine -> last card
   edges.push({
-    id: `${idPrefix}-entry`,
+    id: `${idPrefix}-spine`,
     kind,
-    pathD: entryPath,
+    pathD: buildGrandchildSpinePath(startX, startY, spineX, cardLeftX, lastMidY, elbowY),
     isHighlight: false,
   });
 
-  // 2. Vertical trunk running from elbow down to final curved corner
-  const trunkStartY = elbowY + 5;
-  const trunkEndY = Math.max(trunkStartY, lastMidY - r);
-  edges.push({
-    id: `${idPrefix}-trunk`,
-    kind,
-    pathD: `M ${fmt(spineX)} ${fmt(trunkStartY)} L ${fmt(spineX)} ${fmt(trunkEndY)}`,
-    isHighlight: false,
-  });
-
-  // 3. Horizontal ticks (├ for upper items, rounded └ for final item)
-  cardMidYs.forEach((midY, idx) => {
-    const isLast = idx === cardMidYs.length - 1;
-    if (isLast) {
-      const cornerR = Math.min(r, (cardLeftX - spineX) / 2, Math.max(2, midY - trunkStartY));
-      edges.push({
-        id: `${idPrefix}-tick-${idx}`,
-        kind,
-        pathD: [
-          `M ${fmt(spineX)} ${fmt(midY - cornerR)}`,
-          `Q ${fmt(spineX)} ${fmt(midY)} ${fmt(spineX + cornerR)} ${fmt(midY)}`,
-          `L ${fmt(cardLeftX)} ${fmt(midY)}`,
-        ].join(' '),
-        isHighlight: false,
-      });
-    } else {
-      edges.push({
-        id: `${idPrefix}-tick-${idx}`,
-        kind,
-        pathD: `M ${fmt(spineX)} ${fmt(midY)} L ${fmt(cardLeftX)} ${fmt(midY)}`,
-        isHighlight: false,
-      });
-    }
-  });
+  // 2. Smooth curved branch offshoots for upper grandchildren (idx < last)
+  const branchR = Math.min(6, Math.max(2, (cardLeftX - spineX) * 0.65));
+  for (let idx = 0; idx < cardMidYs.length - 1; idx += 1) {
+    const midY = cardMidYs[idx];
+    const startBranchY = Math.max(elbowY + 6, midY - branchR);
+    const effR = Math.max(0, midY - startBranchY);
+    edges.push({
+      id: `${idPrefix}-tick-${idx}`,
+      kind,
+      pathD:
+        effR >= 2
+          ? [
+              `M ${fmt(spineX)} ${fmt(midY - effR)}`,
+              `Q ${fmt(spineX)} ${fmt(midY)} ${fmt(spineX + effR)} ${fmt(midY)}`,
+              `L ${fmt(cardLeftX)} ${fmt(midY)}`,
+            ].join(' ')
+          : `M ${fmt(spineX)} ${fmt(midY)} L ${fmt(cardLeftX)} ${fmt(midY)}`,
+      isHighlight: false,
+    });
+  }
 
   return edges;
 }
@@ -453,6 +502,12 @@ function getSpouseRole(spouse: Member, primary: Member, prefix = ''): string {
   return primary.gender === 'male' ? 'Vợ' : 'Chồng';
 }
 
+function shortGivenName(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length <= 2) return fullName.trim();
+  return parts.slice(-2).join(' ');
+}
+
 function computeBridgeY(y: number, h: number, isCircle: boolean, isFocus: boolean): number {
   if (isCircle) {
     return y + (isFocus ? 27 : 23);
@@ -476,9 +531,10 @@ function computeChildUnitSize(
   }
   return {
     w:
-      dim.singleW +
+      CIRCLE_COUPLE_CAPSULE_PAD_X * 2 +
+      CIRCLE_CHILD_PRIMARY_W +
       spouseCount * (dim.childSpouseCircleBridgeW + dim.childSpouseCircleW),
-    h: dim.singleH,
+    h: CIRCLE_CHILD_COUPLE_H,
     stacked: false,
   };
 }
@@ -492,7 +548,12 @@ function createStandardUnit(params: {
   y: number;
   primaryMember: Member;
   primaryRole: string;
-  spouses?: Array<{ member: Member; roleLabel: string; side?: Tree5Side }>;
+  spouses?: Array<{
+    member: Member;
+    roleLabel: string;
+    side?: Tree5Side;
+    isDivorced?: boolean;
+  }>;
   dim: DimSpec;
   groupTag?: string;
   customW?: number;
@@ -580,6 +641,7 @@ function createStandardUnit(params: {
       isSpouse: true,
       isFocus: false,
       isStackedSpouse: true,
+      isDivorced: sp.isDivorced,
       side: sp.side ?? side,
     }));
     return {
@@ -601,15 +663,15 @@ function createStandardUnit(params: {
     };
   }
 
-  // Circle-mode Child with compact companion spouse circle(s)
+  // Circle-mode Child with compact companion spouse circle(s) enclosed in a delicate soft capsule
   if (isChild && isCouple && dim.isCircle) {
     const primary: Tree5PersonSlot = {
       member: primaryMember,
       roleLabel: primaryRole,
-      x,
+      x: x + CIRCLE_COUPLE_CAPSULE_PAD_X,
       y,
-      w: dim.singleW,
-      h: dim.singleH,
+      w: CIRCLE_CHILD_PRIMARY_W,
+      h: CIRCLE_CHILD_COUPLE_H,
       isPrimary: true,
       isSpouse: false,
       isFocus: false,
@@ -617,35 +679,45 @@ function createStandardUnit(params: {
     };
     const spouseSlots: Tree5PersonSlot[] = [];
     const bridges: Tree5MarriageBridge[] = [];
-    let cursorX = x + dim.singleW;
-    const bridgeY = computeBridgeY(y, dim.singleH, true, false);
-    for (const sp of spouses) {
-      const bx1 = cursorX;
-      const bx2 = cursorX + dim.childSpouseCircleBridgeW;
-      bridges.push({
-        x1: bx1,
-        y1: bridgeY,
-        x2: bx2,
-        y2: bridgeY,
-        midX: (bx1 + bx2) / 2,
-        midY: bridgeY,
-        style: 'lightweight',
-      });
-      spouseSlots.push({
+    let prevSlot = primary;
+    let cursorX = primary.x + primary.w;
+    const bridgeY = getCircleAvatarCenterY(y, false);
+    spouses.forEach((sp, spIdx) => {
+      const spX = cursorX + dim.childSpouseCircleBridgeW;
+      const spSlot: Tree5PersonSlot = {
         member: sp.member,
         roleLabel: sp.roleLabel,
-        x: bx2,
+        x: spX,
         y,
         w: dim.childSpouseCircleW,
-        h: dim.singleH,
+        h: CIRCLE_CHILD_COUPLE_H,
         isPrimary: false,
         isSpouse: true,
         isFocus: false,
         isSecondaryCircle: true,
+        isDivorced: sp.isDivorced,
         side: sp.side ?? side,
+      };
+      // Rim-to-rim marriage bridge touching BOTH avatar circles cleanly (zero floating air!)
+      const rimX1 = prevSlot.x + prevSlot.w / 2 + getCircleAvatarRadius(prevSlot) - 0.5;
+      const rimX2 = spSlot.x + spSlot.w / 2 - getCircleAvatarRadius(spSlot) + 0.5;
+      bridges.push({
+        x1: rimX1,
+        y1: bridgeY,
+        x2: rimX2,
+        y2: bridgeY,
+        midX: (rimX1 + rimX2) / 2,
+        midY: bridgeY,
+        style: 'lightweight',
+        spouseId: sp.member.id,
+        isDivorced: sp.isDivorced,
+        isSeparatorOnly: spIdx > 0,
       });
-      cursorX = bx2 + dim.childSpouseCircleW;
-    }
+      spouseSlots.push(spSlot);
+      prevSlot = spSlot;
+      cursorX = spX + dim.childSpouseCircleW;
+    });
+    const totalW = cursorX - x + CIRCLE_COUPLE_CAPSULE_PAD_X;
     return {
       id,
       tier,
@@ -653,13 +725,14 @@ function createStandardUnit(params: {
       side,
       x,
       y,
-      w: cursorX - x,
-      h: dim.singleH,
+      w: totalW,
+      h: CIRCLE_CHILD_COUPLE_H,
       primary,
       spouses: spouseSlots,
       bridges,
       isCouple: true,
       showCeremonialFrame: false,
+      showCoupleCapsule: true,
       stackedSpouses: false,
       groupTag,
     };
@@ -685,6 +758,111 @@ function createStandardUnit(params: {
     : isParents
       ? 'parents_split'
       : 'lightweight';
+  const bridgeY = computeBridgeY(y, h, dim.isCircle, isFocus);
+
+  // Special Focus Dual-Spouse Centered Layout: [Spouse 1] —♥— [Focus] —♥— [Spouse 2]
+  // Eliminates wife-to-wife hearts and enables direct split child descent from each marriage bridge!
+  if (isFocus && spouses.length === 2) {
+    const [spLeft, spRight] = spouses;
+    const spLeftSlot: Tree5PersonSlot = {
+      member: spLeft.member,
+      roleLabel: spLeft.roleLabel,
+      x,
+      y,
+      w: halfW,
+      h,
+      isPrimary: false,
+      isSpouse: true,
+      isFocus: false,
+      isDivorced: spLeft.isDivorced,
+      side: spLeft.side ?? side,
+    };
+    const primaryX = x + halfW + bridgeW;
+    const primary: Tree5PersonSlot = {
+      member: primaryMember,
+      roleLabel: primaryRole,
+      x: primaryX,
+      y,
+      w: halfW,
+      h,
+      isPrimary: true,
+      isSpouse: false,
+      isFocus: true,
+      side,
+    };
+    const spRightX = primaryX + halfW + bridgeW;
+    const spRightSlot: Tree5PersonSlot = {
+      member: spRight.member,
+      roleLabel: spRight.roleLabel,
+      x: spRightX,
+      y,
+      w: halfW,
+      h,
+      isPrimary: false,
+      isSpouse: true,
+      isFocus: false,
+      isDivorced: spRight.isDivorced,
+      side: spRight.side ?? side,
+    };
+
+    const leftLineX1 = dim.isCircle
+      ? spLeftSlot.x + spLeftSlot.w / 2 + getCircleAvatarRadius(spLeftSlot) - 0.5
+      : x + halfW;
+    const leftLineX2 = dim.isCircle
+      ? primary.x + primary.w / 2 - getCircleAvatarRadius(primary) + 0.5
+      : primaryX;
+
+    const rightLineX1 = dim.isCircle
+      ? primary.x + primary.w / 2 + getCircleAvatarRadius(primary) - 0.5
+      : primaryX + halfW;
+    const rightLineX2 = dim.isCircle
+      ? spRightSlot.x + spRightSlot.w / 2 - getCircleAvatarRadius(spRightSlot) + 0.5
+      : spRightX;
+
+    const bridges: Tree5MarriageBridge[] = [
+      {
+        x1: leftLineX1,
+        y1: bridgeY,
+        x2: leftLineX2,
+        y2: bridgeY,
+        midX: (leftLineX1 + leftLineX2) / 2,
+        midY: bridgeY,
+        style: bridgeStyle,
+        spouseId: spLeft.member.id,
+        isDivorced: spLeft.isDivorced,
+      },
+      {
+        x1: rightLineX1,
+        y1: bridgeY,
+        x2: rightLineX2,
+        y2: bridgeY,
+        midX: (rightLineX1 + rightLineX2) / 2,
+        midY: bridgeY,
+        style: bridgeStyle,
+        spouseId: spRight.member.id,
+        isDivorced: spRight.isDivorced,
+      },
+    ];
+
+    return {
+      id,
+      tier,
+      kind,
+      side,
+      x,
+      y,
+      w: spRightX + halfW - x,
+      h,
+      primary,
+      spouses: [spLeftSlot, spRightSlot],
+      bridges,
+      isCouple: true,
+      showCeremonialFrame: true,
+      showCoupleCapsule: false,
+      stackedSpouses: false,
+      groupTag,
+    };
+  }
 
   const primary: Tree5PersonSlot = {
     member: primaryMember,
@@ -701,22 +879,13 @@ function createStandardUnit(params: {
 
   const spouseSlots: Tree5PersonSlot[] = [];
   const bridges: Tree5MarriageBridge[] = [];
+  let prevSlot = primary;
   let cursorX = x + primaryW;
-  const bridgeY = computeBridgeY(y, h, dim.isCircle, isFocus);
 
-  for (const sp of spouses) {
+  spouses.forEach((sp, spIdx) => {
     const bx1 = cursorX;
     const bx2 = cursorX + bridgeW;
-    bridges.push({
-      x1: bx1,
-      y1: bridgeY,
-      x2: bx2,
-      y2: bridgeY,
-      midX: (bx1 + bx2) / 2,
-      midY: bridgeY,
-      style: bridgeStyle,
-    });
-    spouseSlots.push({
+    const spSlot: Tree5PersonSlot = {
       member: sp.member,
       roleLabel: sp.roleLabel,
       x: bx2,
@@ -726,10 +895,32 @@ function createStandardUnit(params: {
       isPrimary: false,
       isSpouse: true,
       isFocus: false,
+      isDivorced: sp.isDivorced,
       side: sp.side ?? side,
+    };
+    // In Circle mode, extend marriage bridge flush to both avatar circle rims (zero floating dashes!)
+    const lineX1 = dim.isCircle
+      ? prevSlot.x + prevSlot.w / 2 + getCircleAvatarRadius(prevSlot) - 0.5
+      : bx1;
+    const lineX2 = dim.isCircle
+      ? spSlot.x + spSlot.w / 2 - getCircleAvatarRadius(spSlot) + 0.5
+      : bx2;
+    bridges.push({
+      x1: lineX1,
+      y1: bridgeY,
+      x2: lineX2,
+      y2: bridgeY,
+      midX: (lineX1 + lineX2) / 2,
+      midY: bridgeY,
+      style: bridgeStyle,
+      spouseId: sp.member.id,
+      isDivorced: sp.isDivorced,
+      isSeparatorOnly: spIdx > 0,
     });
+    spouseSlots.push(spSlot);
+    prevSlot = spSlot;
     cursorX = bx2 + halfW;
-  }
+  });
 
   return {
     id,
@@ -745,25 +936,45 @@ function createStandardUnit(params: {
     bridges,
     isCouple,
     showCeremonialFrame: isFocus && isCouple,
+    showCoupleCapsule: false,
     stackedSpouses: false,
     groupTag,
   };
 }
 
+function getSlotTopAnchorY(slot: Tree5PersonSlot, dim: DimSpec, isFocusUnit = false): number {
+  if (!dim.isCircle || slot.isStackedGrandchild) {
+    return slot.y;
+  }
+  const cy = getCircleAvatarCenterY(slot.y, isFocusUnit || slot.isFocus);
+  const r = getCircleAvatarRadius(slot);
+  return cy - r + 0.8;
+}
+
+function getUnitTopAnchorY(unit: Tree5UnitNode, dim: DimSpec): number {
+  if (unit.showCeremonialFrame) {
+    return unit.y - 7;
+  }
+  if (unit.showCoupleCapsule) {
+    return unit.y;
+  }
+  return getSlotTopAnchorY(unit.primary, dim, unit.kind === 'focus');
+}
+
 function getDescentAnchor(
   unit: Tree5UnitNode,
-  dim: DimSpec
+  _dim: DimSpec
 ): { x: number; y: number } {
-  if (unit.stackedSpouses) {
+  if (unit.stackedSpouses || unit.showCoupleCapsule) {
     return { x: unit.x + unit.w / 2, y: unit.y + unit.h };
   }
   if (unit.bridges.length === 1) {
     const b = unit.bridges[0];
     if (unit.kind === 'parents' || unit.kind === 'paternal_gp' || unit.kind === 'maternal_gp') {
-      // Drop straight from the bottom of the centered heart medallion!
+      // Anchor slightly behind the centered heart medallion so there is zero hairline gap at any zoom
       return {
         x: b.midX,
-        y: b.midY + (unit.kind === 'parents' ? 9 : 8),
+        y: b.midY + 4,
       };
     }
     return { x: b.midX, y: unit.y + unit.h };
@@ -875,15 +1086,39 @@ export function computeTree5Layout(
   // ---------------------------------------------------------------------------
   // TIER 0: FOCUS HERO COUPLE + OLDER SIBLINGS (LEFT) + YOUNGER SIBLINGS (RIGHT)
   // ---------------------------------------------------------------------------
+  const normalizedFocusSpouses: Array<{
+    spouse: Member;
+    isDivorced: boolean;
+    displayIndex: number;
+    roleShortLabel: string;
+  }> =
+    model.spouseEntries && model.spouseEntries.length > 0
+      ? model.spouseEntries
+      : model.spouses.map((sp, idx) => ({
+          spouse: sp,
+          isDivorced: false,
+          displayIndex: idx + 1,
+          roleShortLabel: getSpouseRole(sp, model.focus),
+        }));
+
   const focusSpouses = showSpouses
-    ? model.spouses.map((sp, idx) => ({
-        member: sp,
-        roleLabel:
-          model.spouses.length > 1
-            ? `${getSpouseRole(sp, model.focus)} (${idx + 1})`
-            : getSpouseRole(sp, model.focus),
-        side: 'center' as Tree5Side,
-      }))
+    ? normalizedFocusSpouses.map((entry) => {
+        const baseRole = entry.roleShortLabel || getSpouseRole(entry.spouse, model.focus);
+        let roleLabel = baseRole;
+        if (normalizedFocusSpouses.length > 1) {
+          roleLabel = `${toCircledNumber(entry.displayIndex)} ${baseRole}`;
+        }
+        if (entry.isDivorced && !roleLabel.includes('Ly hôn')) {
+          roleLabel = `${roleLabel} · Ly hôn`;
+        }
+        return {
+          member: entry.spouse,
+          roleLabel,
+          side: 'center' as Tree5Side,
+          isDivorced: entry.isDivorced,
+          displayIndex: entry.displayIndex,
+        };
+      })
     : [];
 
   const focusUnitW =
@@ -921,6 +1156,13 @@ export function computeTree5Layout(
     for (let i = model.olderSiblings.length - 1; i >= 0; i -= 1) {
       const sib = model.olderSiblings[i];
       const sx = leftCursor - dim.singleW;
+      const halfTag = getHalfSiblingTag(model.focus, sib);
+      const baseSibRole = getSiblingRole(sib, true);
+      const sibRole = halfTag
+        ? dim.isCircle
+          ? `${sib.gender === 'female' ? 'Chị' : 'Anh'} · ${halfTag}`
+          : `${baseSibRole} · ${halfTag}`
+        : baseSibRole;
       const u = createStandardUnit({
         id: `sib-older-${sib.id}`,
         tier: 0,
@@ -929,7 +1171,7 @@ export function computeTree5Layout(
         x: sx,
         y: tierY[0]! + siblingOffsetY,
         primaryMember: sib,
-        primaryRole: getSiblingRole(sib, true),
+        primaryRole: sibRole,
         dim,
       });
       registerUnit(u);
@@ -942,6 +1184,13 @@ export function computeTree5Layout(
       focusUnit.w +
       (focusUnit.showCeremonialFrame ? dim.gapX + 10 : dim.gapX);
     for (const sib of model.youngerSiblings) {
+      const halfTag = getHalfSiblingTag(model.focus, sib);
+      const baseSibRole = getSiblingRole(sib, false);
+      const sibRole = halfTag
+        ? dim.isCircle
+          ? `Em · ${halfTag}`
+          : `${baseSibRole} · ${halfTag}`
+        : baseSibRole;
       const u = createStandardUnit({
         id: `sib-younger-${sib.id}`,
         tier: 0,
@@ -950,7 +1199,7 @@ export function computeTree5Layout(
         x: rightCursor,
         y: tierY[0]! + siblingOffsetY,
         primaryMember: sib,
-        primaryRole: getSiblingRole(sib, false),
+        primaryRole: sibRole,
         dim,
       });
       registerUnit(u);
@@ -964,16 +1213,26 @@ export function computeTree5Layout(
     const chipH = 26;
     const label = showSiblings ? '− ACE' : `+${totalSiblingsCount} ACE`;
     const chipW = estimateChipWidth(label, dim.isCircle);
-    const anchorRightX =
+    const lastYounger =
       showSiblings && youngerSiblingUnits.length > 0
-        ? youngerSiblingUnits[youngerSiblingUnits.length - 1].x +
-          youngerSiblingUnits[youngerSiblingUnits.length - 1].w
-        : focusUnit.x + focusUnit.w + (focusUnit.showCeremonialFrame ? 8 : 0);
-    const chipX = anchorRightX + (dim.isCircle ? 14 : 16);
+        ? youngerSiblingUnits[youngerSiblingUnits.length - 1]
+        : null;
+    const anchorRightX = lastYounger
+      ? lastYounger.x + lastYounger.w
+      : focusUnit.x + focusUnit.w + (focusUnit.showCeremonialFrame ? 7 : 0);
+    const chipX = anchorRightX + (dim.isCircle ? 12 : 16);
     const chipY = dim.isCircle
-      ? tierY[0]! + 23 - chipH / 2
+      ? (lastYounger ? lastYounger.y + 23 : tierY[0]! + 27) - chipH / 2
       : tierY[0]! + (dim.focusH - chipH) / 2;
     const stemY = chipY + chipH / 2;
+    // In Circle mode, extend dashed stem flush to the circle rim (or ceremonial frame edge)
+    const connectorStartX = !dim.isCircle
+      ? anchorRightX
+      : lastYounger
+        ? lastYounger.primary.x + lastYounger.primary.w / 2 + getCircleAvatarRadius(lastYounger.primary)
+        : focusUnit.showCeremonialFrame
+          ? focusUnit.x + focusUnit.w + 7
+          : focusUnit.primary.x + focusUnit.primary.w / 2 + getCircleAvatarRadius(focusUnit.primary);
     chips.push({
       id: 'chip-siblings',
       kind: 'siblings',
@@ -985,7 +1244,7 @@ export function computeTree5Layout(
       y: chipY,
       w: chipW,
       h: chipH,
-      connectorPathD: `M ${fmt(anchorRightX)} ${fmt(stemY)} L ${fmt(chipX)} ${fmt(stemY)}`,
+      connectorPathD: `M ${fmt(connectorStartX)} ${fmt(stemY)} L ${fmt(chipX)} ${fmt(stemY)}`,
     });
   }
 
@@ -1012,7 +1271,14 @@ export function computeTree5Layout(
         y: py,
         primaryMember: model.father,
         primaryRole: 'Cha',
-        spouses: [{ member: model.mother, roleLabel: 'Mẹ', side: 'maternal' }],
+        spouses: [
+          {
+            member: model.mother,
+            roleLabel: model.parentsDivorced ? 'Mẹ · Ly hôn' : 'Mẹ',
+            side: 'maternal',
+            isDivorced: Boolean(model.parentsDivorced),
+          },
+        ],
         dim,
       });
       fatherSlot = parentsUnit.primary;
@@ -1077,11 +1343,16 @@ export function computeTree5Layout(
           ? '− Cô/Bác'
           : `+${model.paternalAuntsUncles.length} Cô/Bác`;
         const chipW = estimateChipWidth(label, dim.isCircle);
-        const chipX = leftEdge - (dim.isCircle ? 14 : 16) - chipW;
+        const chipX = leftEdge - (dim.isCircle ? 12 : 16) - chipW;
         const chipY = dim.isCircle
           ? py + 23 - chipH / 2
           : py + (dim.singleH - chipH) / 2;
         const stemY = chipY + chipH / 2;
+        const leftMostSlot =
+          paternalAuUnits.length > 0 ? paternalAuUnits[0].primary : parentsUnit.primary;
+        const connectorEndX = dim.isCircle
+          ? leftMostSlot.x + leftMostSlot.w / 2 - getCircleAvatarRadius(leftMostSlot)
+          : leftEdge;
         chips.push({
           id: 'chip-paternal-au',
           kind: 'paternal_au',
@@ -1093,7 +1364,7 @@ export function computeTree5Layout(
           y: chipY,
           w: chipW,
           h: chipH,
-          connectorPathD: `M ${fmt(chipX + chipW)} ${fmt(stemY)} L ${fmt(leftEdge)} ${fmt(stemY)}`,
+          connectorPathD: `M ${fmt(chipX + chipW)} ${fmt(stemY)} L ${fmt(connectorEndX)} ${fmt(stemY)}`,
         });
       }
 
@@ -1124,11 +1395,18 @@ export function computeTree5Layout(
           ? '− Cậu/Dì'
           : `+${model.maternalAuntsUncles.length} Cậu/Dì`;
         const chipW = estimateChipWidth(label, dim.isCircle);
-        const chipX = rightEdge + (dim.isCircle ? 14 : 16);
+        const chipX = rightEdge + (dim.isCircle ? 12 : 16);
         const chipY = dim.isCircle
           ? py + 23 - chipH / 2
           : py + (dim.singleH - chipH) / 2;
         const stemY = chipY + chipH / 2;
+        const rightMostSlot =
+          maternalAuUnits.length > 0
+            ? maternalAuUnits[maternalAuUnits.length - 1].primary
+            : motherSlot ?? parentsUnit.primary;
+        const connectorStartX = dim.isCircle
+          ? rightMostSlot.x + rightMostSlot.w / 2 + getCircleAvatarRadius(rightMostSlot)
+          : rightEdge;
         chips.push({
           id: 'chip-maternal-au',
           kind: 'maternal_au',
@@ -1140,7 +1418,7 @@ export function computeTree5Layout(
           y: chipY,
           w: chipW,
           h: chipH,
-          connectorPathD: `M ${fmt(rightEdge)} ${fmt(stemY)} L ${fmt(chipX)} ${fmt(stemY)}`,
+          connectorPathD: `M ${fmt(connectorStartX)} ${fmt(stemY)} L ${fmt(chipX)} ${fmt(stemY)}`,
         });
       }
 
@@ -1149,6 +1427,7 @@ export function computeTree5Layout(
       const tier0RailY = Math.round(
         parentsBottomForRail + (tierY[0]! - parentsBottomForRail) * 0.48
       );
+      const focusTopY = getUnitTopAnchorY(focusUnit, dim);
 
       const tier0Targets: Array<{
         id: string;
@@ -1159,18 +1438,18 @@ export function computeTree5Layout(
         ...olderSiblingUnits.map((u) => ({
           id: u.id,
           x: u.primary.x + u.primary.w / 2,
-          y: u.primary.y,
+          y: getUnitTopAnchorY(u, dim),
         })),
         {
           id: focusUnit.id,
           x: focusBloodX,
-          y: focusUnit.primary.y - (focusUnit.showCeremonialFrame ? 6 : 0),
+          y: focusTopY,
           isHighlight: true,
         },
         ...youngerSiblingUnits.map((u) => ({
           id: u.id,
           x: u.primary.x + u.primary.w / 2,
-          y: u.primary.y,
+          y: getUnitTopAnchorY(u, dim),
         })),
       ];
 
@@ -1190,7 +1469,7 @@ export function computeTree5Layout(
         parentsDescent.x,
         parentsDescent.y,
         focusBloodX,
-        focusUnit.primary.y - (focusUnit.showCeremonialFrame ? 6 : 0),
+        focusTopY,
         tier0RailY
       );
       selectionPaths[parentsUnit.id] = [parentsToFocusPath];
@@ -1201,7 +1480,7 @@ export function computeTree5Layout(
           parentsDescent.x,
           parentsDescent.y,
           sibUnit.primary.x + sibUnit.primary.w / 2,
-          sibUnit.primary.y,
+          getUnitTopAnchorY(sibUnit, dim),
           tier0RailY
         );
         selectionPaths[sibUnit.id] = [parentsToFocusPath, sibPath];
@@ -1261,7 +1540,9 @@ export function computeTree5Layout(
     if (visiblePaternalGp.length > 0) {
       const [gp1, gp2] = visiblePaternalGp;
       const role1 = gp1.gender === 'female' ? 'Bà nội' : 'Ông nội';
-      const role2 = gp2 ? (gp2.gender === 'female' ? 'Bà nội' : 'Ông nội') : '';
+      const baseRole2 = gp2 ? (gp2.gender === 'female' ? 'Bà nội' : 'Ông nội') : '';
+      const role2 =
+        baseRole2 && model.paternalGpDivorced ? `${baseRole2} · Ly hôn` : baseRole2;
       paternalGpUnit = createStandardUnit({
         id: `pgp-${gp1.id}`,
         tier: -2,
@@ -1271,7 +1552,16 @@ export function computeTree5Layout(
         y: gy,
         primaryMember: gp1,
         primaryRole: role1,
-        spouses: gp2 ? [{ member: gp2, roleLabel: role2, side: 'paternal' }] : [],
+        spouses: gp2
+          ? [
+              {
+                member: gp2,
+                roleLabel: role2,
+                side: 'paternal',
+                isDivorced: Boolean(model.paternalGpDivorced),
+              },
+            ]
+          : [],
         groupTag: 'Bên nội',
         dim,
       });
@@ -1281,7 +1571,9 @@ export function computeTree5Layout(
     if (visibleMaternalGp.length > 0) {
       const [gp1, gp2] = visibleMaternalGp;
       const role1 = gp1.gender === 'female' ? 'Bà ngoại' : 'Ông ngoại';
-      const role2 = gp2 ? (gp2.gender === 'female' ? 'Bà ngoại' : 'Ông ngoại') : '';
+      const baseRole2 = gp2 ? (gp2.gender === 'female' ? 'Bà ngoại' : 'Ông ngoại') : '';
+      const role2 =
+        baseRole2 && model.maternalGpDivorced ? `${baseRole2} · Ly hôn` : baseRole2;
       maternalGpUnit = createStandardUnit({
         id: `mgp-${gp1.id}`,
         tier: -2,
@@ -1291,7 +1583,16 @@ export function computeTree5Layout(
         y: gy,
         primaryMember: gp1,
         primaryRole: role1,
-        spouses: gp2 ? [{ member: gp2, roleLabel: role2, side: 'maternal' }] : [],
+        spouses: gp2
+          ? [
+              {
+                member: gp2,
+                roleLabel: role2,
+                side: 'maternal',
+                isDivorced: Boolean(model.maternalGpDivorced),
+              },
+            ]
+          : [],
         groupTag: 'Bên ngoại',
         dim,
       });
@@ -1302,16 +1603,17 @@ export function computeTree5Layout(
       const pgpDescent = getDescentAnchor(paternalGpUnit, dim);
       const pgpBottom = paternalGpUnit.y + paternalGpUnit.h;
       const railY = Math.round(pgpBottom + (tierY[-1]! - pgpBottom) * 0.45);
+      const fatherTopY = getSlotTopAnchorY(fatherSlot, dim);
       const targets = [
         ...paternalAuUnits.map((u) => ({
           id: u.id,
           x: u.primary.x + u.primary.w / 2,
-          y: u.primary.y,
+          y: getUnitTopAnchorY(u, dim),
         })),
         {
           id: `father-${fatherSlot.member.id}`,
           x: fatherSlot.x + fatherSlot.w / 2,
-          y: fatherSlot.y,
+          y: fatherTopY,
           isHighlight: true,
         },
       ];
@@ -1330,7 +1632,7 @@ export function computeTree5Layout(
         pgpDescent.x,
         pgpDescent.y,
         fatherSlot.x + fatherSlot.w / 2,
-        fatherSlot.y,
+        fatherTopY,
         railY
       );
       const parentsBasePaths = parentsUnit ? selectionPaths[parentsUnit.id] ?? [] : [];
@@ -1344,7 +1646,7 @@ export function computeTree5Layout(
           pgpDescent.x,
           pgpDescent.y,
           auUnit.primary.x + auUnit.primary.w / 2,
-          auUnit.primary.y,
+          getUnitTopAnchorY(auUnit, dim),
           railY
         );
         selectionPaths[auUnit.id] = [pgpToAuPath, pgpToFatherPath, ...parentsBasePaths];
@@ -1356,17 +1658,18 @@ export function computeTree5Layout(
       const mgpDescent = getDescentAnchor(maternalGpUnit, dim);
       const mgpBottom = maternalGpUnit.y + maternalGpUnit.h;
       const railY = Math.round(mgpBottom + (tierY[-1]! - mgpBottom) * 0.56);
+      const motherTopY = getSlotTopAnchorY(motherSlot, dim);
       const targets = [
         {
           id: `mother-${motherSlot.member.id}`,
           x: motherSlot.x + motherSlot.w / 2,
-          y: motherSlot.y,
+          y: motherTopY,
           isHighlight: false,
         },
         ...maternalAuUnits.map((u) => ({
           id: u.id,
           x: u.primary.x + u.primary.w / 2,
-          y: u.primary.y,
+          y: getUnitTopAnchorY(u, dim),
         })),
       ];
       edges.push(
@@ -1384,7 +1687,7 @@ export function computeTree5Layout(
         mgpDescent.x,
         mgpDescent.y,
         motherSlot.x + motherSlot.w / 2,
-        motherSlot.y,
+        motherTopY,
         railY
       );
       const parentsBasePaths = parentsUnit ? selectionPaths[parentsUnit.id] ?? [] : [];
@@ -1398,7 +1701,7 @@ export function computeTree5Layout(
           mgpDescent.x,
           mgpDescent.y,
           auUnit.primary.x + auUnit.primary.w / 2,
-          auUnit.primary.y,
+          getUnitTopAnchorY(auUnit, dim),
           railY
         );
         selectionPaths[auUnit.id] = [mgpToAuPath, mgpToMotherPath, ...parentsBasePaths];
@@ -1414,13 +1717,67 @@ export function computeTree5Layout(
     const cy = tierY[1]!;
     const gcy = tierY[2];
 
-    const childSpecs = model.children.map((childNode) => {
+    const hasDualFocusBridges =
+      focusSpouses.length === 2 &&
+      focusUnit.bridges.length === 2 &&
+      !focusUnit.bridges[0].isSeparatorOnly &&
+      !focusUnit.bridges[1].isSeparatorOnly;
+    const focusHasMultiSpouses = focusSpouses.length >= 2;
+
+    const focusSpouseMeta = new Map<
+      string,
+      {
+        idx: number;
+        displayIndex: number;
+        shortName: string;
+        originX: number;
+        groupBucket: number;
+      }
+    >();
+    if (focusHasMultiSpouses) {
+      focusSpouses.forEach((sp, idx) => {
+        const bridge = focusUnit.bridges.find((b) => b.spouseId === sp.member.id);
+        focusSpouseMeta.set(sp.member.id, {
+          idx,
+          displayIndex: sp.displayIndex,
+          shortName: shortGivenName(sp.member.fullName),
+          originX: hasDualFocusBridges && bridge ? bridge.midX : focusBloodX,
+          groupBucket: hasDualFocusBridges ? (idx === 0 ? 0 : 2) : idx,
+        });
+      });
+    }
+
+    const rawChildSpecs = model.children.map((childNode, origIdx) => {
+      const normalizedChildSpouses: Array<{
+        spouse: Member;
+        isDivorced: boolean;
+        displayIndex: number;
+      }> =
+        childNode.spouseEntries && childNode.spouseEntries.length > 0
+          ? childNode.spouseEntries
+          : childNode.spouses.map((sp, idx) => ({
+              spouse: sp,
+              isDivorced: false,
+              displayIndex: idx + 1,
+            }));
+
       const childSpouses = showSpouses
-        ? childNode.spouses.map((sp) => ({
-            member: sp,
-            roleLabel: getSpouseRole(sp, childNode.member, 'Con'),
-            side: 'center' as Tree5Side,
-          }))
+        ? normalizedChildSpouses.map((entry) => {
+            const base = getSpouseRole(entry.spouse, childNode.member, 'Con');
+            let roleLabel =
+              normalizedChildSpouses.length > 1
+                ? `${toCircledNumber(entry.displayIndex)} ${base}`
+                : base;
+            if (entry.isDivorced) {
+              roleLabel = `${roleLabel} · Ly hôn`;
+            }
+            return {
+              member: entry.spouse,
+              roleLabel,
+              side: 'center' as Tree5Side,
+              isDivorced: entry.isDivorced,
+            };
+          })
         : [];
       const size = computeChildUnitSize(childSpouses.length, dim);
       const hasGc = childNode.grandchildren.length > 0;
@@ -1447,7 +1804,29 @@ export function computeTree5Layout(
         : 0;
 
       const clusterW = Math.max(size.w, gcBlockW, chipW + 8);
+
+      const otherParentId =
+        childNode.member.fatherId === model.focus.id
+          ? childNode.member.motherId
+          : childNode.member.fatherId;
+      const matchedSpouse = otherParentId
+        ? focusSpouseMeta.get(otherParentId) ?? null
+        : null;
+      const groupBucket = hasDualFocusBridges
+        ? matchedSpouse
+          ? matchedSpouse.groupBucket
+          : 1
+        : matchedSpouse
+          ? matchedSpouse.idx
+          : 99;
+      const originX = hasDualFocusBridges
+        ? matchedSpouse
+          ? matchedSpouse.originX
+          : focusBloodX
+        : focusDescent.x;
+
       return {
+        origIdx,
         childNode,
         childSpouses,
         childUnitW: size.w,
@@ -1460,27 +1839,63 @@ export function computeTree5Layout(
         chipLabel,
         chipW,
         clusterW,
+        matchedSpouse,
+        groupBucket,
+        originX,
       };
     });
+
+    // When Focus has >= 2 spouses, group children cleanly by their other parent left-to-right
+    // so split descent lines never cross and biological parentage is unmistakable.
+    const childSpecs = focusHasMultiSpouses
+      ? [...rawChildSpecs].sort((a, b) =>
+          a.groupBucket !== b.groupBucket
+            ? a.groupBucket - b.groupBucket
+            : a.origIdx - b.origIdx
+        )
+      : rawChildSpecs;
 
     const totalChildrenRowW =
       childSpecs.reduce((sum, s) => sum + s.clusterW, 0) +
       Math.max(0, childSpecs.length - 1) * dim.childClusterGapX;
 
     let cursorX = focusDescent.x - totalChildrenRowW / 2;
-    const childTargets: Array<{ id: string; x: number; y: number; isHighlight?: boolean }> =
-      [];
 
     const focusBottomY =
       focusUnit.y + focusUnit.h + (focusUnit.showCeremonialFrame ? 7 : 0);
     const childRailY = Math.round(focusBottomY + (cy - focusBottomY) * 0.5);
 
+    const distinctBuckets = new Set(childSpecs.map((s) => s.groupBucket));
+    const useStaggeredRails = hasDualFocusBridges && distinctBuckets.size > 1;
+    const getRailYForBucket = (bucket: number): number => {
+      if (!useStaggeredRails) return childRailY;
+      if (bucket === 0) return childRailY - 4;
+      if (bucket === 2) return childRailY + 4;
+      return childRailY;
+    };
+
+    const groupedTargets = new Map<
+      number,
+      {
+        originX: number;
+        railY: number;
+        targets: Array<{ id: string; x: number; y: number; isHighlight?: boolean }>;
+      }
+    >();
+
     for (const spec of childSpecs) {
       const clusterCenterX = cursorX + spec.clusterW / 2;
       const childX = clusterCenterX - spec.childUnitW / 2;
 
-      const childRole =
+      const baseChildRole =
         spec.childNode.member.gender === 'female' ? 'Con gái' : 'Con trai';
+      const childRole =
+        focusHasMultiSpouses && spec.matchedSpouse
+          ? dim.isCircle
+            ? `${baseChildRole} ${toCircledNumber(spec.matchedSpouse.displayIndex)}`
+            : `${baseChildRole} · ${toCircledNumber(spec.matchedSpouse.displayIndex)} ${spec.matchedSpouse.shortName}`
+          : baseChildRole;
+
       const childUnit = createStandardUnit({
         id: `child-${spec.childNode.member.id}`,
         tier: 1,
@@ -1496,8 +1911,19 @@ export function computeTree5Layout(
       registerUnit(childUnit);
 
       const childTopX = childUnit.primary.x + childUnit.primary.w / 2;
-      const childTopY = childUnit.primary.y;
-      childTargets.push({
+      const childTopY = getUnitTopAnchorY(childUnit, dim);
+      const bucketKey = hasDualFocusBridges ? spec.groupBucket : 0;
+      const bucketRailY = getRailYForBucket(bucketKey);
+      let groupEntry = groupedTargets.get(bucketKey);
+      if (!groupEntry) {
+        groupEntry = {
+          originX: spec.originX,
+          railY: bucketRailY,
+          targets: [],
+        };
+        groupedTargets.set(bucketKey, groupEntry);
+      }
+      groupEntry.targets.push({
         id: childUnit.id,
         x: childTopX,
         y: childTopY,
@@ -1505,11 +1931,11 @@ export function computeTree5Layout(
       });
 
       const focusToChildPath = buildOrthogonalPath(
-        focusDescent.x,
+        spec.originX,
         focusBottomY,
         childTopX,
         childTopY,
-        childRailY
+        bucketRailY
       );
       selectionPaths[childUnit.id] = [focusToChildPath];
       selectionUnitIds[childUnit.id] = [focusUnit.id, childUnit.id];
@@ -1524,7 +1950,7 @@ export function computeTree5Layout(
         const chipH = 22;
         const chipX = childDescent.x - spec.chipW / 2;
         const chipY = childUnit.y + childUnit.h + 7;
-        const chipConnectorPath = `M ${fmt(childDescent.x)} ${fmt(childUnit.y + childUnit.h)} L ${fmt(childDescent.x)} ${fmt(chipY)}`;
+        const chipConnectorPath = `M ${fmt(childDescent.x)} ${fmt(childDescent.y)} L ${fmt(childDescent.x)} ${fmt(chipY)}`;
         chips.push({
           id: `chip-gc-${spec.childNode.member.id}`,
           kind: 'child_grandchildren',
@@ -1546,11 +1972,12 @@ export function computeTree5Layout(
           const stemStartY = chipY + chipH;
 
           if (spec.useVerticalStack) {
-            // Compact vertical indented branch stack (├ / └) directly below this Child!
+            // Compact vertical indented branch stack directly below this Child — 1 continuous seamless spine!
             const blockLeft = clusterCenterX - spec.gcBlockW / 2;
             const spineX = blockLeft + 4;
             const cardLeftX = blockLeft + dim.gcStackIndentX;
-            const stackStartY = Math.max(gcy, stemStartY + 14);
+            const stackStartY = Math.max(gcy, stemStartY + 18);
+            const elbowY = stemStartY + 10;
             const cardMidYs: number[] = [];
 
             spec.visibleGcList.forEach((gc, idx) => {
@@ -1574,32 +2001,19 @@ export function computeTree5Layout(
               const midY = cardY + dim.gcStackCardH / 2;
               cardMidYs.push(midY);
 
-              // Continuous highlight path from Focus -> Child -> Chip -> Vertical Spine -> this Grandchild!
-              const elbowY = stemStartY + 8;
-              const entryPath = buildOrthogonalPath(
+              // Continuous single-stroke highlight path from Focus -> Child -> Chip -> Smooth Spine -> this Grandchild
+              const gcHighlightSpine = buildGrandchildSpinePath(
                 childDescent.x,
                 stemStartY,
                 spineX,
-                elbowY + 6,
-                elbowY,
-                5
+                cardLeftX,
+                midY,
+                elbowY
               );
-              const cornerR = Math.min(
-                6,
-                (cardLeftX - spineX) / 2,
-                Math.max(2, midY - (elbowY + 5))
-              );
-              const spineToCardPath = [
-                `M ${fmt(spineX)} ${fmt(elbowY + 5)}`,
-                `L ${fmt(spineX)} ${fmt(midY - cornerR)}`,
-                `Q ${fmt(spineX)} ${fmt(midY)} ${fmt(spineX + cornerR)} ${fmt(midY)}`,
-                `L ${fmt(cardLeftX)} ${fmt(midY)}`,
-              ].join(' ');
               selectionPaths[gcUnit.id] = [
                 focusToChildPath,
                 chipConnectorPath,
-                entryPath,
-                spineToCardPath,
+                gcHighlightSpine,
               ];
               selectionUnitIds[gcUnit.id] = [focusUnit.id, childUnit.id, gcUnit.id];
             });
@@ -1616,10 +2030,10 @@ export function computeTree5Layout(
               )
             );
           } else {
-            // Single grandchild: clean centered straight vertical drop!
+            // Single grandchild: ruler-straight vertical drop aligned directly on childDescent.x -> avatar rim!
             const gc = spec.visibleGcList[0];
-            const gcX = clusterCenterX - dim.singleW / 2;
-            const gcY = Math.max(gcy, stemStartY + 12);
+            const gcX = childDescent.x - dim.singleW / 2;
+            const gcY = Math.max(gcy, stemStartY + 14);
             const gcUnit = createStandardUnit({
               id: `gc-${gc.id}`,
               tier: 2,
@@ -1632,12 +2046,14 @@ export function computeTree5Layout(
               dim,
             });
             registerUnit(gcUnit);
-            const railY = Math.round(stemStartY + (gcY - stemStartY) * 0.5);
+            const gcTopX = gcUnit.primary.x + gcUnit.primary.w / 2;
+            const gcTopY = getUnitTopAnchorY(gcUnit, dim);
+            const railY = Math.round(stemStartY + (gcTopY - stemStartY) * 0.5);
             const gcSinglePath = buildOrthogonalPath(
               childDescent.x,
               stemStartY,
-              gcUnit.primary.x + gcUnit.primary.w / 2,
-              gcUnit.primary.y,
+              gcTopX,
+              gcTopY,
               railY
             );
             edges.push(
@@ -1649,8 +2065,8 @@ export function computeTree5Layout(
                 [
                   {
                     id: gcUnit.id,
-                    x: gcUnit.primary.x + gcUnit.primary.w / 2,
-                    y: gcUnit.primary.y,
+                    x: gcTopX,
+                    y: gcTopY,
                   },
                 ],
                 gcEdgeKind
@@ -1669,17 +2085,21 @@ export function computeTree5Layout(
       cursorX += spec.clusterW + dim.childClusterGapX;
     }
 
-    // Edge: Focus -> Children
-    edges.push(
-      ...buildBracketFanEdges(
-        'edge-focus-children',
-        focusDescent.x,
-        focusBottomY,
-        childRailY,
-        childTargets,
-        'descendant'
-      )
-    );
+    // Edge: Focus (or each Focus marriage bridge) -> Children
+    for (const [bucketKey, group] of groupedTargets.entries()) {
+      edges.push(
+        ...buildBracketFanEdges(
+          hasDualFocusBridges
+            ? `edge-focus-children-g${bucketKey}`
+            : 'edge-focus-children',
+          group.originX,
+          focusBottomY,
+          group.railY,
+          group.targets,
+          'descendant'
+        )
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------

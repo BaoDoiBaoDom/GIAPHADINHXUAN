@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { Member } from '../types/genealogy';
-import { buildTree5 } from './genealogy';
+import type { Marriage, Member } from '../types/genealogy';
+import { buildTree5, resolveTreeSpouses } from './genealogy';
 import {
   buildRelationSubtreePlan,
   collapseRootDownOneGeneration,
@@ -414,7 +414,7 @@ test('expandRootUpOneGeneration & collapseRootDownOneGeneration move 2-way while
   assert.equal(down.nextMaxDepth, 4);
 });
 
-test('Unified fused couple card has zero gap & compact circular pairs align along generation axis', () => {
+test('Unified fused couple card has zero gap & compact circular couple uses unified overlapping badge geometry in both orientations', () => {
   const members: Member[] = [
     makeMember({ id: 'DAD', fullName: 'Đinh Xuân Cha', birthYear: 1950 }),
     makeMember({ id: 'MOM', fullName: 'Nguyễn Thị Mẹ', gender: 'female', spouseIds: ['DAD'] }),
@@ -438,7 +438,7 @@ test('Unified fused couple card has zero gap & compact circular pairs align alon
   assert.equal(dadFused.spouseY, dadFused.primaryY + dadFused.primaryH);
   assert.equal(dadFused.boxH, dadFused.primaryH + dadFused.spouseH);
 
-  // Compact circular horizontal -> spouse sits right along horizontal generation axis (zero extra height!)
+  // Compact circular horizontal -> unified overlapping companion badge (zero horizontal width bloat!)
   const circH = computeTreeV2Layout({
     members,
     marriages,
@@ -447,10 +447,21 @@ test('Unified fused couple card has zero gap & compact circular pairs align alon
     compact: true,
     showSpouses: true,
   });
-  assert.equal(circH.nodeById['DAD'].boxH, TREE_V2_CFG.COMPACT.PRIMARY_H);
-  assert.ok(circH.nodeById['DAD'].spouseX >= circH.nodeById['DAD'].primaryX + circH.nodeById['DAD'].primaryW);
+  assert.equal(circH.nodeById['DAD'].boxW, TREE_V2_CFG.COMPACT.PRIMARY_W);
+  assert.equal(
+    circH.nodeById['DAD'].boxH,
+    TREE_V2_CFG.COMPACT.PRIMARY_H + TREE_V2_CFG.COMPACT.STACKED_SPOUSE_H
+  );
+  // Horizontal compact incoming edge lands flush on child circle left rim (cx - 21)
+  const sonH = circH.nodeById['SON'];
+  const edgeH = circH.edges.find((e) => e.id === 'DAD->SON');
+  assert.ok(edgeH, 'Expected DAD->SON edge in horizontal compact layout');
+  assert.ok(
+    edgeH.pathD.endsWith(`${(sonH.x + sonH.boxW / 2 - 21).toFixed(1)} ${(sonH.y + 23).toFixed(1)}`),
+    `Expected flush horizontal rim entry, got ${edgeH.pathD}`
+  );
 
-  // Compact circular vertical -> spouse sits below along vertical generation axis (zero extra width!)
+  // Compact circular vertical -> same unified badge height (~86px vs old 114px) & flush top rim entry
   const circV = computeTreeV2Layout({
     members,
     marriages,
@@ -460,7 +471,94 @@ test('Unified fused couple card has zero gap & compact circular pairs align alon
     showSpouses: true,
   });
   assert.equal(circV.nodeById['DAD'].boxW, TREE_V2_CFG.COMPACT.PRIMARY_W);
-  assert.equal(circV.nodeById['DAD'].spouseY, circV.nodeById['DAD'].primaryY + circV.nodeById['DAD'].primaryH);
+  assert.equal(
+    circV.nodeById['DAD'].boxH,
+    TREE_V2_CFG.COMPACT.PRIMARY_H + TREE_V2_CFG.COMPACT.STACKED_SPOUSE_H
+  );
+  const sonV = circV.nodeById['SON'];
+  const edgeV = circV.edges.find((e) => e.id === 'DAD->SON');
+  assert.ok(edgeV, 'Expected DAD->SON edge in vertical compact layout');
+  assert.ok(
+    edgeV.pathD.endsWith(`${(sonV.x + sonV.boxW / 2).toFixed(1)} ${(sonV.y + 2).toFixed(1)}`),
+    `Expected flush vertical top rim entry, got ${edgeV.pathD}`
+  );
 });
+
+test('resolveTreeSpouses prioritizes active over divorced, hides childless divorced by default, and preserves divorced with shared children', () => {
+  const members: Member[] = [
+    makeMember({ id: 'H', fullName: 'Đinh Xuân Minh', spouseIds: ['W_DIV_NO_KID', 'W_DIV_KID', 'W_CUR'] }),
+    makeMember({ id: 'W_DIV_NO_KID', fullName: 'Trần Thị Một', gender: 'female', spouseIds: ['H'] }),
+    makeMember({ id: 'W_DIV_KID', fullName: 'Lê Thị Hai', gender: 'female', spouseIds: ['H'] }),
+    makeMember({ id: 'W_CUR', fullName: 'Phạm Thị Ba', gender: 'female', spouseIds: ['H'] }),
+    makeMember({ id: 'KID', fullName: 'Đinh Xuân Con', fatherId: 'H', motherId: 'W_DIV_KID', birthYear: 2010 }),
+  ];
+  const marriages: Marriage[] = [
+    { id: 'm1', husbandId: 'H', wifeId: 'W_DIV_NO_KID', status: 'divorced', order: 1, visibility: 'public' },
+    { id: 'm2', husbandId: 'H', wifeId: 'W_DIV_KID', status: 'divorced', order: 2, visibility: 'public' },
+    { id: 'm3', husbandId: 'H', wifeId: 'W_CUR', status: 'married', order: 3, visibility: 'public' },
+  ];
+
+  // Default (showDivorced = false): W_CUR first (active), W_DIV_KID kept (has shared child), W_DIV_NO_KID hidden
+  const defaultSpouses = resolveTreeSpouses(members[0], members, marriages, { showDivorced: false });
+  assert.deepEqual(
+    defaultSpouses.map((s) => s.spouse.id),
+    ['W_CUR', 'W_DIV_KID']
+  );
+  assert.equal(defaultSpouses[0].isDivorced, false);
+  assert.equal(defaultSpouses[1].isDivorced, true);
+  assert.equal(defaultSpouses[1].hasSharedChildren, true);
+
+  // With showDivorced = true: all 3 shown, active still prioritized first
+  const allSpouses = resolveTreeSpouses(members[0], members, marriages, { showDivorced: true });
+  assert.deepEqual(
+    allSpouses.map((s) => s.spouse.id),
+    ['W_CUR', 'W_DIV_NO_KID', 'W_DIV_KID']
+  );
+});
+
+test('TreeV2 multi-spouse full card stacks both wives and groups/tags children by mother (Ông Ngậu -> Bà Ý ① & Bà Ẩn ② -> Xuân Chơu)', () => {
+  const members: Member[] = [
+    makeMember({ id: 'NGAU', fullName: 'Đinh Xuân Ngậu', birthYear: 1867, spouseIds: ['Y', 'AN'] }),
+    makeMember({ id: 'Y', fullName: 'Hoàng Thị Ý', gender: 'female', spouseIds: ['NGAU'] }),
+    makeMember({ id: 'AN', fullName: 'Nguyễn Thị Ẩn', gender: 'female', spouseIds: ['NGAU'] }),
+    makeMember({ id: 'CHOU', fullName: 'Đinh Xuân Chơu', fatherId: 'NGAU', motherId: 'AN', birthYear: 1919 }),
+    makeMember({ id: 'VUONG', fullName: 'Đinh Xuân Vượng', fatherId: 'NGAU', motherId: 'Y', birthYear: 1911 }),
+  ];
+  const marriages: Marriage[] = [
+    { id: 'm1', husbandId: 'NGAU', wifeId: 'Y', status: 'married', order: 1, visibility: 'public' },
+    { id: 'm2', husbandId: 'NGAU', wifeId: 'AN', status: 'married', order: 2, visibility: 'public' },
+  ];
+
+  const layout = computeTreeV2Layout({
+    members,
+    marriages,
+    rootId: 'NGAU',
+    orientation: 'vertical',
+    compact: false,
+    compactCouple: true,
+    showSpouses: true,
+  });
+
+  const ngauNode = layout.nodeById['NGAU'];
+  assert.equal(ngauNode.spouseEntries.length, 2);
+  assert.equal(ngauNode.spouseEntries[0].spouse.id, 'Y');
+  assert.equal(ngauNode.spouseEntries[1].spouse.id, 'AN');
+  // Full card grows cleanly to accommodate 2 stacked spouse strips
+  assert.equal(
+    ngauNode.boxH,
+    ngauNode.primaryH + 2 * TREE_V2_CFG.NORMAL.STACKED_SPOUSE_H
+  );
+
+  // Children carry accurate biological mother attribution & grouped order (Bà Ý ① first, Bà Ẩn ② second)
+  const vuongNode = layout.nodeById['VUONG'];
+  const chouNode = layout.nodeById['CHOU'];
+  assert.equal(vuongNode.parentSpouseIndex, 1);
+  assert.equal(vuongNode.parentSpouseName, 'Thị Ý');
+  assert.equal(chouNode.parentSpouseIndex, 2);
+  assert.equal(chouNode.parentSpouseName, 'Thị Ẩn');
+  assert.ok(vuongNode.x < chouNode.x, 'Children of wife ① should group to the left of children of wife ②');
+});
+
+
 
 

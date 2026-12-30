@@ -276,8 +276,8 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
 
   // ==================== V1 DATA & VECTOR HOURGLASS LAYOUT ====================
   const tree5 = useMemo(
-    () => buildTree5(focusId, members, marriages),
-    [focusId, members, marriages]
+    () => buildTree5(focusId, members, marriages, { showDivorced: prefs.showDivorced }),
+    [focusId, members, marriages, prefs.showDivorced]
   );
 
   // Choice 2A Smart Defaults whenever Focus person changes:
@@ -427,6 +427,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
         rootId: v2RootId,
         orientation: prefs.orientation,
         showSpouses: prefs.showSpouses,
+        showDivorced: prefs.showDivorced,
         patrilinealOnly: prefs.patrilinealOnly,
         compact: effectiveV2Compact,
         compactCouple: prefs.compactCouple,
@@ -442,6 +443,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
       v2RootId,
       prefs.orientation,
       prefs.showSpouses,
+      prefs.showDivorced,
       prefs.patrilinealOnly,
       effectiveV2Compact,
       prefs.compactCouple,
@@ -757,64 +759,53 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
     mode === 'v1'
       ? Number(prefs.theme === 'classic-gold') +
         Number(!v1ShowSpouses) +
+        Number(prefs.showDivorced) +
         Number(hasMaternalBranchDataV1 && !v1ShowMaternalSide) +
         Number(v1ShowPaternalAU) +
         Number(v1ShowMaternalAU)
       : Number(prefs.theme === 'classic-gold') +
         Number(prefs.orientation === 'vertical') +
         Number(prefs.patrilinealOnly) +
-        Number(!prefs.showSpouses);
+        Number(!prefs.showSpouses) +
+        Number(prefs.showDivorced);
 
   /* ==================== RENDER ==================== */
   return (
-    <div className="relative w-full min-w-0 max-w-full overflow-x-clip space-y-2 sm:space-y-2.5">
-      {/* ==================== ZONE 1 & 2: ULTRA-SLIM UNIFIED HEADER + SINGLE-ROW PRIMARY BAR ==================== */}
-      <div className="bg-white rounded-2xl border border-[#E7E2D8] shadow-xs p-2 sm:p-2.5 space-y-1.5">
-        {/* Row 1: Mode Switcher (Phả đồ toàn họ | Cây 5 đời Nội – Ngoại) */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="grid grid-cols-2 sm:inline-flex items-center rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-0.5 w-full sm:w-auto">
-              <button
-                type="button"
-                data-testid="tree-mode-v2-btn"
-                onClick={() => handleSwitchMode('v2')}
-                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  mode === 'v2'
-                    ? 'bg-emerald-950 text-white shadow-xs'
-                    : 'text-stone-700 hover:text-stone-950'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Phả đồ toàn họ</span>
-              </button>
-              <button
-                type="button"
-                data-testid="tree-mode-v1-btn"
-                onClick={() => handleSwitchMode('v1')}
-                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  mode === 'v1'
-                    ? 'bg-emerald-950 text-white shadow-xs'
-                    : 'text-stone-700 hover:text-stone-950'
-                }`}
-              >
-                <GitBranch className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Cây 5 đời</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Compact desktop context hint (hidden on mobile to save screen height) */}
-          <p className="hidden md:block text-xs text-stone-500 truncate">
-            {mode === 'v1'
-              ? 'Sơ đồ 5 đời song hệ Nội – Ngoại · Chạm thẻ để xem hồ sơ hoặc đổi trung tâm'
-              : relationPlan
-                ? `Đang xem Cây Quan Hệ: ${relationPlan.personA.fullName} ↔ ${relationPlan.personB.fullName}`
-                : 'Phả đồ Vector toàn dòng họ · Mở nhánh theo nhu cầu, phân tích xưng hô & in khổ lớn'}
-          </p>
+    <div className="relative flex-1 w-full min-w-0 max-w-full overflow-x-clip flex flex-col gap-1.5 sm:gap-2">
+      {/* ==================== ULTRA-SLIM UNIFIED SINGLE-ROW HEADER BAR (DESKTOP) / COMPACT 2-ROW (MOBILE) ==================== */}
+      <div className="shrink-0 bg-white rounded-xl sm:rounded-2xl border border-[#E7E2D8] shadow-xs p-1.5 sm:px-2.5 sm:py-1.5 flex flex-col lg:flex-row lg:items-center gap-1.5 sm:gap-2">
+        {/* Mode Switcher (Phả đồ toàn họ | Cây 5 đời) */}
+        <div className="grid grid-cols-2 sm:inline-flex items-center rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-0.5 w-full sm:w-auto shrink-0">
+          <button
+            type="button"
+            data-testid="tree-mode-v2-btn"
+            onClick={() => handleSwitchMode('v2')}
+            className={`min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              mode === 'v2'
+                ? 'bg-emerald-950 text-white shadow-xs'
+                : 'text-stone-700 hover:text-stone-950'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Phả đồ toàn họ</span>
+          </button>
+          <button
+            type="button"
+            data-testid="tree-mode-v1-btn"
+            onClick={() => handleSwitchMode('v1')}
+            className={`min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              mode === 'v1'
+                ? 'bg-emerald-950 text-white shadow-xs'
+                : 'text-stone-700 hover:text-stone-950'
+            }`}
+          >
+            <GitBranch className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Cây 5 đời</span>
+          </button>
         </div>
 
-        {/* Row 2: Single-Row Primary Bar (Smart Member Picker + Minimal Contextual Actions + Partitioned Controls Trigger) */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        {/* Search Picker + Minimal Contextual Actions + Partitioned Controls Trigger */}
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
           {/* Smart Searchable Member Picker */}
           <div className="relative flex-1 min-w-0">
             <Search
@@ -840,7 +831,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                     : 'Tìm & tô sáng thành viên trên phả đồ...'
               }
               aria-label="Tìm thành viên trên cây gia phả"
-              className="w-full min-h-[36px] pl-9 pr-8 rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] text-xs sm:text-sm text-stone-900 placeholder:text-stone-500 focus:bg-white focus:border-emerald-800 focus:outline-none transition-colors"
+              className="w-full min-h-[34px] sm:min-h-[36px] pl-9 pr-8 rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] text-xs sm:text-sm text-stone-900 placeholder:text-stone-500 focus:bg-white focus:border-emerald-800 focus:outline-none transition-colors"
             />
             {memberSearch && (
               <button
@@ -882,7 +873,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
             )}
           </div>
 
-          {/* Primary Contextual Quick Action (Max 1-2 ultra-clean buttons on mobile!) */}
+          {/* Primary Contextual Quick Action */}
           {mode === 'v1' ? (
             <>
               {/* Desktop quick 2-way Card Style Switch (Icon tròn | Thẻ đầy đủ) */}
@@ -894,7 +885,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                     v1ManualCompactRef.current = true;
                     setV1Compact(true);
                   }}
-                  className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                     v1Compact
                       ? 'bg-emerald-950 text-white shadow-xs'
                       : 'text-stone-600 hover:text-stone-900'
@@ -909,7 +900,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                     v1ManualCompactRef.current = true;
                     setV1Compact(false);
                   }}
-                  className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     !v1Compact
                       ? 'bg-emerald-950 text-white shadow-xs'
                       : 'text-stone-600 hover:text-stone-900'
@@ -928,7 +919,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                   setCompareBarOpen((v) => !v);
                   if (!compareAId) setCompareAId(focusId);
                 }}
-                className={`shrink-0 min-h-[40px] px-2.5 sm:px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                className={`shrink-0 min-h-[34px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                   compareBarOpen || relationPlan
                     ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
                     : 'bg-amber-50/80 text-amber-950 border-amber-300 hover:bg-amber-100'
@@ -948,7 +939,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                   setV2MobileAutoCompact(next);
                   setPrefs((p) => ({ ...p, compact: next }));
                 }}
-                className={`hidden lg:inline-flex shrink-0 min-h-[40px] px-3 rounded-xl border text-xs font-semibold items-center gap-1.5 cursor-pointer transition-colors ${
+                className={`hidden lg:inline-flex shrink-0 min-h-[36px] px-3 rounded-xl border text-xs font-semibold items-center gap-1.5 cursor-pointer transition-colors ${
                   effectiveV2Compact
                     ? 'bg-emerald-950 text-white border-emerald-950'
                     : 'bg-white text-stone-700 border-[#E7E2D8] hover:bg-[#FAF8F4]'
@@ -962,7 +953,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                 type="button"
                 data-testid="treev2-print-studio-btn"
                 onClick={() => setShowPrintStudio(true)}
-                className="hidden lg:inline-flex shrink-0 min-h-[40px] px-3 rounded-xl bg-emerald-950 hover:bg-emerald-900 text-white text-xs font-semibold items-center gap-1.5 shadow-xs cursor-pointer"
+                className="hidden lg:inline-flex shrink-0 min-h-[36px] px-3 rounded-xl bg-emerald-950 hover:bg-emerald-900 text-white text-xs font-semibold items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>In khổ lớn</span>
@@ -976,7 +967,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
             data-testid="tree-controls-toggle"
             onClick={() => setControlsOpen((v) => !v)}
             aria-expanded={controlsOpen}
-            className={`shrink-0 min-h-[36px] px-2.5 sm:px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+            className={`shrink-0 min-h-[34px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               controlsOpen
                 ? 'bg-emerald-950 text-white border-emerald-950'
                 : 'bg-white text-stone-800 border-[#E7E2D8] hover:bg-[#FAF8F4]'
@@ -991,10 +982,11 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
             )}
           </button>
         </div>
+      </div>
 
-        {/* Inline 2-Person Relation Analyzer Bar (V2/V3 Mode) */}
-        {mode === 'v2' && compareBarOpen && (
-          <div className="pt-2 border-t border-[#EFECE4] grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr_auto] gap-2 items-center">
+      {/* Inline 2-Person Relation Analyzer Bar (V2/V3 Mode) */}
+      {mode === 'v2' && compareBarOpen && (
+        <div className="shrink-0 bg-white rounded-xl sm:rounded-2xl border border-[#E7E2D8] shadow-xs p-2 grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr_auto] gap-2 items-center">
             {/* Person A Picker */}
             <div className="relative">
               <input
@@ -1137,7 +1129,6 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
             </div>
           </div>
         )}
-      </div>
 
       {/* ==================== UNIFIED FLOATING POPOVER (DESKTOP) / BOTTOM SHEET (MOBILE) ==================== */}
       {controlsOpen && (
@@ -1147,7 +1138,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
             if (e.target === e.currentTarget) setControlsOpen(false);
           }}
         >
-          <div className="w-full max-h-[82dvh] overflow-y-auto bg-white rounded-t-3xl border border-[#E7E2D8] shadow-xl p-4 animate-in fade-in slide-in-from-bottom-4 duration-150 sm:pointer-events-auto sm:fixed sm:top-[132px] sm:right-6 sm:w-[336px] sm:max-h-[calc(100dvh-156px)] sm:rounded-2xl sm:p-3.5 sm:shadow-2xl sm:border-[#DDD6C7]">
+          <div className="w-full max-h-[82dvh] overflow-y-auto bg-white rounded-t-3xl border border-[#E7E2D8] shadow-xl p-4 animate-in fade-in slide-in-from-bottom-4 duration-150 sm:pointer-events-auto sm:fixed sm:top-[112px] sm:right-5 sm:w-[336px] sm:max-h-[calc(100dvh-132px)] sm:rounded-2xl sm:p-3.5 sm:shadow-2xl sm:border-[#DDD6C7]">
             {/* Drag affordance on mobile */}
             <div className="w-10 h-1 rounded-full bg-stone-300 mx-auto mb-2.5 sm:hidden" aria-hidden="true" />
 
@@ -1222,6 +1213,22 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                         className="w-3.5 h-3.5 accent-emerald-900 rounded"
                       />
                     </label>
+                    {v1ShowSpouses && (
+                      <label className="flex items-center justify-between py-2 cursor-pointer gap-2">
+                        <span className="font-medium text-stone-700 leading-tight">
+                          Hiện hôn nhân cũ (đã ly hôn)
+                        </span>
+                        <input
+                          type="checkbox"
+                          data-testid="v1-show-divorced-toggle"
+                          checked={prefs.showDivorced}
+                          onChange={(e) =>
+                            setPrefs((p) => ({ ...p, showDivorced: e.target.checked }))
+                          }
+                          className="w-3.5 h-3.5 accent-emerald-900 rounded shrink-0"
+                        />
+                      </label>
+                    )}
                     {hasMaternalBranchDataV1 && (
                       <label className="flex items-center justify-between py-2 cursor-pointer">
                         <span className="font-medium text-stone-800">Hiện Bên ngoại (Ông Bà ngoại)</span>
@@ -1455,6 +1462,22 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                         className="w-3.5 h-3.5 accent-emerald-900 rounded"
                       />
                     </label>
+                    {prefs.showSpouses && (
+                      <label className="flex items-center justify-between py-2 cursor-pointer gap-2">
+                        <span className="font-medium text-stone-700 leading-tight">
+                          Hiện hôn nhân cũ (đã ly hôn)
+                        </span>
+                        <input
+                          type="checkbox"
+                          data-testid="v2-show-divorced-toggle"
+                          checked={prefs.showDivorced}
+                          onChange={(e) =>
+                            setPrefs((p) => ({ ...p, showDivorced: e.target.checked }))
+                          }
+                          className="w-3.5 h-3.5 accent-emerald-900 rounded shrink-0"
+                        />
+                      </label>
+                    )}
                     <label className="flex items-center justify-between py-2 cursor-pointer">
                       <span className="font-medium text-stone-800">Chỉ phụ hệ (Nam ĐX)</span>
                       <input
@@ -1787,6 +1810,11 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                 orientation: p.orientation === 'horizontal' ? 'vertical' : 'horizontal',
               }))
             }
+            onToggleCompact={() => {
+              const nextCompact = !effectiveV2Compact;
+              setV2MobileAutoCompact(false);
+              setPrefs((p) => ({ ...p, compact: nextCompact }));
+            }}
             onRootUpOneLevel={handleRootUpOneLevel}
             onRootDownOneLevel={handleRootDownOneLevel}
             onToggleSmartCollapse={handleToggleV2SmartCollapse}

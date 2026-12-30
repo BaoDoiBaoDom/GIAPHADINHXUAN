@@ -3,10 +3,11 @@ import type {
   LineageInfo,
   Marriage,
   Member,
+  ResolvedTreeSpouse,
   Tree5ChildNode,
   Tree5Model,
 } from '../types/genealogy';
-import { getActiveMembers, getChildren, getSpouses } from './genealogy';
+import { getActiveMembers, getChildren, getSpouses, resolveTreeSpouses } from './genealogy';
 import { analyzeKinshipV6 } from './kinship';
 
 export type TreeV2Orientation = 'vertical' | 'horizontal';
@@ -18,6 +19,7 @@ export const TREE_V2_PREFS_KEY = 'gp_dinhxuan_treev2_prefs_v62';
 export interface TreeV2Prefs {
   orientation: TreeV2Orientation;
   showSpouses: boolean;
+  showDivorced: boolean;
   patrilinealOnly: boolean;
   compact: boolean;
   theme: TreeV2Theme;
@@ -29,6 +31,7 @@ export interface TreeV2Prefs {
 export const DEFAULT_TREE_V2_PREFS: TreeV2Prefs = {
   orientation: 'horizontal',
   showSpouses: true,
+  showDivorced: false,
   patrilinealOnly: false,
   compact: false,
   theme: 'light',
@@ -58,16 +61,16 @@ export const TREE_V2_CFG = {
     SIB_GAP_H: 14,
   },
   COMPACT: {
-    PRIMARY_W: 78,
-    PRIMARY_H: 72,
-    SPOUSE_W: 52,
-    SPOUSE_H: 72,
-    STACKED_SPOUSE_H: 42,
+    PRIMARY_W: 94,
+    PRIMARY_H: 70,
+    SPOUSE_W: 94,
+    SPOUSE_H: 16,
+    STACKED_SPOUSE_H: 16,
     COUPLE_GAP: 0,
-    LEVEL_GAP_V: 46,
+    LEVEL_GAP_V: 50,
     SIB_GAP_V: 12,
-    LEVEL_GAP_H: 54,
-    SIB_GAP_H: 10,
+    LEVEL_GAP_H: 42,
+    SIB_GAP_H: 12,
   },
 } as const;
 
@@ -79,8 +82,13 @@ export interface TreeV2LayoutNode {
   parentId: string | null;
   spouse: Member | null;
   spouseLineage?: LineageInfo;
+  spouseEntries: ResolvedTreeSpouse[];
   extraSpousesCount: number;
   allSpouses: Member[];
+  /** 1-based spouse index of this child's other parent when rendered parent has >= 2 spouses */
+  parentSpouseIndex?: number;
+  parentSpouseName?: string;
+  parentSpouseFullName?: string;
   totalChildrenCount: number;
   totalDescendantCount: number;
   visibleChildrenCount: number;
@@ -136,6 +144,7 @@ export interface TreeV2LayoutOptions {
   orientation: TreeV2Orientation;
   maxDepth?: number;
   showSpouses?: boolean;
+  showDivorced?: boolean;
   patrilinealOnly?: boolean;
   compact?: boolean;
   compactCouple?: boolean;
@@ -155,6 +164,7 @@ export function loadTreeV2Prefs(): TreeV2Prefs {
     return {
       orientation: parsed.orientation === 'vertical' ? 'vertical' : 'horizontal',
       showSpouses: typeof parsed.showSpouses === 'boolean' ? parsed.showSpouses : true,
+      showDivorced: typeof parsed.showDivorced === 'boolean' ? parsed.showDivorced : false,
       patrilinealOnly:
         typeof parsed.patrilinealOnly === 'boolean' ? parsed.patrilinealOnly : false,
       compact: typeof parsed.compact === 'boolean' ? parsed.compact : false,
@@ -341,8 +351,12 @@ interface InternalTreeNode {
   depth: number;
   parentId: string | null;
   spouse: Member | null;
+  spouseEntries: ResolvedTreeSpouse[];
   extraSpousesCount: number;
   allSpouses: Member[];
+  parentSpouseIndex?: number;
+  parentSpouseName?: string;
+  parentSpouseFullName?: string;
   totalChildrenCount: number;
   totalDescendantCount: number;
   hiddenByPatrilineal: boolean;
@@ -430,6 +444,7 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
     orientation,
     maxDepth = TREE_V2_CFG.DEFAULT_DEPTH_NORMAL,
     showSpouses = true,
+    showDivorced = false,
     patrilinealOnly = false,
     compact = false,
     compactCouple = false,
@@ -467,11 +482,18 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
   let truncated = false;
   let maxRenderedDepth = 0;
 
+  const getShortGivenName = (fullName: string): string => {
+    const parts = fullName.trim().split(/\s+/).filter(Boolean);
+    if (parts.length <= 2) return fullName.trim();
+    return parts.slice(-2).join(' ');
+  };
+
   const buildSubtree = (
     member: Member,
     depth: number,
     parentId: string | null,
-    ancestors: Set<string>
+    ancestors: Set<string>,
+    parentSpouseMeta?: { index: number; shortName: string; fullName: string }
   ): InternalTreeNode | null => {
     if (ancestors.has(member.id) || seenRenderedIds.has(member.id)) return null;
     if (nodeCount >= TREE_V2_CFG.MAX_RENDER_NODES) {
@@ -483,17 +505,43 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
     nodeCount += 1;
     if (depth > maxRenderedDepth) maxRenderedDepth = depth;
 
-    const allSpouses = getSpouses(member, active, marriages);
-    const primarySpouse = showSpouses && allSpouses.length > 0 ? allSpouses[0] : null;
-    const extraSpousesCount = showSpouses && allSpouses.length > 1 ? allSpouses.length - 1 : 0;
+    const spouseEntries = showSpouses
+      ? resolveTreeSpouses(member, active, marriages, { showDivorced })
+      : [];
+    const allSpouses = spouseEntries.map((e) => e.spouse);
+    const primarySpouse = allSpouses.length > 0 ? allSpouses[0] : null;
+    const extraSpousesCount = allSpouses.length > 1 ? allSpouses.length - 1 : 0;
 
-    // Also mark spouse as highlighted if either partner is in highlightSet
+    // Also mark couple as highlighted if primary OR any visible spouse is in highlightSet
     const isHighlighted =
-      highlightSet.has(member.id) || Boolean(primarySpouse && highlightSet.has(primarySpouse.id));
+      highlightSet.has(member.id) || allSpouses.some((sp) => highlightSet.has(sp.id));
 
-    const allKids = getChildren(member.id, active).filter(
+    const rawKids = getChildren(member.id, active).filter(
       (k) => !ancestors.has(k.id) && k.id !== member.id
     );
+
+    // When this member has 2+ visible spouses, group children cleanly by their other parent (mother/father)
+    const spouseEntryById = new Map(spouseEntries.map((e) => [e.spouse.id, e]));
+    const multiSpouseActive = spouseEntries.length >= 2;
+    const allKids = multiSpouseActive
+      ? rawKids
+          .map((kid, origIdx) => {
+            const otherParentId =
+              kid.fatherId === member.id
+                ? kid.motherId
+                : kid.motherId === member.id
+                  ? kid.fatherId
+                  : undefined;
+            const matched = otherParentId ? spouseEntryById.get(otherParentId) : undefined;
+            return { kid, origIdx, groupOrder: matched ? matched.displayIndex : 99, matched };
+          })
+          .sort((a, b) => a.groupOrder - b.groupOrder || a.origIdx - b.origIdx)
+      : rawKids.map((kid, origIdx) => ({
+          kid,
+          origIdx,
+          groupOrder: 99,
+          matched: undefined as ResolvedTreeSpouse | undefined,
+        }));
 
     const onHighlightLine = highlightSet.has(member.id);
     const stoppedByPatrilineal =
@@ -501,7 +549,7 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
 
     const explicitlyCollapsed = Boolean(collapsedMap[member.id]);
     const explicitlyExpanded = Boolean(expandedMap[member.id]);
-    const hasHighlightedDescendant = allKids.some((k) => highlightSet.has(k.id));
+    const hasHighlightedDescendant = allKids.some((entry) => highlightSet.has(entry.kid.id));
 
     let shouldExpandChildren = false;
     if (allKids.length > 0 && !stoppedByPatrilineal) {
@@ -520,20 +568,29 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
 
     const childNodes: InternalTreeNode[] = [];
     if (shouldExpandChildren) {
-      for (const kid of allKids) {
-        const sub = buildSubtree(kid, depth + 1, member.id, nextAncestors);
+      for (const entry of allKids) {
+        const kidMeta =
+          multiSpouseActive && entry.matched
+            ? {
+                index: entry.matched.displayIndex,
+                shortName: getShortGivenName(entry.matched.spouse.fullName),
+                fullName: entry.matched.spouse.fullName,
+              }
+            : undefined;
+        const sub = buildSubtree(entry.kid, depth + 1, member.id, nextAncestors, kidMeta);
         if (sub) childNodes.push(sub);
       }
     }
 
     // Couple geometry:
-    // - Compact (Circular): place spouse circle along the generation axis to avoid sibling bloat
-    //   (horizontal tree -> right side along X; vertical tree -> directly below along Y).
-    // - Normal (Card): fuse spouse directly into bottom strip of ONE unified card (0px gap)
+    // - Compact (Circular): unified overlapping companion-badge emblem for BOTH vertical & horizontal
+    //   (spouse mini-circle overlaps bottom-right of primary circle; 2-line stacked label underneath:
+    //   "Tên chính" + "& Tên vợ/chồng"). Saves ~25-30% space and eliminates vertical child-confusion.
+    // - Normal (Card): fuse ALL visible spouses (up to 4 strips) directly into bottom bands of ONE unified card
     //   in horizontal mode or whenever compactCouple is true.
     const useStackedCouple = Boolean(primarySpouse)
       ? compact
-        ? orientation === 'vertical'
+        ? true
         : orientation === 'horizontal' || compactCouple
       : false;
 
@@ -544,20 +601,14 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
 
     if (primarySpouse) {
       if (compact) {
-        if (orientation === 'horizontal') {
-          spouseW = dims.SPOUSE_W;
-          spouseH = dims.PRIMARY_H;
-          boxW = dims.PRIMARY_W + spouseW;
-          boxH = dims.PRIMARY_H;
-        } else {
-          spouseW = dims.PRIMARY_W;
-          spouseH = dims.STACKED_SPOUSE_H;
-          boxW = dims.PRIMARY_W;
-          boxH = dims.PRIMARY_H + spouseH;
-        }
-      } else if (useStackedCouple) {
         spouseW = dims.PRIMARY_W;
         spouseH = dims.STACKED_SPOUSE_H;
+        boxW = dims.PRIMARY_W;
+        boxH = dims.PRIMARY_H + spouseH;
+      } else if (useStackedCouple) {
+        const visibleStripCount = Math.min(spouseEntries.length, 4);
+        spouseW = dims.PRIMARY_W;
+        spouseH = dims.STACKED_SPOUSE_H * visibleStripCount;
         boxW = dims.PRIMARY_W;
         boxH = dims.PRIMARY_H + spouseH;
       } else {
@@ -572,8 +623,12 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
       depth,
       parentId,
       spouse: primarySpouse,
+      spouseEntries,
       extraSpousesCount,
       allSpouses,
+      parentSpouseIndex: parentSpouseMeta?.index,
+      parentSpouseName: parentSpouseMeta?.shortName,
+      parentSpouseFullName: parentSpouseMeta?.fullName,
       totalChildrenCount: allKids.length,
       totalDescendantCount: descendantCounts.get(member.id) ?? allKids.length,
       hiddenByPatrilineal: stoppedByPatrilineal && allKids.length > 0,
@@ -763,17 +818,15 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
       !compact && orientation === 'vertical' && node.spouse && !node.compactCoupleStacked
         ? node.y + (node.boxH - node.primaryH) / 2
         : node.y;
-    const spouseX = node.compactCoupleStacked
-      ? node.x
-      : compact && orientation === 'horizontal'
-        ? node.x + node.primaryW
+    const spouseX =
+      node.compactCoupleStacked || compact
+        ? node.x
         : orientation === 'vertical'
           ? node.x + node.primaryW + node.coupleGap
           : node.x;
-    const spouseY = node.compactCoupleStacked
-      ? node.y + node.primaryH
-      : compact && orientation === 'horizontal'
-        ? node.y
+    const spouseY =
+      node.compactCoupleStacked || compact
+        ? node.y + node.primaryH
         : orientation === 'vertical'
           ? node.y + (node.boxH - node.spouseH) / 2
           : node.y + node.primaryH;
@@ -790,8 +843,12 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
       parentId: node.parentId,
       spouse: node.spouse,
       spouseLineage: node.spouse ? lineageMap[node.spouse.id] : undefined,
+      spouseEntries: node.spouseEntries,
       extraSpousesCount: node.extraSpousesCount,
       allSpouses: node.allSpouses,
+      parentSpouseIndex: node.parentSpouseIndex,
+      parentSpouseName: node.parentSpouseName,
+      parentSpouseFullName: node.parentSpouseFullName,
       totalChildrenCount: node.totalChildrenCount,
       totalDescendantCount: node.totalDescendantCount,
       visibleChildrenCount: node.children.length,
@@ -827,17 +884,17 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
           !compact && node.spouse && !node.compactCoupleStacked
             ? node.x + node.primaryW + node.coupleGap / 2
             : node.x + node.boxW / 2;
-        const outY = node.y + node.boxH;
+        const outY = compact ? node.y + node.boxH + 14 : node.y + node.boxH;
         const inX =
           ch.compactCoupleStacked || compact ? ch.x + ch.boxW / 2 : ch.x + ch.primaryW / 2;
-        const inY = ch.y;
+        const inY = compact ? ch.y + 2 : ch.y; // Flush with top rim of child avatar circle (cy=23, r=21)
         const midY = (outY + inY) / 2;
         pathD = `M ${outX.toFixed(1)} ${outY.toFixed(1)} C ${outX.toFixed(1)} ${midY.toFixed(1)}, ${inX.toFixed(1)} ${midY.toFixed(1)}, ${inX.toFixed(1)} ${inY.toFixed(1)}`;
       } else {
-        const outX = node.x + node.boxW;
-        const outY = compact ? node.y + 24 : node.y + node.boxH / 2;
-        const inX = ch.x;
-        const inY = compact ? ch.y + 24 : ch.y + ch.boxH / 2;
+        const outX = compact ? node.x + node.boxW + 2 : node.x + node.boxW;
+        const outY = compact ? node.y + 23 : node.y + node.boxH / 2;
+        const inX = compact ? ch.x + ch.boxW / 2 - 21 : ch.x; // Flush with left rim of child avatar circle
+        const inY = compact ? ch.y + 23 : ch.y + ch.boxH / 2;
         const midX = (outX + inX) / 2;
         pathD = `M ${outX.toFixed(1)} ${outY.toFixed(1)} C ${midX.toFixed(1)} ${outY.toFixed(1)}, ${midX.toFixed(1)} ${inY.toFixed(1)}, ${inX.toFixed(1)} ${inY.toFixed(1)}`;
       }

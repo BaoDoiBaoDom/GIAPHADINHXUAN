@@ -9,6 +9,7 @@ import type {
   MemberFilter,
   MemberMarriageInfo,
   ParentRelationType,
+  ResolvedTreeSpouse,
   TagAssignment,
   Tree5ChildNode,
   Tree5Model,
@@ -132,6 +133,113 @@ export function getSpouses(
   marriages: Marriage[] = []
 ): Member[] {
   return getMemberMarriages(member, members, marriages).map((item) => item.spouse);
+}
+
+const CIRCLED_NUMS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
+
+export function toCircledNumber(n: number): string {
+  if (n >= 1 && n <= CIRCLED_NUMS.length) return CIRCLED_NUMS[n - 1];
+  return `(${n})`;
+}
+
+export function findMarriageBetween(
+  memberAId: string | undefined,
+  memberBId: string | undefined,
+  marriages: Marriage[] = []
+): Marriage | undefined {
+  if (!memberAId || !memberBId) return undefined;
+  return marriages.find(
+    (mr) =>
+      (mr.husbandId === memberAId && mr.wifeId === memberBId) ||
+      (mr.husbandId === memberBId && mr.wifeId === memberAId)
+  );
+}
+
+/**
+ * Resolves ordered spouse entries for visual pedigree rendering (both V1 & V2):
+ * 1. Always prioritizes active/non-divorced marriages ahead of divorced marriages.
+ * 2. Keeps divorced spouses who share children (preserving biological lineage).
+ * 3. Hides divorced spouses WITHOUT shared children by default unless `showDivorced` is enabled.
+ */
+export function resolveTreeSpouses(
+  member: Member,
+  members: Member[],
+  marriages: Marriage[] = [],
+  options: { showDivorced?: boolean } = {}
+): ResolvedTreeSpouse[] {
+  const active = getActiveMembers(members);
+  const raw = getMemberMarriages(member, active, marriages);
+  const showDivorced = Boolean(options.showDivorced);
+
+  const enriched = raw
+    .map((info, rawIdx) => {
+      const sp = info.spouse;
+      const divorced = isDivorcedMarriage(info.marriage);
+      const hasSharedChildren = active.some(
+        (child) =>
+          (child.fatherId === member.id && child.motherId === sp.id) ||
+          (child.motherId === member.id && child.fatherId === sp.id)
+      );
+      return { info, divorced, hasSharedChildren, rawIdx };
+    })
+    .filter((item) => !item.divorced || item.hasSharedChildren || showDivorced)
+    .sort((a, b) => {
+      // Active / historical non-divorced marriages ALWAYS precede divorced marriages
+      if (a.divorced !== b.divorced) return a.divorced ? 1 : -1;
+      const ao = a.info.marriage.order ?? 1;
+      const bo = b.info.marriage.order ?? 1;
+      if (ao !== bo) return ao - bo;
+      return a.rawIdx - b.rawIdx;
+    });
+
+  return enriched.map((item, idx) => {
+    const sp = item.info.spouse;
+    const baseRole = sp.gender === 'female' ? 'Vợ' : 'Chồng';
+    let roleShortLabel = baseRole;
+    if (item.divorced) {
+      roleShortLabel = `${baseRole} · Ly hôn`;
+    } else if (item.info.marriage.status === 'first_wife' && sp.gender === 'female') {
+      roleShortLabel = 'Vợ cả';
+    } else if (item.info.marriage.status === 'concubine' && sp.gender === 'female') {
+      roleShortLabel = 'Vợ thứ';
+    }
+    return {
+      spouse: sp,
+      marriage: item.info.marriage,
+      isDivorced: item.divorced,
+      hasSharedChildren: item.hasSharedChildren,
+      displayIndex: idx + 1,
+      roleShortLabel,
+    };
+  });
+}
+
+/**
+ * Detects half-siblings when both members have recorded parents differing on one side.
+ */
+export function getHalfSiblingTag(
+  focus: Member,
+  sibling: Member
+): 'Khác mẹ' | 'Khác cha' | null {
+  const sameFather = Boolean(focus.fatherId && sibling.fatherId && focus.fatherId === sibling.fatherId);
+  const sameMother = Boolean(focus.motherId && sibling.motherId && focus.motherId === sibling.motherId);
+  if (
+    sameFather &&
+    focus.motherId &&
+    sibling.motherId &&
+    focus.motherId !== sibling.motherId
+  ) {
+    return 'Khác mẹ';
+  }
+  if (
+    sameMother &&
+    focus.fatherId &&
+    sibling.fatherId &&
+    focus.fatherId !== sibling.fatherId
+  ) {
+    return 'Khác cha';
+  }
+  return null;
 }
 
 export function getChildren(memberId: string, members: Member[]): Member[] {
@@ -364,7 +472,8 @@ export function filterMembers(
 export function buildTree5(
   focusId: string,
   members: Member[],
-  marriages: Marriage[] = []
+  marriages: Marriage[] = [],
+  options: { showDivorced?: boolean } = {}
 ): Tree5Model | null {
   const active = getActiveMembers(members);
   const focus = getMemberById(active, focusId) ?? active[0];
@@ -388,17 +497,32 @@ export function buildTree5(
   const parentSiblings =
     paternalAuntsUncles.length > 0 ? paternalAuntsUncles : maternalAuntsUncles;
 
-  const spouses = getSpouses(focus, active, marriages);
+  const spouseEntries = resolveTreeSpouses(focus, active, marriages, options);
+  const spouses = spouseEntries.map((e) => e.spouse);
   const allSiblings = getSiblings(focus, active);
   const olderSiblings = allSiblings.filter((s) => isOlderThan(s, focus));
   const youngerSiblings = allSiblings.filter((s) => !isOlderThan(s, focus));
 
+  const parentsMarriage = findMarriageBetween(father?.id, mother?.id, marriages);
+  const patGpMarriage =
+    paternalGrandparents.length >= 2
+      ? findMarriageBetween(paternalGrandparents[0].id, paternalGrandparents[1].id, marriages)
+      : undefined;
+  const matGpMarriage =
+    maternalGrandparents.length >= 2
+      ? findMarriageBetween(maternalGrandparents[0].id, maternalGrandparents[1].id, marriages)
+      : undefined;
+
   const childrenList = getChildren(focus.id, active);
-  const children: Tree5ChildNode[] = childrenList.map((ch) => ({
-    member: ch,
-    spouses: getSpouses(ch, active, marriages),
-    grandchildren: getChildren(ch.id, active),
-  }));
+  const children: Tree5ChildNode[] = childrenList.map((ch) => {
+    const chSpouseEntries = resolveTreeSpouses(ch, active, marriages, options);
+    return {
+      member: ch,
+      spouses: chSpouseEntries.map((e) => e.spouse),
+      spouseEntries: chSpouseEntries,
+      grandchildren: getChildren(ch.id, active),
+    };
+  });
 
   return {
     focus,
@@ -410,6 +534,10 @@ export function buildTree5(
     paternalAuntsUncles,
     maternalAuntsUncles,
     spouses,
+    spouseEntries,
+    parentsDivorced: isDivorcedMarriage(parentsMarriage),
+    paternalGpDivorced: isDivorcedMarriage(patGpMarriage),
+    maternalGpDivorced: isDivorcedMarriage(matGpMarriage),
     olderSiblings,
     youngerSiblings,
     children,

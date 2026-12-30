@@ -2,11 +2,14 @@ import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, us
 import {
   ArrowDown,
   ArrowUp,
+  CircleDot,
   Columns2,
   Crosshair,
   Expand,
   Eye,
   GitBranch,
+  Heart,
+  LayoutGrid,
   Map as MapIcon,
   Maximize2,
   Moon,
@@ -20,6 +23,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { LineageInfo, Member } from '../types/genealogy';
+import { toCircledNumber } from '../utils/genealogy';
 import {
   TREE_V2_CFG,
   type RelationSubtreePlan,
@@ -28,7 +32,6 @@ import {
   type TreeV2Orientation,
   type TreeV2Theme,
 } from '../utils/treeV2';
-import { MemberAvatar } from './MemberAvatar';
 
 export interface PedigreeVectorCanvasHandle {
   fitToViewport: () => void;
@@ -63,6 +66,7 @@ interface PedigreeVectorCanvasProps {
   onCompareWithMember: (memberId: string) => void;
   onToggleTheme: () => void;
   onToggleOrientation: () => void;
+  onToggleCompact?: () => void;
   onRootUpOneLevel: () => void;
   onRootDownOneLevel: () => void;
   onToggleSmartCollapse: (next: boolean) => void;
@@ -97,6 +101,19 @@ function formatLifeShort(m: Member): string {
   return `SN ${m.birthYear}`;
 }
 
+function formatLifeWithAge(m: Member): string {
+  if (!m.birthYear && !m.deathYear) return m.isLiving ? '' : 'Tiên tổ';
+  if (!m.isLiving) {
+    if (m.birthYear && m.deathYear) return `${m.birthYear}–${m.deathYear}`;
+    return m.birthYear ? `SN ${m.birthYear}` : `Mất ${m.deathYear}`;
+  }
+  if (m.birthYear) {
+    const age = new Date().getFullYear() - m.birthYear;
+    return age > 0 && age < 130 ? `SN ${m.birthYear} (${age}t)` : `SN ${m.birthYear}`;
+  }
+  return '';
+}
+
 export const PedigreeVectorCanvas = React.forwardRef<
   PedigreeVectorCanvasHandle,
   PedigreeVectorCanvasProps
@@ -128,6 +145,7 @@ export const PedigreeVectorCanvas = React.forwardRef<
       onCompareWithMember,
       onToggleTheme,
       onToggleOrientation,
+      onToggleCompact,
       onRootUpOneLevel,
       onRootDownOneLevel,
       onToggleSmartCollapse,
@@ -219,10 +237,14 @@ export const PedigreeVectorCanvas = React.forwardRef<
       return () => window.removeEventListener('resize', updateSize);
     }, []);
 
-    // Sync fullscreen state
+    // Sync fullscreen state (with graceful CSS full-viewport fallback on iOS/iframes)
     useEffect(() => {
       const onFsChange = () => {
-        setIsFullscreen(Boolean(document.fullscreenElement));
+        if (document.fullscreenElement) {
+          setIsFullscreen(true);
+        } else {
+          setIsFullscreen(false);
+        }
       };
       document.addEventListener('fullscreenchange', onFsChange);
       return () => document.removeEventListener('fullscreenchange', onFsChange);
@@ -251,16 +273,28 @@ export const PedigreeVectorCanvas = React.forwardRef<
     const toggleFullscreen = useCallback(async () => {
       const el = containerRef.current;
       if (!el) return;
+      if (isFullscreen) {
+        if (document.fullscreenElement) {
+          try {
+            await document.exitFullscreen?.();
+          } catch {
+            // fallback to CSS exit
+          }
+        }
+        setIsFullscreen(false);
+        return;
+      }
       try {
-        if (!document.fullscreenElement) {
-          await el.requestFullscreen?.();
+        if (typeof el.requestFullscreen === 'function') {
+          await el.requestFullscreen();
+          setIsFullscreen(true);
         } else {
-          await document.exitFullscreen?.();
+          setIsFullscreen(true);
         }
       } catch {
-        setIsFullscreen((prev) => !prev);
+        setIsFullscreen(true);
       }
-    }, []);
+    }, [isFullscreen]);
 
     const clampZoom = useCallback(
       (z: number) =>
@@ -400,6 +434,7 @@ export const PedigreeVectorCanvas = React.forwardRef<
           fitToViewport();
         } else if (e.key === 'Escape') {
           onSelectNode(null);
+          setIsFullscreen(false);
         }
       };
       window.addEventListener('keydown', onKey);
@@ -554,29 +589,215 @@ export const PedigreeVectorCanvas = React.forwardRef<
     const relationEndpointB = relationPlan?.personB.id ?? null;
     const relationLcaId = relationPlan?.commonAncestorId ?? null;
 
-    // Selected node quick info (supports selecting primary node OR spouse with full couple context!)
+    // Live bloodline highlight from Root -> tapped member (whenever user taps a node outside 2-person compare mode)
+    const tapBloodline = useMemo(() => {
+      const nodeIds = new Set<string>();
+      const edgeIds = new Set<string>();
+      if (!selectedNodeId || relationPlan) {
+        return { active: false, nodeIds, edgeIds };
+      }
+      const hostNode =
+        layout.nodeById[selectedNodeId] ??
+        layout.nodes.find((n) => n.allSpouses.some((s) => s.id === selectedNodeId)) ??
+        null;
+      if (!hostNode) {
+        return { active: false, nodeIds, edgeIds };
+      }
+      let cur: TreeV2LayoutNode | undefined = hostNode;
+      const guard = new Set<string>();
+      while (cur && !guard.has(cur.id)) {
+        guard.add(cur.id);
+        nodeIds.add(cur.id);
+        if (cur.parentId) {
+          edgeIds.add(`${cur.parentId}->${cur.id}`);
+          cur = layout.nodeById[cur.parentId];
+        } else {
+          break;
+        }
+      }
+      return { active: nodeIds.size > 0, nodeIds, edgeIds };
+    }, [selectedNodeId, relationPlan, layout.nodeById, layout.nodes]);
+
+    // Selected node info + unified couple bounding rect so floating callout NEVER covers husband/wife names
     const selectedMemberInfo = useMemo(() => {
       if (!selectedNodeId) return null;
       const directNode = layout.nodeById[selectedNodeId];
       if (directNode) {
+        const useUnifiedBox = isCircleMode || directNode.compactCoupleStacked;
+        const switchTargets = showSpouses
+          ? directNode.spouseEntries.map((entry) => ({
+              member: entry.spouse,
+              index: directNode.spouseEntries.length > 1 ? entry.displayIndex : undefined,
+              isDivorced: entry.isDivorced,
+            }))
+          : [];
         return {
           member: directNode.member,
           node: directNode,
-          partnerMember: directNode.spouse,
           isSpousePick: false,
+          selectedSpouseEntry: null,
+          partner: switchTargets[0]?.member ?? null,
+          switchTargets,
+          anchorRect: useUnifiedBox
+            ? {
+                x: directNode.x,
+                y: directNode.y,
+                w: directNode.boxW,
+                h: directNode.boxH,
+              }
+            : {
+                x: directNode.primaryX,
+                y: directNode.primaryY,
+                w: directNode.primaryW,
+                h: directNode.primaryH,
+              },
         };
       }
       const member = members.find((m) => m.id === selectedNodeId);
       if (!member) return null;
       const hostCoupleNode =
-        layout.nodes.find((n) => n.spouse?.id === selectedNodeId) ?? null;
+        layout.nodes.find((n) => n.allSpouses.some((s) => s.id === selectedNodeId)) ?? null;
+      if (!hostCoupleNode) return null;
+      const selectedSpouseEntry =
+        hostCoupleNode.spouseEntries.find((e) => e.spouse.id === selectedNodeId) ?? null;
+      const useUnifiedBox = isCircleMode || hostCoupleNode.compactCoupleStacked;
+      const switchTargets = [
+        {
+          member: hostCoupleNode.member,
+          index: undefined as number | undefined,
+          isDivorced: Boolean(selectedSpouseEntry?.isDivorced),
+        },
+        ...hostCoupleNode.spouseEntries
+          .filter((e) => e.spouse.id !== selectedNodeId)
+          .map((e) => ({
+            member: e.spouse,
+            index: hostCoupleNode.spouseEntries.length > 1 ? e.displayIndex : undefined,
+            isDivorced: e.isDivorced,
+          })),
+      ];
       return {
         member,
         node: hostCoupleNode,
-        partnerMember: hostCoupleNode?.member ?? null,
         isSpousePick: true,
+        selectedSpouseEntry,
+        partner: hostCoupleNode.member,
+        switchTargets,
+        anchorRect: useUnifiedBox
+          ? {
+              x: hostCoupleNode.x,
+              y: hostCoupleNode.y,
+              w: hostCoupleNode.boxW,
+              h: hostCoupleNode.boxH,
+            }
+          : {
+              x: hostCoupleNode.spouseX,
+              y: hostCoupleNode.spouseY,
+              w: hostCoupleNode.spouseW,
+              h: hostCoupleNode.spouseH,
+            },
       };
-    }, [selectedNodeId, layout.nodeById, layout.nodes, members]);
+    }, [selectedNodeId, layout.nodeById, layout.nodes, members, isCircleMode, showSpouses]);
+
+    // Tap handler: toggle selection & gently keep tapped node + floating callout inside viewport
+    const handleTapMember = useCallback(
+      (memberId: string, anchorRect: { x: number; y: number; w: number; h: number }) => {
+        if (selectedNodeId === memberId) {
+          onSelectNode(null);
+          return;
+        }
+        onSelectNode(memberId);
+        const { w, h } = viewportSizeRef.current;
+        const cur = cameraRef.current;
+        const slotScreenTop = h / 2 + (anchorRect.y - cur.cy) * cur.zoom;
+        const slotScreenBottom = h / 2 + (anchorRect.y + anchorRect.h - cur.cy) * cur.zoom;
+        const slotScreenCx = w / 2 + (anchorRect.x + anchorRect.w / 2 - cur.cx) * cur.zoom;
+        const neededH = isCircleMode ? 114 : 78;
+
+        let nextCx = cur.cx;
+        let nextCy = cur.cy;
+        if (slotScreenTop < 48) {
+          nextCy -= (neededH - slotScreenTop) / cur.zoom;
+        } else if (slotScreenBottom > h - 32) {
+          nextCy += (slotScreenBottom - (h - neededH)) / cur.zoom;
+        }
+        if (slotScreenCx < 72) {
+          nextCx -= (110 - slotScreenCx) / cur.zoom;
+        } else if (slotScreenCx > w - 72) {
+          nextCx += (slotScreenCx - (w - 110)) / cur.zoom;
+        }
+        if (Math.abs(nextCx - cur.cx) > 1 || Math.abs(nextCy - cur.cy) > 1) {
+          setCamera({ cx: nextCx, cy: nextCy, zoom: cur.zoom });
+        }
+      },
+      [isCircleMode, onSelectNode, selectedNodeId]
+    );
+
+    // Mode-adaptive anchored floating callout:
+    // - Full Card mode: ultra-slim 44px action pill (card already prints full metadata)
+    // - Icon tròn mode: compact 2-tier card (1-line basic info + spouse quick-switch + action row)
+    const calloutBox = useMemo(() => {
+      if (!selectedMemberInfo) return null;
+      const { anchorRect, member, node, partner } = selectedMemberInfo;
+      const isFocusPick = member.id === focusId;
+      const canSetRoot = Boolean(node && node.id !== layout.rootId);
+      const w = viewportSize.w;
+      const h = viewportSize.h;
+      const hasMultiSwitch = isCircleMode && selectedMemberInfo.switchTargets.length > 1;
+      const targetW = isCircleMode
+        ? partner
+          ? 294
+          : 266
+        : isFocusPick
+          ? canSetRoot
+            ? 196
+            : 132
+          : canSetRoot
+            ? 268
+            : 232;
+      const boxW = Math.min(targetW, w - 16);
+      const boxH = isCircleMode ? (hasMultiSwitch ? 112 : 84) : 44;
+      const gap = 10;
+
+      const slotCx = w / 2 + (anchorRect.x + anchorRect.w / 2 - camera.cx) * camera.zoom;
+      const slotTop = h / 2 + (anchorRect.y - camera.cy) * camera.zoom;
+      const slotBottom = h / 2 + (anchorRect.y + anchorRect.h - camera.cy) * camera.zoom;
+
+      const topSafe = 48;
+      const canPlaceAbove = slotTop >= boxH + gap + topSafe;
+      const canPlaceBelow = slotBottom + gap + boxH + 12 <= h;
+
+      let placement: 'above' | 'below' = 'above';
+      let top = slotTop - boxH - gap;
+
+      if (canPlaceAbove) {
+        placement = 'above';
+        top = slotTop - boxH - gap;
+      } else if (canPlaceBelow) {
+        placement = 'below';
+        top = slotBottom + gap;
+      } else if (slotTop > h - slotBottom) {
+        placement = 'above';
+        top = Math.max(topSafe, slotTop - boxH - gap);
+      } else {
+        placement = 'below';
+        top = Math.min(h - boxH - 12, slotBottom + gap);
+      }
+
+      const left = Math.max(8, Math.min(w - boxW - 8, slotCx - boxW / 2));
+      const arrowX = Math.max(18, Math.min(boxW - 18, slotCx - left));
+
+      return { left, top, width: boxW, placement, arrowX };
+    }, [
+      camera.cx,
+      camera.cy,
+      camera.zoom,
+      focusId,
+      isCircleMode,
+      layout.rootId,
+      selectedMemberInfo,
+      viewportSize.h,
+      viewportSize.w,
+    ]);
 
     // Minimap geometry
     const minimapW = 160;
@@ -673,10 +894,10 @@ export const PedigreeVectorCanvas = React.forwardRef<
       <div
         ref={containerRef}
         data-testid="pedigree-tree-canvas"
-        className={`relative overflow-hidden border transition-colors ${
+        className={`relative flex-1 flex flex-col overflow-hidden border transition-colors ${
           isFullscreen
-            ? 'fixed inset-0 z-50 rounded-none border-none'
-            : 'rounded-2xl shadow-xs'
+            ? 'fixed inset-0 z-50 w-screen h-[100dvh] rounded-none border-none'
+            : 'rounded-xl sm:rounded-2xl shadow-xs'
         } ${
           isGold ? 'bg-[#110E0B] border-[#3F3323]' : 'bg-[#FBF9F5] border-[#E5DFD3]'
         }`}
@@ -790,12 +1011,14 @@ export const PedigreeVectorCanvas = React.forwardRef<
             const rect = e.currentTarget.getBoundingClientRect();
             zoomAtScreenPoint(e.clientX - rect.left, e.clientY - rect.top, 1.35);
           }}
-          className={`relative w-full overflow-hidden select-none touch-none ${
+          className={`relative w-full flex-1 overflow-hidden select-none touch-none ${
             isFullscreen
               ? relationPlan
                 ? 'h-[calc(100dvh-46px)]'
                 : 'h-[100dvh]'
-              : 'h-[calc(100dvh-190px)] min-h-[480px] sm:min-h-[560px]'
+              : isMobile
+                ? 'h-[calc(100dvh-204px)] min-h-[440px]'
+                : 'h-[calc(100dvh-160px)] min-h-[540px]'
           } ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
           style={{
             backgroundColor: palette.bgBase,
@@ -841,26 +1064,20 @@ export const PedigreeVectorCanvas = React.forwardRef<
                   ? node.primaryX + node.primaryW / 2
                   : node.primaryX + 25;
                 const avatarCy = isCircleMode
-                  ? node.primaryY + 24
+                  ? node.primaryY + 23
                   : node.primaryY + node.primaryH / 2;
 
-                // Spouse circle center for compact generation-axis pair vs fused card footer vs side-by-side
+                // Spouse mini-badge overlaps bottom-right rim of primary circle in compact mode
                 const spCx = isCircleMode
-                  ? orientation === 'horizontal'
-                    ? node.spouseX + node.spouseW / 2 - 4
-                    : node.spouseX + node.spouseW / 2
+                  ? avatarCx + 16.5
                   : node.compactCoupleStacked
                     ? node.spouseX + 18
                     : node.spouseX + 22;
                 const spCy = isCircleMode
-                  ? orientation === 'horizontal'
-                    ? node.spouseY + 24
-                    : node.spouseY + 15
+                  ? avatarCy + 12
                   : node.spouseY + node.spouseH / 2;
                 const spR = isCircleMode
-                  ? orientation === 'horizontal'
-                    ? 14.5
-                    : 13
+                  ? 10.5
                   : node.compactCoupleStacked
                     ? 9.5
                     : 14;
@@ -871,15 +1088,29 @@ export const PedigreeVectorCanvas = React.forwardRef<
                       <circle cx={avatarCx} cy={avatarCy} r={avatarR} />
                     </clipPath>
                     {!isCircleMode && showSpouses && node.spouse && node.compactCoupleStacked && (
-                      <clipPath id={`card-clip-${node.id}`}>
-                        <rect
-                          x={node.x}
-                          y={node.y}
-                          width={node.boxW}
-                          height={node.boxH}
-                          rx={11}
-                        />
-                      </clipPath>
+                      <>
+                        <clipPath id={`card-clip-${node.id}`}>
+                          <rect
+                            x={node.x}
+                            y={node.y}
+                            width={node.boxW}
+                            height={node.boxH}
+                            rx={11}
+                          />
+                        </clipPath>
+                        {node.spouseEntries.slice(0, 4).map((entry, spIdx) => (
+                          <clipPath
+                            key={`clip-sp-${node.id}-${entry.spouse.id}`}
+                            id={`av-sp-${node.id}-${spIdx}`}
+                          >
+                            <circle
+                              cx={node.spouseX + 18}
+                              cy={node.spouseY + spIdx * TREE_V2_CFG.NORMAL.STACKED_SPOUSE_H + TREE_V2_CFG.NORMAL.STACKED_SPOUSE_H / 2}
+                              r={9.5}
+                            />
+                          </clipPath>
+                        ))}
+                      </>
                     )}
                     {showSpouses && node.spouse && (
                       <clipPath id={`av-sp-${node.id}`}>
@@ -905,7 +1136,7 @@ export const PedigreeVectorCanvas = React.forwardRef<
             {/* LAYER 1: BASE CONNECTOR EDGES */}
             <g pointerEvents="none">
               {layout.edges
-                .filter((e) => !e.isHighlight)
+                .filter((e) => !e.isHighlight && !tapBloodline.edgeIds.has(e.id))
                 .map((edge) => (
                   <path
                     key={edge.id}
@@ -914,26 +1145,37 @@ export const PedigreeVectorCanvas = React.forwardRef<
                     stroke={palette.edgeDefault}
                     strokeWidth={1.6}
                     strokeLinecap="round"
-                    strokeOpacity={relationPlan ? 0.35 : 0.85}
+                    strokeOpacity={relationPlan ? 0.32 : tapBloodline.active ? 0.28 : 0.85}
                   />
                 ))}
             </g>
 
-            {/* LAYER 2: HIGHLIGHTED BLOODLINE / RELATION EDGES */}
+            {/* LAYER 2: HIGHLIGHTED BLOODLINE / RELATION / TAPPED ANCESTOR-PATH EDGES */}
             <g pointerEvents="none">
               {layout.edges
-                .filter((e) => e.isHighlight)
-                .map((edge) => (
-                  <path
-                    key={`hl-${edge.id}`}
-                    d={edge.pathD}
-                    fill="none"
-                    stroke={palette.edgeHighlight}
-                    strokeWidth={3}
-                    strokeLinecap="round"
-                    filter={isGold ? 'url(#tree-gold-glow)' : undefined}
-                  />
-                ))}
+                .filter((e) => e.isHighlight || tapBloodline.edgeIds.has(e.id))
+                .map((edge) => {
+                  const isTapEdge = tapBloodline.edgeIds.has(edge.id);
+                  const dimSearchEdge = tapBloodline.active && !isTapEdge;
+                  return (
+                    <path
+                      key={`hl-${edge.id}`}
+                      d={edge.pathD}
+                      fill="none"
+                      stroke={
+                        isTapEdge
+                          ? isGold
+                            ? '#F5C76B'
+                            : '#047857'
+                          : palette.edgeHighlight
+                      }
+                      strokeWidth={isTapEdge ? 2.9 : 3}
+                      strokeLinecap="round"
+                      strokeOpacity={dimSearchEdge ? 0.35 : 1}
+                      filter={isGold && !dimSearchEdge ? 'url(#tree-gold-glow)' : undefined}
+                    />
+                  );
+                })}
             </g>
 
             {/* LAYER 3: VISIBLE TREE NODES */}
@@ -944,7 +1186,10 @@ export const PedigreeVectorCanvas = React.forwardRef<
                 const isRoot = node.id === layout.rootId;
                 const isFocus = m.id === focusId;
                 const isSelected = selectedNodeId === m.id;
-                const isSpouseSelected = Boolean(node.spouse && selectedNodeId === node.spouse.id);
+                const isSpouseSelected = Boolean(
+                  selectedNodeId && node.allSpouses.some((s) => s.id === selectedNodeId)
+                );
+                const isOnTapPath = tapBloodline.nodeIds.has(node.id);
                 const isRelEndpoint = m.id === relationEndpointA || m.id === relationEndpointB;
                 const isRelLca = m.id === relationLcaId;
                 const isDeceased = !m.isLiving;
@@ -957,32 +1202,50 @@ export const PedigreeVectorCanvas = React.forwardRef<
                     ? node.totalDescendantCount
                     : node.hiddenChildrenCount;
 
-                const nodeOpacity =
-                  relationPlan && !node.isHighlighted && !isSelected && !isSpouseSelected ? 0.5 : 1;
+                const nodeOpacity = relationPlan
+                  ? !node.isHighlighted && !isSelected && !isSpouseSelected
+                    ? 0.5
+                    : 1
+                  : tapBloodline.active
+                    ? isOnTapPath || isSelected || isSpouseSelected
+                      ? 1
+                      : 0.44
+                    : 1;
 
                 // Downstream branch expand/collapse toggle coordinates
                 const toggleX =
                   orientation === 'vertical'
                     ? node.x + node.boxW / 2
-                    : node.x + node.boxW + 10;
+                    : isCircleMode
+                      ? node.x + node.boxW + 2
+                      : node.x + node.boxW + 10;
                 const toggleY =
                   orientation === 'vertical'
-                    ? node.y + node.boxH + 10
+                    ? isCircleMode
+                      ? node.y + node.boxH + 14
+                      : node.y + node.boxH + 10
                     : isCircleMode
-                      ? node.y + 24
+                      ? node.y + 23
                       : node.y + node.boxH / 2;
 
                 // Upstream root controls (Open +1 ancestor tier / Fold 1 ancestor tier from top!)
                 const renderUpstreamRootControls = () => {
                   if (!isRoot || (!canRootGoUp && !canRootStepDown)) return null;
+                  const circleLeftRim = node.x + node.boxW / 2 - 21;
                   const baseX =
-                    orientation === 'horizontal' ? node.x - 12 : node.x + node.boxW / 2;
+                    orientation === 'horizontal'
+                      ? isCircleMode
+                        ? circleLeftRim - 12
+                        : node.x - 12
+                      : node.x + node.boxW / 2;
                   const baseY =
                     orientation === 'horizontal'
                       ? isCircleMode
-                        ? node.y + 24
+                        ? node.y + 23
                         : node.y + node.boxH / 2
-                      : node.y - 16;
+                      : isCircleMode
+                        ? node.y - 14
+                        : node.y - 16;
 
                   if (orientation === 'horizontal') {
                     // Place compact pill(s) cleanly to the LEFT of the root node
@@ -994,7 +1257,7 @@ export const PedigreeVectorCanvas = React.forwardRef<
                         <line
                           x1={baseX - 10}
                           y1={baseY}
-                          x2={node.x}
+                          x2={isCircleMode ? circleLeftRim : node.x}
                           y2={baseY}
                           stroke={palette.edgeDefault}
                           strokeWidth={1.4}
@@ -1081,7 +1344,7 @@ export const PedigreeVectorCanvas = React.forwardRef<
                         x1={baseX}
                         y1={baseY + 4}
                         x2={baseX}
-                        y2={node.y}
+                        y2={isCircleMode ? node.y + 2 : node.y}
                         stroke={palette.edgeDefault}
                         strokeWidth={1.4}
                         strokeDasharray="3 2"
@@ -1157,76 +1420,172 @@ export const PedigreeVectorCanvas = React.forwardRef<
                   );
                 };
 
-                /* ==================== MODE A: COMPACT CIRCULAR EMBLEM + GENERATION-AXIS SPOUSE CIRCLE ==================== */
+                /* ==================== MODE A: COMPACT CIRCULAR EMBLEM + OVERLAPPING BOTTOM-RIGHT SPOUSE BADGE ==================== */
                 if (isCircleMode) {
                   const cx = node.primaryX + node.primaryW / 2;
-                  const cy = node.primaryY + 24;
+                  const cy = node.primaryY + 23;
+                  const hasVisibleSpouse = Boolean(showSpouses && node.spouse);
+                  const isAnyOnPath = isOnTapPath || node.isHighlighted;
                   const ringColor =
-                    isFocus || isRelEndpoint
+                    isFocus || isRelEndpoint || (tapBloodline.active && isSelected)
                       ? isGold
                         ? '#F5C76B'
                         : '#064E3B'
-                      : node.isHighlighted
-                        ? palette.edgeHighlight
-                        : isSelected
-                          ? palette.cardSelectedBorder
-                          : m.gender === 'female'
-                            ? isGold
-                              ? '#D48C9A'
-                              : '#E11D48'
-                            : isGold
-                              ? '#8B7351'
-                              : '#047857';
+                      : isOnTapPath
+                        ? isGold
+                          ? '#F5C76B'
+                          : '#047857'
+                        : node.isHighlighted
+                          ? palette.edgeHighlight
+                          : isSelected
+                            ? palette.cardSelectedBorder
+                            : m.gender === 'female'
+                              ? isGold
+                                ? '#D48C9A'
+                                : '#E11D48'
+                              : isGold
+                                ? '#8B7351'
+                                : '#047857';
 
-                  const spCx =
-                    orientation === 'horizontal'
-                      ? node.spouseX + node.spouseW / 2 - 4
-                      : node.spouseX + node.spouseW / 2;
-                  const spCy =
-                    orientation === 'horizontal' ? node.spouseY + 24 : node.spouseY + 15;
-                  const spR = orientation === 'horizontal' ? 14.5 : 13;
+                  // Spouse mini-circle overlaps bottom-right rim of primary circle with crisp cutout ring
+                  const primarySpouseEntry = node.spouseEntries[0] ?? null;
+                  const isPrimarySpouseDivorced = Boolean(primarySpouseEntry?.isDivorced);
+                  const spCx = cx + 16.5;
+                  const spCy = cy + 12;
+                  const spR = 11.5;
+                  const spRingColor = isSpouseSelected
+                    ? palette.cardSelectedBorder
+                    : isPrimarySpouseDivorced
+                      ? isGold
+                        ? '#8A7B66'
+                        : '#94A3B8'
+                      : node.spouse?.gender === 'female'
+                        ? isGold
+                          ? '#D48C9A'
+                          : '#E11D48'
+                        : isGold
+                          ? '#D6A55C'
+                          : '#D97706';
+
+                  const coupleAnchor = {
+                    x: node.x,
+                    y: node.y,
+                    w: node.boxW,
+                    h: node.boxH,
+                  };
+
+                  // Stem connects circle/name cleanly into the +N / − badge (highlighted along active bloodline!)
+                  const hasHighlightedChildOnTap =
+                    tapBloodline.active &&
+                    isOnTapPath &&
+                    !isSelected &&
+                    !isSpouseSelected &&
+                    !isCollapsed;
+                  const stemStroke = hasHighlightedChildOnTap
+                    ? isGold
+                      ? '#F5C76B'
+                      : '#047857'
+                    : palette.edgeDefault;
+                  const stemWidth = hasHighlightedChildOnTap ? 2.6 : 1.5;
+
+                  const extraSuffix =
+                    node.extraSpousesCount > 0 ? ` (+${node.extraSpousesCount})` : '';
+                  const divorcedSuffix =
+                    isPrimarySpouseDivorced && node.extraSpousesCount === 0 ? ' (lh)' : '';
+                  const spouseShort = node.spouse ? getShortName(node.spouse.fullName) : '';
+                  const maxSpouseChars =
+                    node.extraSpousesCount > 0 || isPrimarySpouseDivorced ? 10 : 13;
+                  const spouseLineText = node.spouse
+                    ? `${isPrimarySpouseDivorced ? '⊘ ' : '& '}${truncateSvgText(spouseShort, maxSpouseChars)}${extraSuffix}${divorcedSuffix}`
+                    : '';
 
                   return (
                     <g key={node.id} opacity={nodeOpacity}>
                       {renderUpstreamRootControls()}
 
-                      {/* Delicate bond connector between primary circle and generation-axis spouse circle */}
-                      {showSpouses && node.spouse && (
-                        <line
-                          x1={orientation === 'horizontal' ? cx + 20 : cx}
-                          y1={orientation === 'horizontal' ? cy : cy + 21}
-                          x2={orientation === 'horizontal' ? spCx - spR : spCx}
-                          y2={orientation === 'horizontal' ? spCy : spCy - spR}
-                          stroke={palette.spouseBorder}
-                          strokeWidth={1.4}
-                          strokeDasharray="2 2"
-                          pointerEvents="none"
-                        />
-                      )}
+                      {/* Flush stem from node to downstream +N / − toggle badge */}
+                      {canToggle &&
+                        (orientation === 'vertical' ? (
+                          <line
+                            x1={cx}
+                            y1={node.y + node.boxH - 2}
+                            x2={toggleX}
+                            y2={toggleY}
+                            stroke={stemStroke}
+                            strokeWidth={stemWidth}
+                            strokeLinecap="round"
+                            pointerEvents="none"
+                          />
+                        ) : (
+                          <line
+                            x1={cx + 21}
+                            y1={cy}
+                            x2={toggleX}
+                            y2={toggleY}
+                            stroke={stemStroke}
+                            strokeWidth={stemWidth}
+                            strokeLinecap="round"
+                            pointerEvents="none"
+                          />
+                        ))}
 
-                      {/* Primary Circle Hit Area */}
+                      {/* Unified clean 1-line or 2-line name plate backdrop */}
+                      <rect
+                        x={node.x + 1}
+                        y={node.y + 46}
+                        width={node.boxW - 2}
+                        height={hasVisibleSpouse ? 37 : 21}
+                        rx={7}
+                        fill={
+                          isFocus
+                            ? isGold
+                              ? '#3A2C19'
+                              : '#064E3B'
+                            : isAnyOnPath
+                              ? isGold
+                                ? '#292014'
+                                : '#ECFDF5'
+                              : isGold
+                                ? '#1A1510'
+                                : '#FFFFFF'
+                        }
+                        fillOpacity={0.94}
+                        stroke={
+                          isSelected || isSpouseSelected
+                            ? palette.cardSelectedBorder
+                            : isFocus
+                              ? isGold
+                                ? '#8C6D38'
+                                : '#064E3B'
+                              : 'none'
+                        }
+                        strokeWidth={isSelected || isSpouseSelected ? 1 : 0.8}
+                        pointerEvents="none"
+                      />
+
+                      {/* Primary Circle + Line 1 Primary Name Hit Area */}
                       <g
                         data-node-hit="true"
                         className="cursor-pointer"
                         onClick={(e) => {
                           e.stopPropagation();
                           if (dragRef.current.moved) return;
-                          onSelectNode(m.id);
+                          handleTapMember(m.id, coupleAnchor);
                         }}
                         onDoubleClick={(e) => {
                           e.stopPropagation();
                           onOpenQuickProfile(m.id);
                         }}
                       >
-                        {(isFocus || isRelEndpoint || isRelLca) && (
+                        {(isFocus || isRelEndpoint || isRelLca || (tapBloodline.active && isSelected)) && (
                           <circle
                             cx={cx}
                             cy={cy}
-                            r={26}
+                            r={25.5}
                             fill="none"
                             stroke={isGold ? '#F5C76B' : '#064E3B'}
                             strokeWidth={1.6}
-                            strokeOpacity={0.55}
+                            strokeOpacity={0.62}
                             strokeDasharray={isRelLca ? '3 2' : undefined}
                             filter={isGold ? 'url(#tree-gold-glow)' : undefined}
                           />
@@ -1237,7 +1596,7 @@ export const PedigreeVectorCanvas = React.forwardRef<
                           r={21}
                           fill={palette.avatarBg}
                           stroke={ringColor}
-                          strokeWidth={isFocus || isSelected || isRelEndpoint ? 2.6 : 1.8}
+                          strokeWidth={isFocus || isSelected || isRelEndpoint || isOnTapPath ? 2.4 : 1.8}
                         />
                         {m.photoUrl ? (
                           <image
@@ -1262,10 +1621,37 @@ export const PedigreeVectorCanvas = React.forwardRef<
                             {getInitials(m.fullName)}
                           </text>
                         )}
+                        {node.parentSpouseIndex && (
+                          <g pointerEvents="none">
+                            <title>
+                              {node.parentSpouseFullName
+                                ? `Con của ${node.parentSpouseFullName}`
+                                : `Nhánh vợ/chồng thứ ${node.parentSpouseIndex}`}
+                            </title>
+                            <circle
+                              cx={cx - 18}
+                              cy={cy - 16}
+                              r={7}
+                              fill={isGold ? '#332616' : '#FEF3C7'}
+                              stroke={isGold ? '#D6A55C' : '#D97706'}
+                              strokeWidth={0.95}
+                            />
+                            <text
+                              x={cx - 18}
+                              y={cy - 13.2}
+                              textAnchor="middle"
+                              fontSize="8.2"
+                              fontWeight="700"
+                              fill={isGold ? '#F5C76B' : '#92400E'}
+                            >
+                              {node.parentSpouseIndex}
+                            </text>
+                          </g>
+                        )}
                         {lin?.doi && (
                           <g pointerEvents="none">
                             <rect
-                              x={cx + 9}
+                              x={cx + 10}
                               y={cy - 22}
                               width={23}
                               height={13}
@@ -1275,7 +1661,7 @@ export const PedigreeVectorCanvas = React.forwardRef<
                               strokeWidth={1}
                             />
                             <text
-                              x={cx + 20.5}
+                              x={cx + 21.5}
                               y={cy - 12.5}
                               textAnchor="middle"
                               fontSize="8"
@@ -1286,95 +1672,101 @@ export const PedigreeVectorCanvas = React.forwardRef<
                             </text>
                           </g>
                         )}
+                        {/* Invisible comfortable hit zone over Line 1 name */}
                         <rect
-                          x={node.primaryX + 2}
-                          y={node.primaryY + 48}
-                          width={node.primaryW - 4}
-                          height={20}
-                          rx={6}
-                          fill={
-                            isFocus
-                              ? isGold
-                                ? '#3A2C19'
-                                : '#064E3B'
-                              : node.isHighlighted
-                                ? isGold
-                                  ? '#2C2214'
-                                  : '#FEF3C7'
-                                : isGold
-                                  ? '#1A1510'
-                                  : '#FFFFFF'
-                          }
-                          fillOpacity={0.94}
+                          x={node.x + 1}
+                          y={node.y + 46}
+                          width={node.boxW - 2}
+                          height={18}
+                          fill="transparent"
                         />
                         <text
                           x={cx}
-                          y={node.primaryY + 61}
+                          y={node.y + 59.5}
                           textAnchor="middle"
                           fontSize="10"
                           fontWeight="700"
                           fill={isFocus && !isGold ? '#FFFFFF' : palette.textPrimary}
                         >
-                          {truncateSvgText(getShortName(m.fullName), 11)}
+                          {truncateSvgText(getShortName(m.fullName), 13)}
                         </text>
                       </g>
 
-                      {/* Generation-Axis Adjacent Spouse Circle (Right in Horizontal, Below in Vertical!) */}
-                      {showSpouses && node.spouse && (
+                      {/* Overlapping Bottom-Right Spouse Companion Badge + Line 2 ("& Tên vợ/chồng") */}
+                      {hasVisibleSpouse && node.spouse && (
                         <g
                           data-node-hit="true"
                           className="cursor-pointer"
                           onClick={(e) => {
                             e.stopPropagation();
                             if (dragRef.current.moved) return;
-                            onSelectNode(node.spouse!.id);
+                            handleTapMember(node.spouse!.id, coupleAnchor);
                           }}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             onOpenQuickProfile(node.spouse!.id);
                           }}
                         >
+                          {/* Crisp background cutout ring separating spouse badge from primary circle */}
+                          <circle cx={spCx} cy={spCy} r={spR + 2.2} fill={palette.bgBase} />
                           <circle
                             cx={spCx}
                             cy={spCy}
                             r={spR}
                             fill={palette.spouseBg}
-                            stroke={
-                              isSpouseSelected ? palette.cardSelectedBorder : palette.spouseBorder
-                            }
+                            stroke={spRingColor}
                             strokeWidth={isSpouseSelected ? 2.2 : 1.5}
+                            strokeDasharray={isPrimarySpouseDivorced ? '2.5 2' : undefined}
+                            opacity={isPrimarySpouseDivorced ? 0.78 : 1}
                           />
                           {node.spouse.photoUrl ? (
                             <image
                               href={node.spouse.photoUrl}
-                              x={spCx - spR}
-                              y={spCy - spR}
-                              width={spR * 2}
-                              height={spR * 2}
+                              x={spCx - 10.5}
+                              y={spCy - 10.5}
+                              width={21}
+                              height={21}
                               preserveAspectRatio="xMidYMid slice"
                               clipPath={`url(#av-sp-${node.id})`}
+                              opacity={!node.spouse.isLiving ? 0.82 : 1}
                             />
                           ) : (
                             <text
                               x={spCx}
-                              y={spCy + 3.5}
+                              y={spCy + 3}
                               textAnchor="middle"
-                              fontSize="8.5"
+                              fontSize="7.6"
                               fontWeight="700"
                               fill={palette.textSpouse}
                             >
                               {getInitials(node.spouse.fullName)}
                             </text>
                           )}
+                          {/* Forgiving invisible touch target over mini-avatar */}
+                          <circle cx={spCx} cy={spCy} r={15.5} fill="transparent" />
+                          {/* Forgiving invisible touch target over Line 2 ("& Vợ/Chồng") */}
+                          <rect
+                            x={node.x + 1}
+                            y={node.y + 64}
+                            width={node.boxW - 2}
+                            height={19}
+                            fill="transparent"
+                          />
                           <text
-                            x={spCx}
-                            y={orientation === 'horizontal' ? node.spouseY + 58 : node.spouseY + 38}
+                            x={cx}
+                            y={node.y + 75.5}
                             textAnchor="middle"
-                            fontSize="8.5"
+                            fontSize="8.8"
                             fontWeight="600"
-                            fill={palette.textSpouse}
+                            fill={
+                              isSpouseSelected
+                                ? palette.cardSelectedBorder
+                                : isFocus && !isGold
+                                  ? '#D1FAE5'
+                                  : palette.textSpouse
+                            }
                           >
-                            {truncateSvgText(getShortName(node.spouse.fullName), 9)}
+                            {spouseLineText}
                           </text>
                         </g>
                       )}
@@ -1441,9 +1833,13 @@ export const PedigreeVectorCanvas = React.forwardRef<
                     ? palette.cardSelectedBorder
                     : isFocus || isRelEndpoint
                       ? palette.cardFocusBorder
-                      : node.isHighlighted
-                        ? palette.cardHighlightBorder
-                        : palette.cardBorder;
+                      : isOnTapPath
+                        ? isGold
+                          ? '#F5C76B'
+                          : '#047857'
+                        : node.isHighlighted
+                          ? palette.cardHighlightBorder
+                          : palette.cardBorder;
                 const isLightFocus = isFocus && !isGold;
                 const titleColor = isLightFocus ? '#FFFFFF' : palette.textPrimary;
                 const subColor = isLightFocus ? '#A7F3D0' : palette.textSecondary;
@@ -1496,7 +1892,12 @@ export const PedigreeVectorCanvas = React.forwardRef<
                           onClick={(e) => {
                             e.stopPropagation();
                             if (dragRef.current.moved) return;
-                            onSelectNode(m.id);
+                            handleTapMember(m.id, {
+                              x: node.x,
+                              y: node.y,
+                              w: node.boxW,
+                              h: node.boxH,
+                            });
                           }}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
@@ -1585,11 +1986,16 @@ export const PedigreeVectorCanvas = React.forwardRef<
                                       : subColor
                                 }
                               >
-                                {isRelLca
-                                  ? `★ Tổ chung · ${doiLabel}`
-                                  : isFocus
-                                    ? `● Trung tâm · ${doiLabel}`
-                                    : doiLabel}
+                                {truncateSvgText(
+                                  isRelLca
+                                    ? `★ Tổ chung · ${doiLabel}`
+                                    : isFocus
+                                      ? `● Trung tâm · ${doiLabel}`
+                                      : node.parentSpouseIndex && node.parentSpouseName
+                                        ? `${doiLabel} · ${toCircledNumber(node.parentSpouseIndex)} ${node.parentSpouseName}`
+                                        : doiLabel,
+                                  22
+                                )}
                               </text>
 
                               <text
@@ -1620,103 +2026,158 @@ export const PedigreeVectorCanvas = React.forwardRef<
                           )}
                         </g>
 
-                        {/* Fused Spouse Footer Strip (Clipped seamlessly inside the single card!) */}
-                        <g
-                          data-node-hit="true"
-                          className="cursor-pointer"
-                          clipPath={`url(#card-clip-${node.id})`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (dragRef.current.moved) return;
-                            onSelectNode(node.spouse!.id);
-                          }}
-                          onDoubleClick={(e) => {
-                            e.stopPropagation();
-                            onOpenQuickProfile(node.spouse!.id);
-                          }}
-                        >
-                          <rect
-                            x={node.spouseX}
-                            y={node.spouseY}
-                            width={node.spouseW}
-                            height={node.spouseH}
-                            fill={
-                              isSpouseSelected
-                                ? isGold
-                                  ? '#352A1B'
-                                  : '#ECFDF5'
-                                : palette.spouseBg
-                            }
-                          />
-                          <line
-                            x1={node.x + 8}
-                            y1={node.spouseY}
-                            x2={node.x + node.boxW - 8}
-                            y2={node.spouseY}
-                            stroke={isFocus && !isGold ? 'rgba(255,255,255,0.2)' : palette.spouseDivider}
-                            strokeWidth={1}
-                          />
+                        {/* Fused Multi-Spouse Footer Strips (ALL visible spouses individually clickable inside 1 seamless card!) */}
+                        {(() => {
+                          const visibleStrips = node.spouseEntries.slice(0, 4);
+                          const overflowCount = Math.max(0, node.spouseEntries.length - visibleStrips.length);
+                          const stripH = TREE_V2_CFG.NORMAL.STACKED_SPOUSE_H;
+                          const isMulti = visibleStrips.length >= 2;
+                          return (
+                            <g clipPath={`url(#card-clip-${node.id})`}>
+                              {visibleStrips.map((entry, spIdx) => {
+                                const sp = entry.spouse;
+                                const stripY = node.spouseY + spIdx * stripH;
+                                const stripSelected = selectedNodeId === sp.id;
+                                const isLastStrip = spIdx === visibleStrips.length - 1;
+                                const labelText = isMulti
+                                  ? `${toCircledNumber(entry.displayIndex)} ${sp.fullName}${
+                                      entry.isDivorced ? ' (Ly hôn)' : ''
+                                    }${isLastStrip && overflowCount > 0 ? ` (+${overflowCount})` : ''}`
+                                  : `${entry.roleShortLabel}: ${sp.fullName}${
+                                      isLastStrip && overflowCount > 0 ? ` (+${overflowCount})` : ''
+                                    }`;
 
-                          {isFarZoom ? (
-                            <text
-                              x={node.spouseX + node.spouseW / 2}
-                              y={node.spouseY + node.spouseH / 2 + 4}
-                              textAnchor="middle"
-                              fontSize="10.5"
-                              fontWeight="600"
-                              fill={palette.textSpouse}
-                            >
-                              &amp; {truncateSvgText(getShortName(node.spouse!.fullName), 15)}
-                            </text>
-                          ) : (
-                            <>
-                              <circle
-                                cx={node.spouseX + 18}
-                                cy={node.spouseY + node.spouseH / 2}
-                                r={9.5}
-                                fill={palette.avatarBg}
-                                stroke={palette.spouseBorder}
-                                strokeWidth={1}
-                              />
-                              {node.spouse!.photoUrl ? (
-                                <image
-                                  href={node.spouse!.photoUrl}
-                                  x={node.spouseX + 8.5}
-                                  y={node.spouseY + node.spouseH / 2 - 9.5}
-                                  width={19}
-                                  height={19}
-                                  preserveAspectRatio="xMidYMid slice"
-                                  clipPath={`url(#av-sp-${node.id})`}
-                                />
-                              ) : (
-                                <text
-                                  x={node.spouseX + 18}
-                                  y={node.spouseY + node.spouseH / 2 + 3}
-                                  textAnchor="middle"
-                                  fontSize="7.5"
-                                  fontWeight="700"
-                                  fill={palette.textSpouse}
-                                >
-                                  {getInitials(node.spouse!.fullName)}
-                                </text>
-                              )}
-                              <text
-                                x={node.spouseX + 33}
-                                y={node.spouseY + node.spouseH / 2 + 3.5}
-                                fontSize="10"
-                                fontWeight="600"
-                                fill={palette.textSpouse}
-                              >
-                                {truncateSvgText(
-                                  `${node.spouse!.gender === 'female' ? 'Vợ' : 'Chồng'}: ${node.spouse!.fullName}${
-                                    node.extraSpousesCount > 0 ? ` (+${node.extraSpousesCount})` : ''
-                                  }`,
-                                  22
-                                )}
-                              </text>
-                            </>
-                          )}
-                        </g>
+                                return (
+                                  <g
+                                    key={`strip-${node.id}-${sp.id}`}
+                                    data-node-hit="true"
+                                    className="cursor-pointer"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (dragRef.current.moved) return;
+                                      handleTapMember(sp.id, {
+                                        x: node.x,
+                                        y: node.y,
+                                        w: node.boxW,
+                                        h: node.boxH,
+                                      });
+                                    }}
+                                    onDoubleClick={(e) => {
+                                      e.stopPropagation();
+                                      onOpenQuickProfile(sp.id);
+                                    }}
+                                  >
+                                    <rect
+                                      x={node.spouseX}
+                                      y={stripY}
+                                      width={node.spouseW}
+                                      height={stripH}
+                                      fill={
+                                        stripSelected
+                                          ? isGold
+                                            ? '#352A1B'
+                                            : '#ECFDF5'
+                                          : palette.spouseBg
+                                      }
+                                    />
+                                    <line
+                                      x1={node.x + 8}
+                                      y1={stripY}
+                                      x2={node.x + node.boxW - 8}
+                                      y2={stripY}
+                                      stroke={
+                                        entry.isDivorced
+                                          ? isGold
+                                            ? '#6A5B47'
+                                            : '#CBD5E1'
+                                          : isFocus && !isGold
+                                            ? 'rgba(255,255,255,0.2)'
+                                            : palette.spouseDivider
+                                      }
+                                      strokeWidth={1}
+                                      strokeDasharray={entry.isDivorced ? '3 2.5' : undefined}
+                                    />
+
+                                    {isFarZoom ? (
+                                      <text
+                                        x={node.spouseX + node.spouseW / 2}
+                                        y={stripY + stripH / 2 + 4}
+                                        textAnchor="middle"
+                                        fontSize="10"
+                                        fontWeight="600"
+                                        fill={palette.textSpouse}
+                                        opacity={entry.isDivorced ? 0.72 : 1}
+                                      >
+                                        {isMulti
+                                          ? `${toCircledNumber(entry.displayIndex)} ${truncateSvgText(getShortName(sp.fullName), 13)}`
+                                          : `${entry.isDivorced ? '⊘ ' : '& '}${truncateSvgText(getShortName(sp.fullName), 15)}`}
+                                      </text>
+                                    ) : (
+                                      <>
+                                        <circle
+                                          cx={node.spouseX + 18}
+                                          cy={stripY + stripH / 2}
+                                          r={9.5}
+                                          fill={palette.avatarBg}
+                                          stroke={
+                                            stripSelected
+                                              ? palette.cardSelectedBorder
+                                              : entry.isDivorced
+                                                ? isGold
+                                                  ? '#7C6D58'
+                                                  : '#94A3B8'
+                                                : palette.spouseBorder
+                                          }
+                                          strokeWidth={stripSelected ? 1.5 : 1}
+                                          strokeDasharray={entry.isDivorced ? '2 1.5' : undefined}
+                                        />
+                                        {sp.photoUrl ? (
+                                          <image
+                                            href={sp.photoUrl}
+                                            x={node.spouseX + 8.5}
+                                            y={stripY + stripH / 2 - 9.5}
+                                            width={19}
+                                            height={19}
+                                            preserveAspectRatio="xMidYMid slice"
+                                            clipPath={`url(#av-sp-${node.id}-${spIdx})`}
+                                            opacity={entry.isDivorced ? 0.65 : !sp.isLiving ? 0.82 : 1}
+                                          />
+                                        ) : (
+                                          <text
+                                            x={node.spouseX + 18}
+                                            y={stripY + stripH / 2 + 3}
+                                            textAnchor="middle"
+                                            fontSize="7.5"
+                                            fontWeight="700"
+                                            fill={palette.textSpouse}
+                                            opacity={entry.isDivorced ? 0.7 : 1}
+                                          >
+                                            {getInitials(sp.fullName)}
+                                          </text>
+                                        )}
+                                        <text
+                                          x={node.spouseX + 33}
+                                          y={stripY + stripH / 2 + 3.5}
+                                          fontSize="9.8"
+                                          fontWeight="600"
+                                          fill={
+                                            stripSelected
+                                              ? palette.cardSelectedBorder
+                                              : entry.isDivorced
+                                                ? palette.textSecondary
+                                                : palette.textSpouse
+                                          }
+                                        >
+                                          {truncateSvgText(labelText, 22)}
+                                        </text>
+                                      </>
+                                    )}
+                                  </g>
+                                );
+                              })}
+                            </g>
+                          );
+                        })()}
 
                         {/* Single Crisp Outer Border */}
                         <rect
@@ -1742,7 +2203,12 @@ export const PedigreeVectorCanvas = React.forwardRef<
                           onClick={(e) => {
                             e.stopPropagation();
                             if (dragRef.current.moved) return;
-                            onSelectNode(m.id);
+                            handleTapMember(m.id, {
+                              x: node.primaryX,
+                              y: node.primaryY,
+                              w: node.primaryW,
+                              h: node.primaryH,
+                            });
                           }}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
@@ -1831,11 +2297,16 @@ export const PedigreeVectorCanvas = React.forwardRef<
                                       : subColor
                                 }
                               >
-                                {isRelLca
-                                  ? `★ Tổ chung · ${doiLabel}`
-                                  : isFocus
-                                    ? `● Trung tâm · ${doiLabel}`
-                                    : doiLabel}
+                                {truncateSvgText(
+                                  isRelLca
+                                    ? `★ Tổ chung · ${doiLabel}`
+                                    : isFocus
+                                      ? `● Trung tâm · ${doiLabel}`
+                                      : node.parentSpouseIndex && node.parentSpouseName
+                                        ? `${doiLabel} · ${toCircledNumber(node.parentSpouseIndex)} ${node.parentSpouseName}`
+                                        : doiLabel,
+                                  22
+                                )}
                               </text>
                               <text
                                 x={node.primaryX + 50}
@@ -1872,7 +2343,12 @@ export const PedigreeVectorCanvas = React.forwardRef<
                             onClick={(e) => {
                               e.stopPropagation();
                               if (dragRef.current.moved) return;
-                              onSelectNode(node.spouse!.id);
+                              handleTapMember(node.spouse!.id, {
+                                x: node.spouseX,
+                                y: node.spouseY,
+                                w: node.spouseW,
+                                h: node.spouseH,
+                              });
                             }}
                             onDoubleClick={(e) => {
                               e.stopPropagation();
@@ -2068,6 +2544,29 @@ export const PedigreeVectorCanvas = React.forwardRef<
                 </>
               )}
             </button>
+
+            {onToggleCompact && (
+              <button
+                type="button"
+                data-testid="v2-hud-toggle-compact"
+                onClick={onToggleCompact}
+                title={compact ? 'Chuyển sang Thẻ đầy đủ' : 'Chuyển sang Icon tròn gọn'}
+                aria-label={compact ? 'Chuyển sang Thẻ đầy đủ' : 'Chuyển sang Icon tròn gọn'}
+                className={`h-8 px-2.5 rounded-xl border backdrop-blur-md text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors ${palette.hudSurface} ${palette.hudButtonHover}`}
+              >
+                {compact ? (
+                  <>
+                    <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span className="hidden md:inline whitespace-nowrap">Thẻ đủ</span>
+                  </>
+                ) : (
+                  <>
+                    <CircleDot className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span className="hidden md:inline whitespace-nowrap">Icon tròn</span>
+                  </>
+                )}
+              </button>
+            )}
 
             {isMobile && onSwitchToMobileDrilldown && (
               <button
@@ -2269,137 +2768,218 @@ export const PedigreeVectorCanvas = React.forwardRef<
             </div>
           )}
 
-          {/* ==================== QUICK INFO POPOVER ON SINGLE TAP (PRIMARY OR SPOUSE) ==================== */}
-          {selectedMemberInfo && (
-            <div
-              data-hud-control="true"
-              className={`absolute bottom-14 sm:bottom-3 left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-auto sm:min-w-[380px] sm:max-w-[540px] z-30 rounded-2xl border backdrop-blur-md shadow-xl px-4 py-3 space-y-2.5 ${palette.hudSurface}`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <MemberAvatar member={selectedMemberInfo.member} size="md" />
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold truncate">
-                      {selectedMemberInfo.member.fullName}
-                    </p>
-                    <p className="text-xs opacity-75 truncate">
-                      {lineageMap[selectedMemberInfo.member.id]?.doi
-                        ? `Đời ${lineageMap[selectedMemberInfo.member.id].doi}`
-                        : selectedMemberInfo.member.gender === 'female'
-                          ? 'Nữ'
-                          : 'Nam'}
-                      {formatLifeShort(selectedMemberInfo.member)
-                        ? ` · ${formatLifeShort(selectedMemberInfo.member)}`
-                        : ''}
-                      {selectedMemberInfo.node && selectedMemberInfo.node.totalChildrenCount > 0
-                        ? ` · ${selectedMemberInfo.node.totalChildrenCount} con`
-                        : ''}
-                    </p>
-                    {selectedMemberInfo.partnerMember && (
-                      <p className="text-[11px] opacity-75 truncate mt-0.5">
-                        {selectedMemberInfo.isSpousePick
-                          ? `${selectedMemberInfo.member.gender === 'female' ? 'Vợ' : 'Chồng'} của ${selectedMemberInfo.partnerMember.fullName}`
-                          : `Phối ngẫu: ${selectedMemberInfo.partnerMember.fullName}`}
-                      </p>
+          {/* ==================== MODE-ADAPTIVE ANCHORED FLOATING CALLOUT RIGHT BESIDE TAPPED NODE ==================== */}
+          {selectedMemberInfo && calloutBox && (() => {
+            const selMember = selectedMemberInfo.member;
+            const selNode = selectedMemberInfo.node;
+            const selLin = lineageMap[selMember.id];
+            const selLife = formatLifeWithAge(selMember);
+            const selSpouseEntry = selectedMemberInfo.selectedSpouseEntry;
+            const selDoiText = selLin?.doi
+              ? `Đời ${selLin.doi}`
+              : selectedMemberInfo.isSpousePick
+                ? selSpouseEntry?.roleShortLabel ??
+                  (selMember.gender === 'female' ? 'Vợ' : 'Chồng')
+                : '';
+            const parentNote =
+              !selectedMemberInfo.isSpousePick && selNode.parentSpouseName
+                ? `Con bà ${selNode.parentSpouseName}`
+                : '';
+            const metaLine = [selDoiText, selLife, parentNote].filter(Boolean).join(' · ');
+            const switchTargets = selectedMemberInfo.switchTargets;
+            const hasMultiSwitch = switchTargets.length > 1;
+
+            return (
+              <div
+                data-hud-control="true"
+                data-testid="treev2-anchored-callout"
+                style={{
+                  left: `${Math.round(calloutBox.left)}px`,
+                  top: `${Math.round(calloutBox.top)}px`,
+                  width: `${Math.round(calloutBox.width)}px`,
+                }}
+                className={`absolute z-30 border shadow-xl backdrop-blur-md transition-[left,top] duration-150 ${
+                  isCircleMode ? 'rounded-2xl p-1.5' : 'rounded-full p-1'
+                } ${
+                  isGold
+                    ? 'bg-[#1D1711]/97 border-[#634C2C] text-[#F7F0E3]'
+                    : 'bg-white/98 border-[#D7CFC0] text-stone-900'
+                }`}
+              >
+                {/* Directional Caret Arrow pointing directly at the tapped node */}
+                <div
+                  aria-hidden="true"
+                  style={{ left: `${Math.round(calloutBox.arrowX - 5)}px` }}
+                  className={`absolute w-2.5 h-2.5 rotate-45 ${
+                    calloutBox.placement === 'above'
+                      ? '-bottom-[5.5px] border-r border-b'
+                      : '-top-[5.5px] border-l border-t'
+                  } ${
+                    isGold
+                      ? 'bg-[#1D1711] border-[#634C2C]'
+                      : 'bg-white border-[#D7CFC0]'
+                  }`}
+                />
+
+                {/* Tier 1 (Icon tròn mode only): Compact basic info + 1-tap switcher for EVERY spouse */}
+                {isCircleMode && (
+                  <div
+                    className={`relative px-2 pb-1.5 mb-1.5 border-b ${
+                      isGold ? 'border-[#3A2E1F]' : 'border-[#EDE7DC]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[12px] font-bold leading-tight truncate">
+                          {selMember.fullName}
+                        </p>
+                        {metaLine && (
+                          <p
+                            className={`text-[10.5px] leading-tight truncate mt-0.5 tabular-nums ${
+                              isGold ? 'text-[#C8B594]' : 'text-stone-500'
+                            }`}
+                          >
+                            {metaLine}
+                          </p>
+                        )}
+                      </div>
+
+                      {!hasMultiSwitch && switchTargets.length === 1 && (
+                        <button
+                          type="button"
+                          data-testid="treev2-callout-switch-partner"
+                          onClick={() => onSelectNode(switchTargets[0].member.id)}
+                          title={`Chuyển nhanh sang ${switchTargets[0].member.fullName}`}
+                          className={`shrink-0 h-6 px-2 rounded-full border text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap max-w-[112px] ${
+                            isGold
+                              ? 'bg-[#2B2217] border-[#5D492C] text-[#F2C15A] hover:bg-[#382C1E]'
+                              : 'bg-[#FAF7F2] border-[#DED6C8] text-stone-700 hover:bg-stone-100'
+                          }`}
+                        >
+                          {switchTargets[0].isDivorced ? (
+                            <span className="text-[10px] opacity-70" aria-hidden="true">⊘</span>
+                          ) : (
+                            <Heart className="w-2.5 h-2.5 shrink-0 text-rose-500 fill-rose-500" aria-hidden="true" />
+                          )}
+                          <span className="truncate">
+                            {getShortName(switchTargets[0].member.fullName)}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {hasMultiSwitch && (
+                      <div className="flex items-center gap-1 mt-1.5 overflow-x-auto no-scrollbar">
+                        {switchTargets.map((target) => (
+                          <button
+                            key={`sw-${target.member.id}`}
+                            type="button"
+                            data-testid="treev2-callout-switch-partner"
+                            onClick={() => onSelectNode(target.member.id)}
+                            title={`Chuyển nhanh sang ${target.member.fullName}${target.isDivorced ? ' (Đã ly hôn)' : ''}`}
+                            className={`shrink-0 h-6 px-2 rounded-full border text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                              isGold
+                                ? 'bg-[#2B2217] border-[#5D492C] text-[#F2C15A] hover:bg-[#382C1E]'
+                                : 'bg-[#FAF7F2] border-[#DED6C8] text-stone-700 hover:bg-stone-100'
+                            }`}
+                          >
+                            {target.isDivorced ? (
+                              <span className="opacity-70" aria-hidden="true">⊘</span>
+                            ) : (
+                              <Heart className="w-2.5 h-2.5 shrink-0 text-rose-500 fill-rose-500" aria-hidden="true" />
+                            )}
+                            <span>
+                              {target.index ? `${toCircledNumber(target.index)} ` : ''}
+                              {getShortName(target.member.fullName)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onSelectNode(null)}
-                  aria-label="Đóng thông tin nhanh"
-                  className={`w-7 h-7 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer ${palette.hudButtonHover}`}
-                >
-                  <X className="w-4 h-4" aria-hidden="true" />
-                </button>
-              </div>
+                )}
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onOpenQuickProfile(selectedMemberInfo.member.id)}
-                  className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                    isGold
-                      ? 'bg-[#D99B26] hover:bg-[#E5AA36] text-[#140F0A]'
-                      : 'bg-emerald-950 hover:bg-emerald-900 text-white'
-                  }`}
-                >
-                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Xem hồ sơ</span>
-                </button>
-
-                {selectedMemberInfo.member.id !== focusId && (
+                {/* Action Row */}
+                <div className="relative flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => {
-                      onSetAsFocus(selectedMemberInfo.member.id);
+                      const id = selMember.id;
                       onSelectNode(null);
+                      onOpenQuickProfile(id);
                     }}
-                    className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    className={`flex-1 h-[34px] px-2.5 rounded-full text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
                       isGold
-                        ? 'border-[#5E4A2E] bg-[#261E15] hover:bg-[#352A1D] text-[#F5EDE0]'
-                        : 'border-[#DFD8CA] bg-[#FAF8F4] hover:bg-stone-200/70 text-stone-800'
+                        ? 'bg-[#F2C15A] hover:bg-[#F7CE76] text-[#1A130B]'
+                        : 'bg-emerald-950 hover:bg-emerald-900 text-white'
                     }`}
                   >
-                    <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Đặt trung tâm</span>
+                    <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Hồ sơ</span>
                   </button>
-                )}
 
-                {selectedMemberInfo.member.id !== focusId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onCompareWithMember(selectedMemberInfo.member.id);
-                      onSelectNode(null);
-                    }}
-                    className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      isGold
-                        ? 'border-[#6D5533] bg-[#2C2215] hover:bg-[#3B2E1C] text-[#F5C76B]'
-                        : 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950'
-                    }`}
-                  >
-                    <Users className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Cây quan hệ</span>
-                  </button>
-                )}
-
-                {selectedMemberInfo.node &&
-                  selectedMemberInfo.node.totalChildrenCount > 0 &&
-                  !selectedMemberInfo.node.hiddenByPatrilineal && (
+                  {selMember.id !== focusId && (
                     <button
                       type="button"
-                      onClick={() => handleToggleNodeAnchored(selectedMemberInfo.node!)}
-                      className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      onClick={() => {
+                        const id = selMember.id;
+                        onSelectNode(null);
+                        onSetAsFocus(id);
+                      }}
+                      className={`flex-1 h-[34px] px-2.5 rounded-full border text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
                         isGold
-                          ? 'border-[#5E4A2E] bg-transparent hover:bg-[#2B2218] text-[#E6D1A6]'
-                          : 'border-[#DFD8CA] bg-white hover:bg-stone-100 text-stone-700'
+                          ? 'bg-[#2A2116] border-[#5E4A2D] text-[#F5EDE0] hover:bg-[#382C1D]'
+                          : 'bg-[#FAF8F4] border-[#DCD4C5] text-stone-800 hover:bg-stone-100'
                       }`}
                     >
-                      <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>
-                        {selectedMemberInfo.node.hiddenChildrenCount > 0
-                          ? `Mở nhánh (+${selectedMemberInfo.node.totalDescendantCount})`
-                          : 'Thu nhánh'}
-                      </span>
+                      <Crosshair className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Trung tâm</span>
                     </button>
                   )}
 
-                {selectedMemberInfo.node && selectedMemberInfo.node.id !== layout.rootId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSetAsRoot(selectedMemberInfo.node!.id);
-                      onSelectNode(null);
-                    }}
-                    className={`h-8 px-2 rounded-lg text-xs font-medium opacity-80 hover:opacity-100 cursor-pointer ${palette.hudButtonHover}`}
-                  >
-                    Đặt gốc nhánh
-                  </button>
-                )}
+                  {selMember.id !== focusId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = selMember.id;
+                        onSelectNode(null);
+                        onCompareWithMember(id);
+                      }}
+                      title="Mở Cây Quan Hệ giữa 2 người"
+                      aria-label="Mở Cây Quan Hệ giữa 2 người"
+                      className={`w-[34px] h-[34px] rounded-full border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                        isGold
+                          ? 'bg-[#2C2215] border-[#6D5533] text-[#F5C76B] hover:bg-[#3B2E1C]'
+                          : 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100'
+                      }`}
+                    >
+                      <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+
+                  {selectedMemberInfo.node && selectedMemberInfo.node.id !== layout.rootId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = selectedMemberInfo.node!.id;
+                        onSelectNode(null);
+                        onSetAsRoot(id);
+                      }}
+                      title="Đặt làm gốc nhánh phả đồ"
+                      aria-label="Đặt làm gốc nhánh phả đồ"
+                      className={`w-[34px] h-[34px] rounded-full border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                        isGold
+                          ? 'bg-[#221B12] border-[#4A3B26] text-[#E7C271] hover:bg-[#2F2519]'
+                          : 'bg-white border-[#E2DCD0] text-stone-700 hover:bg-stone-50'
+                      }`}
+                    >
+                      <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
 
         {/* QUIET BOTTOM HELPER LINE (DESKTOP) */}

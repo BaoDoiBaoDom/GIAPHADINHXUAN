@@ -13,13 +13,14 @@ import {
   CircleDot,
   Crosshair,
   Download,
+  Expand,
   Eye,
   GitBranch,
   Home,
   LayoutGrid,
   Maximize2,
-  Minimize2,
   Moon,
+  Shrink,
   Sun,
   UserCheck,
   ZoomIn,
@@ -281,9 +282,24 @@ export const Tree5VectorCanvas = React.forwardRef<
     }, []);
 
     useEffect(() => {
-      const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+      const onFsChange = () => {
+        if (document.fullscreenElement) {
+          setIsFullscreen(true);
+        } else {
+          setIsFullscreen(false);
+        }
+      };
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          setIsFullscreen(false);
+        }
+      };
       document.addEventListener('fullscreenchange', onFsChange);
-      return () => document.removeEventListener('fullscreenchange', onFsChange);
+      window.addEventListener('keydown', onKeyDown);
+      return () => {
+        document.removeEventListener('fullscreenchange', onFsChange);
+        window.removeEventListener('keydown', onKeyDown);
+      };
     }, []);
 
     const clampZoom = useCallback(
@@ -566,14 +582,28 @@ export const Tree5VectorCanvas = React.forwardRef<
     const toggleFullscreen = async () => {
       const el = containerRef.current;
       if (!el) return;
+      if (isFullscreen) {
+        if (document.fullscreenElement) {
+          try {
+            await document.exitFullscreen();
+          } catch {
+            // fallback to CSS exit
+          }
+        }
+        setIsFullscreen(false);
+        return;
+      }
       try {
-        if (!document.fullscreenElement) {
+        if (typeof el.requestFullscreen === 'function') {
           await el.requestFullscreen();
+          setIsFullscreen(true);
         } else {
-          await document.exitFullscreen();
+          // iOS Safari & mobile browsers without Fullscreen API -> CSS full-viewport overlay
+          setIsFullscreen(true);
         }
       } catch {
-        // ignore if blocked by iframe policy
+        // Fallback smoothly when blocked by iframe policy
+        setIsFullscreen(true);
       }
     };
 
@@ -607,6 +637,8 @@ export const Tree5VectorCanvas = React.forwardRef<
               coupleFrameBg: '#271E11',
               coupleFrameBorder: '#F2C15A',
               coupleFrameInner: '#70552C',
+              softCapsuleBg: '#1C160F',
+              softCapsuleBorder: '#574327',
               textPrimary: '#F7F0E3',
               textSecondary: '#C6B497',
               textMuted: '#9E8B70',
@@ -655,6 +687,8 @@ export const Tree5VectorCanvas = React.forwardRef<
               coupleFrameBg: '#FBF1DB',
               coupleFrameBorder: '#B97E1F',
               coupleFrameInner: '#E7C888',
+              softCapsuleBg: '#FCF7EC',
+              softCapsuleBorder: '#DFCCA8',
               textPrimary: '#1C1917',
               textSecondary: '#57534E',
               textMuted: '#78716C',
@@ -796,7 +830,7 @@ export const Tree5VectorCanvas = React.forwardRef<
       return palette.edgePaternal;
     };
 
-    const getAvatarGeometry = (slot: Tree5PersonSlot) => {
+    const getAvatarGeometry = (slot: Tree5PersonSlot, isFocusUnit = false) => {
       if (slot.isStackedGrandchild) {
         const r = compact ? 12.5 : 14.5;
         const cx = slot.x + (compact ? 19 : 21);
@@ -804,9 +838,9 @@ export const Tree5VectorCanvas = React.forwardRef<
         return { cx, cy, r };
       }
       if (compact) {
-        const r = slot.isFocus ? 22 : slot.isSecondaryCircle ? 15 : 19;
+        const r = slot.isFocus ? 22 : slot.isSecondaryCircle ? 16 : 19;
         const cx = slot.x + slot.w / 2;
-        const cy = slot.y + (slot.isFocus ? 27 : 23);
+        const cy = slot.y + (isFocusUnit || slot.isFocus ? 27 : 23);
         return { cx, cy, r };
       }
       if (slot.isStackedSpouse) {
@@ -1044,36 +1078,42 @@ export const Tree5VectorCanvas = React.forwardRef<
       const m = slot.member;
       const lin = lineageMap[m.id];
       const isFocus = slot.isFocus;
+      const isFocusUnit = unit.kind === 'focus';
       const isSelected = selectedMemberId === m.id;
       const isDeceased = !m.isLiving;
-      const { cx, cy, r } = getAvatarGeometry(slot);
+      const { cx, cy, r } = getAvatarGeometry(slot, isFocusUnit);
       const clipId = `t5-av-${unit.id}-${m.id}`;
       const badgeDoi = getCircleDoiNumber(lin);
 
+      const isDivorcedSlot = Boolean(slot.isDivorced);
+      const divorcedStroke = isGold ? '#8B7B65' : '#94A3B8';
       const ringColor = isSelected
         ? palette.cardSelectedBorder
-        : isFocus
-          ? isGold
-            ? '#F5C76B'
-            : '#064E3B'
-          : slot.side === 'maternal'
-            ? palette.edgeMaternal
-            : slot.isSpouse
-              ? palette.bridgeStroke
-              : m.gender === 'female'
-                ? isGold
-                  ? '#D48C9A'
-                  : '#D97706'
-                : palette.edgePaternal;
+        : isDivorcedSlot
+          ? divorcedStroke
+          : isFocus
+            ? isGold
+              ? '#F5C76B'
+              : '#064E3B'
+            : slot.side === 'maternal'
+              ? palette.edgeMaternal
+              : slot.isSpouse
+                ? palette.bridgeStroke
+                : m.gender === 'female'
+                  ? isGold
+                    ? '#D48C9A'
+                    : '#D97706'
+                  : palette.edgePaternal;
 
-      const labelPillY = slot.y + (isFocus ? 53 : 45);
+      // Keep Focus & Focus-spouse labels aligned on the exact same horizontal baseline!
+      const labelPillY = slot.y + (isFocusUnit ? 53 : 45);
       const shortName = truncateText(
         getShortName(m.fullName),
-        slot.isSecondaryCircle ? 9 : 11
+        slot.isSecondaryCircle ? 9 : 10
       );
       const shortRole = truncateText(
         slot.roleLabel,
-        slot.isSecondaryCircle ? 10 : 12
+        slot.isSecondaryCircle ? 11 : 15
       );
 
       return (
@@ -1135,6 +1175,7 @@ export const Tree5VectorCanvas = React.forwardRef<
             }
             stroke={ringColor}
             strokeWidth={isFocus || isSelected ? 2.5 : 1.8}
+            strokeDasharray={isDivorcedSlot && !isSelected ? '3.5 2.5' : undefined}
           />
 
           {m.photoUrl ? (
@@ -1225,11 +1266,13 @@ export const Tree5VectorCanvas = React.forwardRef<
             fontSize={slot.isSecondaryCircle ? '8' : '8.6'}
             fontWeight="600"
             fill={
-              slot.isSpouse
-                ? palette.textSpouseRole
-                : slot.side === 'maternal'
-                  ? palette.textRoleMaternal
-                  : palette.textRolePaternal
+              isDivorcedSlot
+                ? palette.textMuted
+                : slot.isSpouse
+                  ? palette.textSpouseRole
+                  : slot.side === 'maternal'
+                    ? palette.textRoleMaternal
+                    : palette.textRolePaternal
             }
             style={{ fontFamily: 'ui-sans-serif, system-ui, sans-serif' }}
           >
@@ -1253,10 +1296,12 @@ export const Tree5VectorCanvas = React.forwardRef<
       const { cx: avatarCx, cy: avatarCy, r: avatarR } = getAvatarGeometry(slot);
       const clipId = `t5-av-${unit.id}-${m.id}`;
 
-      // Lightweight stacked Con Dâu / Con Rể footer strip with mini Heart ♥
+      // Lightweight stacked Con Dâu / Con Rể footer strip with mini Heart ♥ (or neutral ⊘ when divorced)
       if (slot.isStackedSpouse) {
         const textX = avatarCx + avatarR + 8;
         const lifeShort = formatLifeShort(m);
+        const isDivorcedSp = Boolean(slot.isDivorced);
+        const divNeutral = isGold ? '#8B7B65' : '#94A3B8';
         return (
           <g
             key={`${unit.id}-${m.id}`}
@@ -1287,14 +1332,16 @@ export const Tree5VectorCanvas = React.forwardRef<
                 width={slot.w}
                 height={slot.h}
                 fill={palette.stackedSpouseBg}
+                opacity={isDivorcedSp ? 0.78 : 1}
               />
               <line
                 x1={slot.x}
                 y1={slot.y}
                 x2={slot.x + slot.w}
                 y2={slot.y}
-                stroke={palette.stackedSpouseDivider}
+                stroke={isDivorcedSp ? divNeutral : palette.stackedSpouseDivider}
                 strokeWidth={1.1}
+                strokeDasharray={isDivorcedSp ? '3.5 2.5' : undefined}
               />
             </g>
 
@@ -1317,8 +1364,9 @@ export const Tree5VectorCanvas = React.forwardRef<
               cy={avatarCy}
               r={avatarR}
               fill={palette.avatarBg}
-              stroke={palette.bridgeStroke}
+              stroke={isDivorcedSp ? divNeutral : palette.bridgeStroke}
               strokeWidth={1.2}
+              strokeDasharray={isDivorcedSp ? '2.5 2' : undefined}
             />
             {m.photoUrl ? (
               <image
@@ -1344,30 +1392,53 @@ export const Tree5VectorCanvas = React.forwardRef<
               </text>
             )}
 
-            {/* Mini crisp rose heart ♥ before Con dâu / Con rể role */}
-            <path
-              d={HEART_UNIT_PATH}
-              transform={`translate(${textX + 3.5}, ${slot.y + 10.5}) scale(3.5)`}
-              fill={palette.heartFill}
-              pointerEvents="none"
-            />
+            {/* Mini crisp rose heart ♥ for active marriage, or calm neutral ⊘ for divorced */}
+            {isDivorcedSp ? (
+              <g pointerEvents="none">
+                <circle
+                  cx={textX + 3.5}
+                  cy={slot.y + 10.2}
+                  r={3.3}
+                  fill="none"
+                  stroke={divNeutral}
+                  strokeWidth={1.1}
+                />
+                <line
+                  x1={textX + 1.3}
+                  y1={slot.y + 12.4}
+                  x2={textX + 5.7}
+                  y2={slot.y + 8.0}
+                  stroke={divNeutral}
+                  strokeWidth={1.1}
+                />
+              </g>
+            ) : (
+              <path
+                d={HEART_UNIT_PATH}
+                transform={`translate(${textX + 3.5}, ${slot.y + 10.5}) scale(3.5)`}
+                fill={palette.heartFill}
+                pointerEvents="none"
+              />
+            )}
             <text
               x={textX + 10}
               y={slot.y + 13}
               fontSize="8.8"
               fontWeight="700"
-              fill={palette.textSpouseRole}
+              fill={isDivorcedSp ? palette.textMuted : palette.textSpouseRole}
               style={{ fontFamily: 'ui-sans-serif, system-ui, sans-serif' }}
             >
-              {slot.roleLabel}
-              {lifeShort ? ` · ${lifeShort}` : ''}
+              {truncateText(
+                `${slot.roleLabel}${lifeShort ? ` · ${lifeShort}` : ''}`,
+                22
+              )}
             </text>
             <text
               x={textX}
               y={slot.y + 25}
               fontSize="10.4"
               fontWeight="700"
-              fill={palette.textPrimary}
+              fill={isDivorcedSp ? palette.textSecondary : palette.textPrimary}
               style={{ fontFamily: 'ui-sans-serif, system-ui, sans-serif' }}
             >
               {truncateText(m.fullName, 20)}
@@ -1610,7 +1681,7 @@ export const Tree5VectorCanvas = React.forwardRef<
       );
     };
 
-    /* ==================== HEART MARRIAGE BRIDGES (♥) ==================== */
+    /* ==================== HEART & DIVORCED MARRIAGE BRIDGES ==================== */
     const renderHeartMedallion = (cx: number, cy: number, radius: number, heartScale: number) => (
       <g pointerEvents="none">
         <circle
@@ -1629,7 +1700,82 @@ export const Tree5VectorCanvas = React.forwardRef<
       </g>
     );
 
+    const renderDivorcedMedallion = (cx: number, cy: number, radius: number) => {
+      const neutralStroke = isGold ? '#9A8870' : '#94A3B8';
+      const innerR = Math.max(2.6, radius * 0.44);
+      return (
+        <g pointerEvents="none">
+          <circle
+            cx={cx}
+            cy={cy}
+            r={radius}
+            fill={isGold ? '#1B1611' : '#F8FAFC'}
+            stroke={neutralStroke}
+            strokeWidth={1.2}
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={innerR}
+            fill="none"
+            stroke={neutralStroke}
+            strokeWidth={1.2}
+          />
+          <line
+            x1={cx - innerR * 0.78}
+            y1={cy + innerR * 0.78}
+            x2={cx + innerR * 0.78}
+            y2={cy - innerR * 0.78}
+            stroke={neutralStroke}
+            strokeWidth={1.2}
+          />
+        </g>
+      );
+    };
+
     const renderBridge = (unit: Tree5UnitNode, b: Tree5MarriageBridge, idx: number) => {
+      if (b.isSeparatorOnly) {
+        // Subtle separator between 3+ adjacent spouses (never a heart between two wives!)
+        return (
+          <g key={`${unit.id}-br-${idx}`} pointerEvents="none">
+            <line
+              x1={b.x1 + 3}
+              y1={b.y1}
+              x2={b.x2 - 3}
+              y2={b.y2}
+              stroke={isGold ? '#5D4C37' : '#CBD5E1'}
+              strokeWidth={1.2}
+              strokeDasharray="2.5 3"
+              strokeOpacity={0.7}
+            />
+          </g>
+        );
+      }
+
+      if (b.isDivorced) {
+        // Divorced marriage bridge: calm neutral dashed line + hollow ⊘ medallion (NO red heart!)
+        const neutralStroke = isGold ? '#9A8870' : '#94A3B8';
+        return (
+          <g key={`${unit.id}-br-${idx}`} pointerEvents="none" data-divorced-bridge="true">
+            <line
+              x1={b.x1}
+              y1={b.y1}
+              x2={b.x2}
+              y2={b.y2}
+              stroke={neutralStroke}
+              strokeWidth={1.7}
+              strokeDasharray="4 3"
+              strokeOpacity={0.85}
+            />
+            {renderDivorcedMedallion(
+              b.midX,
+              b.midY,
+              unit.kind === 'child' ? 5.8 : compact ? 6.8 : 8.2
+            )}
+          </g>
+        );
+      }
+
       if (b.style === 'ceremonial') {
         // Focus Couple: rich double warm gold bar + prominent Rose Heart ♥ medallion
         return (
@@ -1692,7 +1838,7 @@ export const Tree5VectorCanvas = React.forwardRef<
         );
       }
 
-      // Lightweight secondary couples (Ông Bà + Heart ♥; Circle-mode Con Dâu/Rể + mini Heart ♥)
+      // Lightweight secondary couples (Ông Bà + Heart ♥; Circle-mode Con – Dâu/Rể solid rim-to-rim bridge + Heart ♥)
       const isChildCompanion = unit.kind === 'child';
       return (
         <g key={`${unit.id}-br-${idx}`} pointerEvents="none">
@@ -1703,28 +1849,19 @@ export const Tree5VectorCanvas = React.forwardRef<
             y2={b.y2}
             stroke={
               isChildCompanion
-                ? palette.bridgeMuted
+                ? palette.bridgeStroke
                 : unit.side === 'maternal'
                   ? palette.edgeMaternal
                   : palette.edgePaternal
             }
-            strokeWidth={isChildCompanion ? 1.5 : 1.9}
-            strokeDasharray={isChildCompanion ? '3 2' : undefined}
-            strokeOpacity={0.88}
+            strokeWidth={isChildCompanion ? 1.85 : 1.95}
+            strokeOpacity={0.92}
           />
-          {isChildCompanion ? (
-            <path
-              d={HEART_UNIT_PATH}
-              transform={`translate(${b.midX}, ${b.midY + 0.3}) scale(3.8)`}
-              fill={palette.heartFill}
-            />
-          ) : (
-            renderHeartMedallion(
-              b.midX,
-              b.midY,
-              compact ? 6.8 : 7.8,
-              compact ? 3.7 : 4.3
-            )
+          {renderHeartMedallion(
+            b.midX,
+            b.midY,
+            isChildCompanion ? 6.2 : compact ? 6.8 : 7.8,
+            isChildCompanion ? 3.4 : compact ? 3.7 : 4.3
           )}
         </g>
       );
@@ -1812,10 +1949,10 @@ export const Tree5VectorCanvas = React.forwardRef<
       <div
         ref={containerRef}
         data-testid="tree5-vector-canvas"
-        className={`relative overflow-hidden border transition-colors ${
+        className={`relative flex-1 flex flex-col overflow-hidden border transition-colors ${
           isFullscreen
-            ? 'fixed inset-0 z-50 rounded-none border-none'
-            : 'rounded-2xl shadow-xs'
+            ? 'fixed inset-0 z-50 w-screen h-[100dvh] rounded-none border-none'
+            : 'rounded-xl sm:rounded-2xl shadow-xs'
         } ${
           isGold ? 'bg-[#110E0B] border-[#3F3323]' : 'bg-[#FBF9F5] border-[#E5DFD3]'
         }`}
@@ -1831,12 +1968,12 @@ export const Tree5VectorCanvas = React.forwardRef<
             if (target?.closest('[data-hud-control="true"]')) return;
             zoomBy(1.22, e.clientX, e.clientY);
           }}
-          className={`relative w-full select-none touch-none ${
+          className={`relative w-full flex-1 select-none touch-none ${
             isFullscreen
-              ? 'h-screen'
+              ? 'h-[100dvh]'
               : isMobile
-                ? 'h-[calc(100dvh-286px)] min-h-[410px] max-h-[650px]'
-                : 'h-[72vh] min-h-[520px] max-h-[780px]'
+                ? 'h-[calc(100dvh-204px)] min-h-[440px]'
+                : 'h-[calc(100dvh-134px)] min-h-[540px]'
           } ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
         >
           <svg
@@ -1887,7 +2024,7 @@ export const Tree5VectorCanvas = React.forwardRef<
                     )}
                     {slots.map((slot) => {
                       if (!slot.member.photoUrl) return null;
-                      const { cx, cy, r } = getAvatarGeometry(slot);
+                      const { cx, cy, r } = getAvatarGeometry(slot, u.kind === 'focus');
                       return (
                         <clipPath
                           key={`clip-${u.id}-${slot.member.id}`}
@@ -2048,6 +2185,22 @@ export const Tree5VectorCanvas = React.forwardRef<
                         opacity={0.75}
                       />
                     </g>
+                  )}
+
+                  {/* Delicate Soft Couple Capsule for Circle-mode Child Couples (distinguishes couples from standalone siblings) */}
+                  {unit.showCoupleCapsule && !unit.showCeremonialFrame && (
+                    <rect
+                      x={unit.x}
+                      y={unit.y}
+                      width={unit.w}
+                      height={unit.h}
+                      rx={16}
+                      fill={palette.softCapsuleBg}
+                      fillOpacity={isGold ? 0.82 : 0.88}
+                      stroke={palette.softCapsuleBorder}
+                      strokeWidth={1.15}
+                      pointerEvents="none"
+                    />
                   )}
 
                   {/* Heart Marriage Bridges */}
@@ -2279,24 +2432,20 @@ export const Tree5VectorCanvas = React.forwardRef<
                 <Crosshair className="w-4 h-4" aria-hidden="true" />
               </button>
 
-              {!isMobile && (
-                <>
-                  <div className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`} />
-                  <button
-                    type="button"
-                    onClick={toggleFullscreen}
-                    title={isFullscreen ? 'Thoát toàn màn hình' : 'Xem toàn màn hình'}
-                    aria-label="Toàn màn hình"
-                    className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
-                  >
-                    {isFullscreen ? (
-                      <Minimize2 className="w-4 h-4" aria-hidden="true" />
-                    ) : (
-                      <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                  </button>
-                </>
-              )}
+              <div className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`} />
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                title={isFullscreen ? 'Thoát toàn màn hình' : 'Xem toàn màn hình'}
+                aria-label={isFullscreen ? 'Thoát toàn màn hình' : 'Xem toàn màn hình'}
+                className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
+              >
+                {isFullscreen ? (
+                  <Shrink className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Expand className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
             </div>
           </div>
 
