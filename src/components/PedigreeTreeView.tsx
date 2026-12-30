@@ -3,20 +3,15 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   ArrowUp,
-  ChevronDown,
   ChevronRight,
-  ChevronUp,
   CircleDot,
   Crosshair,
   GitBranch,
   Layers,
-  Maximize2,
-  Minimize2,
-  Minus,
-  Plus,
   Printer,
   RotateCcw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Users,
@@ -25,14 +20,13 @@ import {
 import type { LineageInfo, Marriage, Member } from '../types/genealogy';
 import { buildTree5, getMemberById } from '../utils/genealogy';
 import { normalizeTextVi } from '../utils/lineage';
+import { computeTree5Layout, type Tree5BranchChip } from '../utils/tree5Layout';
 import {
   buildRelationSubtreePlan,
   collapseRootDownOneGeneration,
   computeAccordionToggleMaps,
   computeDefaultTreeV2RootId,
   computeSmartV2CollapsedMap,
-  computeTreeV1AutoBudget,
-  computeTreeV1ExtraGen,
   computeTreeV2Layout,
   expandRootUpOneGeneration,
   findBloodPathFromRoot,
@@ -42,16 +36,15 @@ import {
   saveTreeV2Prefs,
   TREE_V2_CFG,
   type RelationSubtreePlan,
-  type TreeV1DisplayMode,
   type TreeV2LayoutNode,
   type TreeV2Prefs,
 } from '../utils/treeV2';
-import { MemberAvatar } from './MemberAvatar';
 import { MobileTreeDrilldownView } from './MobileTreeDrilldownView';
 import {
   PedigreeVectorCanvas,
   type PedigreeVectorCanvasHandle,
 } from './PedigreeVectorCanvas';
+import { Tree5VectorCanvas, type Tree5VectorCanvasHandle } from './Tree5VectorCanvas';
 import { TreePrintStudioModal } from './TreePrintStudioModal';
 
 interface PedigreeTreeViewProps {
@@ -60,6 +53,9 @@ interface PedigreeTreeViewProps {
   marriages?: Marriage[];
   lineageMap?: Record<string, LineageInfo>;
   initialMode?: 'v1' | 'v2';
+  defaultTreeMode?: 'v1' | 'v2';
+  canManageDefaultMode?: boolean;
+  onSaveDefaultTreeMode?: (mode: 'v1' | 'v2') => Promise<void>;
   onChangeFocus: (memberId: string) => void;
   onSelectProfile: (memberId: string) => void;
   onOpenKinshipWith?: (memberId: string) => void;
@@ -67,7 +63,7 @@ interface PedigreeTreeViewProps {
 
 type TreeEngineMode = 'v1' | 'v2';
 
-const MOBILE_BREAKPOINT_PX = 760; // Matches legacy GAS Z1 breakpoint
+const MOBILE_BREAKPOINT_PX = 760;
 
 function detectIsMobileViewport(): boolean {
   if (typeof window === 'undefined') return false;
@@ -80,49 +76,45 @@ function getCompactShortName(fullName: string): string {
   return parts.slice(-2).join(' ');
 }
 
-function getCompactInitials(fullName: string): string {
-  const parts = fullName.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return 'ĐX';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[parts.length - 2][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
-}
-
 export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
   focusId,
   members,
   marriages = [],
   lineageMap = {},
-  initialMode = 'v1',
+  initialMode = 'v2',
+  defaultTreeMode,
+  canManageDefaultMode = false,
+  onSaveDefaultTreeMode,
   onChangeFocus,
   onSelectProfile,
   onOpenKinshipWith,
 }) => {
+  const resolvedDefaultMode: TreeEngineMode = defaultTreeMode ?? initialMode;
   const [isMobile, setIsMobile] = useState<boolean>(() => detectIsMobileViewport());
-  const [mode, setMode] = useState<TreeEngineMode>(initialMode);
+  const [mode, setMode] = useState<TreeEngineMode>(resolvedDefaultMode);
+  const userManuallySwitchedModeRef = useRef(false);
+  const [savingDefaultMode, setSavingDefaultMode] = useState(false);
+  const [defaultModeNotice, setDefaultModeNotice] = useState<string | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
 
   // Shared smart searchable member picker state (works cleanly in both V1 and V2)
   const [memberSearch, setMemberSearch] = useState('');
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
 
-  // ==================== V1 (Cây 5 đời — Mặc định, tham khảo GAS) ====================
-  const [v1DisplayMode, setV1DisplayMode] = useState<TreeV1DisplayMode>('auto');
-  const [v1AutoCollapse, setV1AutoCollapse] = useState<boolean>(true);
+  // ==================== V1 (Cây 5 đời Nội – Ngoại — Vector SVG Đồng hồ cát) ====================
+  // Choice 2A: Mobile defaults to Icon tròn (compact=true), PC defaults to Thẻ đầy đủ (compact=false)
+  const [v1Compact, setV1Compact] = useState<boolean>(() => detectIsMobileViewport());
+  const v1ManualCompactRef = useRef<boolean>(false);
   const [v1ShowSpouses, setV1ShowSpouses] = useState<boolean>(true);
-  const [v1ShowParentSiblings, setV1ShowParentSiblings] = useState<boolean>(
-    () => !detectIsMobileViewport()
-  );
-  const [v1Expand7Gen, setV1Expand7Gen] = useState<boolean>(false);
-  const [v1Zoom, setV1Zoom] = useState<number>(100);
-  const [v1ExpandedSiblings, setV1ExpandedSiblings] = useState<boolean>(false);
-  const [v1ExpandedChildren, setV1ExpandedChildren] = useState<boolean>(false);
-  const [v1ExpandedParentSiblings, setV1ExpandedParentSiblings] = useState<boolean>(false);
-  const [v1ExpandedGrandchildren, setV1ExpandedGrandchildren] = useState<Record<string, boolean>>(
-    {}
-  );
+  // Choice 1A: Turning off Bên ngoại hides Ông Bà Ngoại & Cậu/Dì while keeping thẻ Mẹ
+  const [v1ShowMaternalSide, setV1ShowMaternalSide] = useState<boolean>(true);
+  const [v1ShowSiblings, setV1ShowSiblings] = useState<boolean>(true);
+  const [v1ShowPaternalAU, setV1ShowPaternalAU] = useState<boolean>(false);
+  const [v1ShowMaternalAU, setV1ShowMaternalAU] = useState<boolean>(false);
+  const [v1CollapsedChildIds, setV1CollapsedChildIds] = useState<Record<string, boolean>>({});
+  const [selectedV1MemberId, setSelectedV1MemberId] = useState<string | null>(null);
   const [v1History, setV1History] = useState<string[]>([]);
-  const v1ViewportRef = useRef<HTMLDivElement | null>(null);
-  const v1FocusCardRef = useRef<HTMLDivElement | null>(null);
+  const tree5CanvasRef = useRef<Tree5VectorCanvasHandle | null>(null);
 
   // ==================== V2 / V3 (Phả đồ toàn họ — Vector SVG Nâng cao) ====================
   const [prefs, setPrefs] = useState<TreeV2Prefs>(() => loadTreeV2Prefs());
@@ -161,6 +153,9 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
     const onResize = () => {
       const nextMobile = window.innerWidth < MOBILE_BREAKPOINT_PX;
       setIsMobile(nextMobile);
+      if (!v1ManualCompactRef.current) {
+        setV1Compact(nextMobile);
+      }
     };
     window.addEventListener('resize', onResize, { passive: true });
     return () => window.removeEventListener('resize', onResize);
@@ -171,13 +166,43 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
     saveTreeV2Prefs(prefs);
   }, [prefs]);
 
-  // Reset per-focus expansion states when focusId changes
+  // Sync default mode from Firestore clan settings until user manually toggles mode in this session
   useEffect(() => {
-    setV1ExpandedSiblings(false);
-    setV1ExpandedChildren(false);
-    setV1ExpandedParentSiblings(false);
-    setV1ExpandedGrandchildren({});
+    if (!userManuallySwitchedModeRef.current && defaultTreeMode) {
+      setMode(defaultTreeMode);
+    }
+  }, [defaultTreeMode]);
+
+  // Clear selected V1 popover when focusId changes
+  useEffect(() => {
+    setSelectedV1MemberId(null);
   }, [focusId]);
+
+  const handleSwitchMode = useCallback((nextMode: TreeEngineMode) => {
+    userManuallySwitchedModeRef.current = true;
+    setMode(nextMode);
+    setControlsOpen(false);
+    setSelectedV1MemberId(null);
+  }, []);
+
+  const handleSaveClanDefaultMode = useCallback(
+    async (nextDefault: TreeEngineMode) => {
+      if (!onSaveDefaultTreeMode || savingDefaultMode) return;
+      setSavingDefaultMode(true);
+      setDefaultModeNotice(null);
+      try {
+        await onSaveDefaultTreeMode(nextDefault);
+        setDefaultModeNotice(
+          nextDefault === 'v2'
+            ? 'Đã đặt "Phả đồ toàn họ" làm mặc định toàn họ.'
+            : 'Đã đặt "Cây 5 đời" làm mặc định toàn họ.'
+        );
+      } finally {
+        setSavingDefaultMode(false);
+      }
+    },
+    [onSaveDefaultTreeMode, savingDefaultMode]
+  );
 
   const navigateFocusV1 = useCallback(
     (nextId: string, pushHistory = true) => {
@@ -185,6 +210,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
       if (pushHistory && focusId) {
         setV1History((prev) => [...prev.slice(-14), focusId]);
       }
+      setSelectedV1MemberId(null);
       onChangeFocus(nextId);
     },
     [focusId, onChangeFocus]
@@ -194,10 +220,26 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
     setV1History((prev) => {
       if (prev.length === 0) return prev;
       const lastId = prev[prev.length - 1];
+      setSelectedV1MemberId(null);
       onChangeFocus(lastId);
       return prev.slice(0, -1);
     });
   }, [onChangeFocus]);
+
+  const handleJumpToV2WithMember = useCallback(
+    (memberId: string) => {
+      userManuallySwitchedModeRef.current = true;
+      setSelectedV1MemberId(null);
+      setControlsOpen(false);
+      setMode('v2');
+      if (memberId && memberId !== focusId) {
+        onChangeFocus(memberId);
+      } else {
+        setHighlightTargetId(memberId);
+      }
+    },
+    [focusId, onChangeFocus]
+  );
 
   const clanFounderId = useMemo(
     () => findClanFounderId(members, lineageMap),
@@ -233,68 +275,76 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId]);
 
-  // ==================== V1 DATA & GAS AUTO-COLLAPSE BUDGET ====================
+  // ==================== V1 DATA & VECTOR HOURGLASS LAYOUT ====================
   const tree5 = useMemo(
     () => buildTree5(focusId, members, marriages),
     [focusId, members, marriages]
   );
 
-  const v1Budget = useMemo(() => {
-    if (!tree5) return null;
-    return computeTreeV1AutoBudget(tree5, {
-      isMobile,
-      displayMode: v1DisplayMode,
-      autoCollapseEnabled: v1AutoCollapse,
-      expandedSiblings: v1ExpandedSiblings,
-      expandedChildren: v1ExpandedChildren,
-      expandedParentSiblings: v1ExpandedParentSiblings,
-      expandedGrandchildrenIds: v1ExpandedGrandchildren,
-    });
-  }, [
-    tree5,
-    isMobile,
-    v1DisplayMode,
-    v1AutoCollapse,
-    v1ExpandedSiblings,
-    v1ExpandedChildren,
-    v1ExpandedParentSiblings,
-    v1ExpandedGrandchildren,
-  ]);
+  // Choice 2A Smart Defaults whenever Focus person changes:
+  // - Siblings open if <= 5, auto-collapse into +N ACE chip if > 5
+  // - Grandchildren open if total <= 8, auto-collapse per child (+N cháu) if > 8
+  // - Cô/Chú/Bác & Cậu/Dì default collapsed into +N chips beside Cha/Mẹ
+  useEffect(() => {
+    if (!tree5) return;
+    const sibCount = tree5.olderSiblings.length + tree5.youngerSiblings.length;
+    setV1ShowSiblings(sibCount <= 5);
+    setV1ShowPaternalAU(false);
+    setV1ShowMaternalAU(false);
 
-  const v1ExtraGen = useMemo(() => {
-    if (!tree5) return null;
-    return computeTreeV1ExtraGen(tree5, members);
-  }, [tree5, members]);
-
-  const effectiveV1Compact = v1Budget?.effectiveCompact ?? isMobile;
-
-  // Center V1 horizontal scroll viewport in full mode (matches GAS centerTreeViewport)
-  const centerV1Viewport = useCallback(() => {
-    const vp = v1ViewportRef.current;
-    if (!vp || vp.scrollWidth <= vp.clientWidth) return;
-    const focusEl = v1FocusCardRef.current;
-    if (focusEl) {
-      const vpRect = vp.getBoundingClientRect();
-      const fRect = focusEl.getBoundingClientRect();
-      const centerX = fRect.left - vpRect.left + vp.scrollLeft + fRect.width / 2;
-      vp.scrollTo({
-        left: Math.max(0, Math.round(centerX - vp.clientWidth / 2)),
-        behavior: 'smooth',
-      });
+    const totalGc = tree5.children.reduce((sum, c) => sum + c.grandchildren.length, 0);
+    if (totalGc > 8) {
+      const nextCollapsed: Record<string, boolean> = {};
+      for (const c of tree5.children) {
+        if (c.grandchildren.length > 0) {
+          nextCollapsed[c.member.id] = true;
+        }
+      }
+      setV1CollapsedChildIds(nextCollapsed);
     } else {
-      vp.scrollTo({
-        left: Math.round((vp.scrollWidth - vp.clientWidth) / 2),
-        behavior: 'smooth',
-      });
+      setV1CollapsedChildIds({});
+    }
+  }, [tree5]);
+
+  const handleToggleV1Chip = useCallback((chip: Tree5BranchChip) => {
+    if (chip.kind === 'paternal_au') {
+      setV1ShowPaternalAU((v) => !v);
+    } else if (chip.kind === 'maternal_au') {
+      setV1ShowMaternalAU((v) => !v);
+    } else if (chip.kind === 'siblings') {
+      setV1ShowSiblings((v) => !v);
+    } else if (chip.kind === 'child_grandchildren' && chip.childMemberId) {
+      const cid = chip.childMemberId;
+      setV1CollapsedChildIds((prev) => ({
+        ...prev,
+        [cid]: !prev[cid],
+      }));
     }
   }, []);
 
-  useEffect(() => {
-    if (mode === 'v1' && !effectiveV1Compact) {
-      const t = window.setTimeout(centerV1Viewport, 80);
-      return () => window.clearTimeout(t);
-    }
-  }, [mode, effectiveV1Compact, focusId, centerV1Viewport]);
+  const tree5Layout = useMemo(() => {
+    if (!tree5) return null;
+    return computeTree5Layout(tree5, {
+      compact: v1Compact,
+      showSpouses: v1ShowSpouses,
+      showMaternalSide: v1ShowMaternalSide,
+      showSiblings: v1ShowSiblings,
+      showPaternalAuntsUncles: v1ShowPaternalAU,
+      showMaternalAuntsUncles: v1ShowMaternalAU,
+      collapsedChildIds: v1CollapsedChildIds,
+      lineageMap,
+    });
+  }, [
+    tree5,
+    v1Compact,
+    v1ShowSpouses,
+    v1ShowMaternalSide,
+    v1ShowSiblings,
+    v1ShowPaternalAU,
+    v1ShowMaternalAU,
+    v1CollapsedChildIds,
+    lineageMap,
+  ]);
 
   // Clickable direct ancestor breadcrumb for V1 (up to 3 steps above focus)
   const v1Breadcrumb = useMemo(() => {
@@ -640,42 +690,33 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
     }
   };
 
-  const handleExpandAllV1 = () => {
-    setV1ExpandedSiblings(true);
-    setV1ExpandedChildren(true);
-    setV1ExpandedParentSiblings(true);
-    if (tree5) {
-      const allGc: Record<string, boolean> = {};
-      for (const ch of tree5.children) {
-        allGc[ch.member.id] = true;
-      }
-      setV1ExpandedGrandchildren(allGc);
-    }
-  };
-
-  const handleCollapseV1Default = () => {
-    setV1AutoCollapse(true);
-    setV1ExpandedSiblings(false);
-    setV1ExpandedChildren(false);
-    setV1ExpandedParentSiblings(false);
-    setV1ExpandedGrandchildren({});
-  };
-
   const handleResetV1Standard = () => {
-    setV1Zoom(100);
-    setV1DisplayMode('auto');
-    setV1AutoCollapse(true);
+    v1ManualCompactRef.current = false;
+    setV1Compact(isMobile);
     setV1ShowSpouses(true);
-    setV1ShowParentSiblings(!isMobile);
-    setV1Expand7Gen(false);
-    setV1ExpandedSiblings(false);
-    setV1ExpandedChildren(false);
-    setV1ExpandedParentSiblings(false);
-    setV1ExpandedGrandchildren({});
+    setV1ShowMaternalSide(true);
+    setV1ShowPaternalAU(false);
+    setV1ShowMaternalAU(false);
+    if (tree5) {
+      const sibCount = tree5.olderSiblings.length + tree5.youngerSiblings.length;
+      setV1ShowSiblings(sibCount <= 5);
+      const totalGc = tree5.children.reduce((sum, c) => sum + c.grandchildren.length, 0);
+      if (totalGc > 8) {
+        const collapsed: Record<string, boolean> = {};
+        for (const c of tree5.children) {
+          if (c.grandchildren.length > 0) collapsed[c.member.id] = true;
+        }
+        setV1CollapsedChildIds(collapsed);
+      } else {
+        setV1CollapsedChildIds({});
+      }
+    }
+    setSelectedV1MemberId(null);
     setControlsOpen(false);
+    window.setTimeout(() => tree5CanvasRef.current?.fitToViewport(), 40);
   };
 
-  if (!tree5 || !v1Budget) {
+  if (!tree5 || !tree5Layout) {
     return (
       <div className="bg-white rounded-2xl border border-[#E7E2D8] p-8 text-center text-stone-500">
         Chưa có dữ liệu thành viên để dựng cây gia phả.
@@ -687,238 +728,74 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
   const canRootGoUpV2 = Boolean(rootMemberV2?.fatherId || rootMemberV2?.motherId);
   const canRootStepDownV2 = Boolean(getNextRootDownId(v2RootId, focusId, members, marriages));
   const hasV1Parent = Boolean(tree5.father || tree5.mother);
+  const siblingsCountV1 = tree5.olderSiblings.length + tree5.youngerSiblings.length;
+  const paternalAuCountV1 = tree5.paternalAuntsUncles.length;
+  const maternalAuCountV1 = tree5.maternalAuntsUncles.length;
+  const hasMaternalBranchDataV1 = tree5Layout.stats.hasMaternalBranchData;
+  const childrenWithGcV1 = tree5.children.filter((c) => c.grandchildren.length > 0);
+  const totalGrandchildrenV1 = tree5Layout.stats.totalGrandchildrenCount;
+  const anyGrandchildrenVisibleV1 = childrenWithGcV1.some(
+    (c) => !v1CollapsedChildIds[c.member.id]
+  );
+
+  const handleToggleAllV1Grandchildren = () => {
+    if (anyGrandchildrenVisibleV1) {
+      const next: Record<string, boolean> = {};
+      for (const c of childrenWithGcV1) {
+        next[c.member.id] = true;
+      }
+      setV1CollapsedChildIds(next);
+    } else {
+      setV1CollapsedChildIds({});
+    }
+  };
+
   const compareMemberA = getMemberById(members, compareAId);
   const compareMemberB = getMemberById(members, compareBId);
 
-  // Count non-default active options to show a subtle badge on the "Tùy chỉnh" button
+  // Count non-default active options inside the "Tùy chỉnh" drawer
   const activeCustomCount =
     mode === 'v1'
-      ? Number(v1DisplayMode !== 'auto') +
-        Number(!v1AutoCollapse) +
-        Number(!v1ShowSpouses) +
-        Number(v1Expand7Gen)
+      ? Number(prefs.theme === 'classic-gold')
       : Number(prefs.theme === 'classic-gold') +
         Number(prefs.orientation === 'vertical') +
         Number(prefs.patrilinealOnly) +
         Number(!prefs.showSpouses);
-
-  /* ==================== V1 MEMBER CARD RENDERER (RESPONSIVE ZERO-OVERFLOW) ==================== */
-  const renderV1Card = (
-    member: Member,
-    roleTag: string,
-    accent: 'focus' | 'spouse' | 'parent' | 'child' | 'muted' = 'parent'
-  ) => {
-    const lin = lineageMap[member.id];
-    const isDeceased = !member.isLiving;
-    const life = member.birthYear
-      ? isDeceased
-        ? `${member.birthYear}–${member.deathYear ?? '?'}`
-        : `SN ${member.birthYear}`
-      : '';
-
-    if (effectiveV1Compact) {
-      const ringCls =
-        accent === 'focus'
-          ? 'border-emerald-800 ring-2 ring-emerald-700/30 shadow-sm'
-          : accent === 'spouse'
-            ? 'border-amber-400 ring-1 ring-amber-300/40'
-            : accent === 'child'
-              ? 'border-emerald-400'
-              : accent === 'parent'
-                ? 'border-stone-400'
-                : 'border-[#D5CEC0]';
-
-      return (
-        <div
-          key={`${roleTag}-${member.id}`}
-          ref={accent === 'focus' ? v1FocusCardRef : undefined}
-          data-compact-circle="true"
-          className={`flex flex-col items-center text-center shrink-0 select-none transition-transform ${
-            accent === 'focus' ? 'w-[66px] sm:w-[78px]' : 'w-[58px] sm:w-[68px]'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() =>
-              accent === 'focus' ? onSelectProfile(member.id) : navigateFocusV1(member.id, true)
-            }
-            title={`${member.fullName} — ${roleTag}${life ? ` (${life})` : ''} • ${
-              accent === 'focus' ? 'Chạm để mở hồ sơ' : 'Chạm để chọn làm trung tâm'
-            }`}
-            className="group flex flex-col items-center cursor-pointer w-full focus:outline-none"
-          >
-            <div className="relative">
-              <div
-                className={`rounded-full overflow-hidden border-2 bg-[#FAF8F4] flex items-center justify-center transition-transform group-hover:scale-105 ${
-                  accent === 'focus'
-                    ? 'w-11 h-11 sm:w-12 sm:h-12'
-                    : 'w-9 h-9 sm:w-10 sm:h-10'
-                } ${ringCls}`}
-              >
-                {member.photoUrl ? (
-                  <img
-                    src={member.photoUrl}
-                    alt={member.fullName}
-                    className={`w-full h-full object-cover ${isDeceased ? 'grayscale-[30%]' : ''}`}
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <span
-                    className={`text-[10px] sm:text-[11px] font-bold ${
-                      accent === 'focus'
-                        ? 'text-emerald-900'
-                        : member.gender === 'female'
-                          ? 'text-rose-700'
-                          : 'text-stone-700'
-                    }`}
-                  >
-                    {getCompactInitials(member.fullName)}
-                  </span>
-                )}
-              </div>
-              {lin?.doi && (
-                <span className="absolute -bottom-0.5 -right-1 px-1 rounded-full bg-white border border-[#E2DDD2] text-[8.5px] font-bold text-stone-700 leading-[13px] shadow-2xs">
-                  Đ{lin.doi}
-                </span>
-              )}
-            </div>
-            <span
-              className={`mt-1 text-[10px] sm:text-[10.5px] font-bold leading-tight line-clamp-2 w-full ${
-                accent === 'focus' ? 'text-emerald-950' : 'text-stone-800'
-              }`}
-            >
-              {getCompactShortName(member.fullName)}
-            </span>
-            <span className="text-[8.5px] sm:text-[9px] text-stone-500 leading-tight truncate max-w-full">
-              {roleTag}
-            </span>
-          </button>
-        </div>
-      );
-    }
-
-    // Full desktop/explicit card mode
-    const styleMap = {
-      focus:
-        'bg-emerald-950 text-white border-emerald-900 shadow-md ring-2 ring-emerald-900/20',
-      spouse: 'bg-amber-50/80 text-stone-900 border-amber-300',
-      parent: 'bg-white text-stone-900 border-[#E7E2D8] hover:border-emerald-700/50',
-      child: 'bg-white text-stone-900 border-emerald-200 hover:border-emerald-700/50',
-      muted: 'bg-[#FAF8F4] text-stone-700 border-[#E7E2D8] hover:border-stone-400',
-    };
-
-    return (
-      <div
-        key={`${roleTag}-${member.id}`}
-        ref={accent === 'focus' ? v1FocusCardRef : undefined}
-        className={`rounded-xl border px-3 py-2.5 transition-all w-44 sm:w-48 shrink-0 text-left ${styleMap[accent]}`}
-      >
-        <div className="flex items-start gap-2.5">
-          <MemberAvatar member={member} size="sm" />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-1">
-              <span
-                className={`text-[10px] font-semibold uppercase tracking-wider truncate ${
-                  accent === 'focus' ? 'text-emerald-200' : 'text-stone-500'
-                }`}
-              >
-                {roleTag}
-              </span>
-              {lin?.doi && (
-                <span
-                  className={`text-[10px] font-bold shrink-0 ${
-                    accent === 'focus' ? 'text-amber-300' : 'text-stone-500'
-                  }`}
-                >
-                  Đời {lin.doi}
-                </span>
-              )}
-            </div>
-            <p className="font-semibold text-[13px] leading-snug truncate mt-0.5">
-              {member.fullName}
-            </p>
-            <p
-              className={`text-[11px] truncate ${
-                accent === 'focus' ? 'text-emerald-200/85' : 'text-stone-500'
-              }`}
-            >
-              {life || member.id}
-            </p>
-          </div>
-        </div>
-        <div className="mt-2 pt-1.5 border-t border-current/10 flex items-center justify-between gap-2 text-[11px]">
-          <button
-            type="button"
-            onClick={() => onSelectProfile(member.id)}
-            className={`font-semibold cursor-pointer hover:underline ${
-              accent === 'focus' ? 'text-amber-300' : 'text-emerald-900'
-            }`}
-          >
-            Xem hồ sơ
-          </button>
-          {accent !== 'focus' && (
-            <button
-              type="button"
-              onClick={() => navigateFocusV1(member.id, true)}
-              className="text-stone-500 hover:text-stone-900 font-medium cursor-pointer"
-            >
-              Đặt trung tâm
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  };
 
   /* ==================== RENDER ==================== */
   return (
     <div className="relative w-full min-w-0 max-w-full overflow-x-clip space-y-2.5 sm:space-y-3">
       {/* ==================== ZONE 1 & 2: COMPACT ORGANIZED HEADER + SINGLE-ROW PRIMARY BAR ==================== */}
       <div className="bg-white rounded-2xl border border-[#E7E2D8] shadow-xs p-2.5 sm:p-3 space-y-2">
-        {/* Row 1: Mode Switcher (Default: Cây 5 đời | Advanced: Phả đồ toàn họ) */}
+        {/* Row 1: Mode Switcher (Phả đồ toàn họ | Cây 5 đời Nội – Ngoại) */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="grid grid-cols-2 sm:inline-flex items-center rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-0.5 w-full sm:w-auto">
               <button
                 type="button"
-                data-testid="tree-mode-v1-btn"
-                onClick={() => {
-                  setMode('v1');
-                  setControlsOpen(false);
-                }}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                  mode === 'v1'
-                    ? 'bg-emerald-950 text-white shadow-xs'
-                    : 'text-stone-700 hover:text-stone-950'
-                }`}
-              >
-                <GitBranch className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">Cây 5 đời</span>
-              </button>
-              <button
-                type="button"
                 data-testid="tree-mode-v2-btn"
-                onClick={() => {
-                  setMode('v2');
-                  setControlsOpen(false);
-                }}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                onClick={() => handleSwitchMode('v2')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                   mode === 'v2'
                     ? 'bg-emerald-950 text-white shadow-xs'
                     : 'text-stone-700 hover:text-stone-950'
                 }`}
               >
                 <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">Phả đồ toàn họ</span>
-                <span
-                  className={`hidden xs:inline-block px-1.5 py-0.5 rounded text-[9.5px] font-bold leading-none ${
-                    mode === 'v2'
-                      ? 'bg-amber-400/90 text-stone-950'
-                      : 'bg-amber-100 text-amber-900'
-                  }`}
-                >
-                  Nâng cao
-                </span>
+                <span>Phả đồ toàn họ</span>
+              </button>
+              <button
+                type="button"
+                data-testid="tree-mode-v1-btn"
+                onClick={() => handleSwitchMode('v1')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  mode === 'v1'
+                    ? 'bg-emerald-950 text-white shadow-xs'
+                    : 'text-stone-700 hover:text-stone-950'
+                }`}
+              >
+                <GitBranch className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Cây 5 đời</span>
               </button>
             </div>
           </div>
@@ -926,10 +803,10 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
           {/* Compact desktop context hint (hidden on mobile to save screen height) */}
           <p className="hidden md:block text-xs text-stone-500 truncate">
             {mode === 'v1'
-              ? 'Gọn nhẹ 5 đời quanh người đang chọn · Phù hợp người lớn tuổi xem nhanh'
+              ? 'Sơ đồ 5 đời song hệ Nội – Ngoại quanh 1 cá nhân · Chạm thẻ để xem hồ sơ hoặc đổi trung tâm'
               : relationPlan
                 ? `Đang xem Cây Quan Hệ: ${relationPlan.personA.fullName} ↔ ${relationPlan.personB.fullName}`
-                : 'Phả đồ Vector sắc nét 5 đời trung tâm · Mở nhánh theo nhu cầu, hỗ trợ phân tích 2 người'}
+                : 'Phả đồ Vector toàn dòng họ · Mở nhánh theo nhu cầu, phân tích xưng hô & in khổ lớn'}
           </p>
         </div>
 
@@ -1001,56 +878,38 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
           {/* Primary Contextual Quick Action (Max 1-2 ultra-clean buttons on mobile!) */}
           {mode === 'v1' ? (
             <>
-              {v1History.length > 0 && (
+              {/* Desktop quick 2-way Card Style Switch (Icon tròn | Thẻ đầy đủ) */}
+              <div className="hidden lg:inline-flex items-center rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-0.5 shrink-0">
                 <button
                   type="button"
-                  onClick={handleGoBackV1}
-                  title="Quay lại thành viên trung tâm trước đó"
-                  className="shrink-0 min-h-[40px] px-2.5 rounded-xl border border-[#E7E2D8] bg-white hover:bg-[#FAF8F4] text-xs font-semibold text-stone-700 inline-flex items-center gap-1 cursor-pointer"
+                  data-testid="v1-compact-toggle"
+                  onClick={() => {
+                    v1ManualCompactRef.current = true;
+                    setV1Compact(true);
+                  }}
+                  className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    v1Compact
+                      ? 'bg-emerald-950 text-white shadow-xs'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Quay lại</span>
+                  <CircleDot className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Icon tròn</span>
                 </button>
-              )}
-
-              {hasV1Parent && (
                 <button
                   type="button"
                   onClick={() => {
-                    const pid = tree5.father?.id ?? tree5.mother?.id;
-                    if (pid) navigateFocusV1(pid, true);
+                    v1ManualCompactRef.current = true;
+                    setV1Compact(false);
                   }}
-                  title="Lên bậc Cha / Mẹ"
-                  className="shrink-0 min-h-[40px] px-2.5 sm:px-3 rounded-xl border border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100/80 text-xs font-semibold text-emerald-950 inline-flex items-center gap-1 cursor-pointer"
+                  className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    !v1Compact
+                      ? 'bg-emerald-950 text-white shadow-xs'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
                 >
-                  <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Lên Cha</span>
+                  Thẻ đầy đủ
                 </button>
-              )}
-
-              {/* Desktop quick GAS display mode switch */}
-              <div className="hidden lg:inline-flex items-center rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-0.5 shrink-0">
-                {(
-                  [
-                    { id: 'auto', label: 'Tự động' },
-                    { id: 'compact', label: 'Icon gọn' },
-                    { id: 'full', label: 'Đầy đủ' },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={item.id === 'compact' ? 'v1-compact-toggle' : undefined}
-                    onClick={() => setV1DisplayMode(item.id)}
-                    className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                      v1DisplayMode === item.id
-                        ? 'bg-white text-emerald-950 shadow-xs'
-                        : 'text-stone-600 hover:text-stone-900'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
               </div>
             </>
           ) : (
@@ -1273,197 +1132,132 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
         )}
       </div>
 
-      {/* ==================== COMPACT FLOATING POPOVER (DESKTOP) / BOTTOM SHEET (MOBILE) ==================== */}
+      {/* ==================== UNIFIED FLOATING POPOVER (DESKTOP) / BOTTOM SHEET (MOBILE) ==================== */}
       {controlsOpen && (
         <div
-          className={`fixed inset-0 z-50 flex items-end bg-stone-950/40 backdrop-blur-[1px] ${
-            mode === 'v2'
-              ? 'sm:fixed sm:inset-0 sm:bg-transparent sm:backdrop-blur-none sm:pointer-events-none'
-              : 'sm:static sm:inset-auto sm:z-30 sm:block sm:bg-transparent sm:backdrop-blur-none'
-          }`}
+          className="fixed inset-0 z-50 flex items-end bg-stone-950/40 backdrop-blur-[1px] sm:fixed sm:inset-0 sm:bg-transparent sm:backdrop-blur-none sm:pointer-events-none"
           onClick={(e) => {
             if (e.target === e.currentTarget) setControlsOpen(false);
           }}
         >
-          <div
-            className={`w-full max-h-[82dvh] overflow-y-auto bg-white rounded-t-3xl border border-[#E7E2D8] shadow-xl animate-in fade-in slide-in-from-bottom-4 duration-150 ${
-              mode === 'v2'
-                ? 'p-4 sm:pointer-events-auto sm:fixed sm:top-[132px] sm:right-6 sm:w-[328px] sm:max-h-[calc(100dvh-156px)] sm:rounded-2xl sm:p-3.5 sm:shadow-2xl sm:border-[#DDD6C7]'
-                : 'p-4 sm:max-h-none sm:rounded-2xl sm:shadow-sm'
-            }`}
-          >
+          <div className="w-full max-h-[82dvh] overflow-y-auto bg-white rounded-t-3xl border border-[#E7E2D8] shadow-xl p-4 animate-in fade-in slide-in-from-bottom-4 duration-150 sm:pointer-events-auto sm:fixed sm:top-[132px] sm:right-6 sm:w-[336px] sm:max-h-[calc(100dvh-156px)] sm:rounded-2xl sm:p-3.5 sm:shadow-2xl sm:border-[#DDD6C7]">
+            {/* Drag affordance on mobile */}
+            <div className="w-10 h-1 rounded-full bg-stone-300 mx-auto mb-2.5 sm:hidden" aria-hidden="true" />
+
             {/* Sheet Header */}
             <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#EFECE4]">
               <div className="flex items-center gap-1.5">
                 <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
                 <h3 className="text-xs font-bold text-stone-900">
-                  {mode === 'v1' ? 'Tùy chỉnh Cây 5 đời' : 'Tùy chỉnh Phả đồ'}
+                  {mode === 'v1' ? 'Tùy chỉnh Cây 5 đời (Nội – Ngoại)' : 'Tùy chỉnh Phả đồ toàn họ'}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setControlsOpen(false)}
                 aria-label="Đóng bảng tùy chỉnh"
-                className="w-7 h-7 rounded-full hover:bg-stone-100 inline-flex items-center justify-center text-stone-500 cursor-pointer"
+                className="w-8 h-8 rounded-full hover:bg-stone-100 inline-flex items-center justify-center text-stone-500 cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
 
             {mode === 'v1' ? (
-              /* ---------- V1 PARTITIONED CONTROLS (3 CLEAR ZONES) ---------- */
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3.5 text-xs">
-                {/* Zone 1: Display & Auto-Collapse (GAS Parity) */}
-                <div className="space-y-2.5">
-                  <p className="text-[10.5px] font-bold uppercase tracking-wider text-stone-500">
-                    1. Kiểu thẻ &amp; Tự thu gọn (GAS)
+              /* ---------- V1 SLIM SECONDARY POPOVER (FREQUENT CONTROLS LIVE OUTSIDE ON QUICK BAR!) ---------- */
+              <div className="pt-3 space-y-3 text-xs">
+                {/* Section 1: Visual Theme */}
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold text-stone-500">
+                    1. Giao diện nền phả đồ
                   </p>
-                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#FAF8F4] border border-[#E7E2D8]">
-                    {(
-                      [
-                        { id: 'auto', label: 'Tự động' },
-                        { id: 'compact', label: 'Icon gọn' },
-                        { id: 'full', label: 'Đầy đủ' },
-                      ] as const
-                    ).map((item) => (
+                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#FAF8F4] border border-[#E7E2D8]">
+                    <button
+                      type="button"
+                      onClick={() => setPrefs((p) => ({ ...p, theme: 'light' }))}
+                      className={`h-8 px-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                        prefs.theme !== 'classic-gold'
+                          ? 'bg-white text-stone-900 shadow-2xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      Sáng hiện đại
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrefs((p) => ({ ...p, theme: 'classic-gold' }))}
+                      className={`h-8 px-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                        prefs.theme === 'classic-gold'
+                          ? 'bg-[#211A11] text-[#F5C76B] shadow-2xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      Cổ điển vàng đồng
+                    </button>
+                  </div>
+                </div>
+
+                {/* Section 2: Quick Reset & Bridge to Full Clan Tree */}
+                <div className="space-y-2 pt-2.5 border-t border-[#EFECE4]">
+                  <p className="text-[11px] font-semibold text-stone-500">
+                    2. Thao tác nhanh &amp; Mở rộng nhiều đời
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleResetV1Standard}
+                    className="w-full min-h-[38px] px-3 rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] hover:bg-stone-200/60 font-semibold text-stone-800 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Khôi phục hiển thị mặc định</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToV2WithMember(tree5.focus.id)}
+                    className="w-full min-h-[38px] px-3 rounded-xl bg-emerald-950 hover:bg-emerald-900 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Xem nhiều đời trên Phả đồ toàn họ →</span>
+                  </button>
+                </div>
+
+                {/* Admin-only Clan Default Tree Mode Switch */}
+                {canManageDefaultMode && onSaveDefaultTreeMode && (
+                  <div className="space-y-2 pt-2.5 border-t border-[#EFECE4]">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-900">
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Quản trị: Chế độ mở mặc định toàn họ</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#FAF8F4] border border-[#E7E2D8]">
                       <button
-                        key={item.id}
                         type="button"
-                        data-testid={
-                          item.id === 'compact' && isMobile ? 'v1-compact-toggle' : undefined
-                        }
-                        onClick={() => setV1DisplayMode(item.id)}
-                        className={`min-h-[34px] px-2 rounded-lg font-semibold transition-colors cursor-pointer ${
-                          v1DisplayMode === item.id
-                            ? 'bg-emerald-950 text-white shadow-xs'
+                        disabled={savingDefaultMode}
+                        onClick={() => void handleSaveClanDefaultMode('v2')}
+                        className={`h-8 px-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+                          resolvedDefaultMode === 'v2'
+                            ? 'bg-emerald-950 text-white shadow-2xs'
                             : 'text-stone-700 hover:bg-white'
                         }`}
                       >
-                        {item.label}
+                        Phả đồ toàn họ
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        disabled={savingDefaultMode}
+                        onClick={() => void handleSaveClanDefaultMode('v1')}
+                        className={`h-8 px-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+                          resolvedDefaultMode === 'v1'
+                            ? 'bg-emerald-950 text-white shadow-2xs'
+                            : 'text-stone-700 hover:bg-white'
+                        }`}
+                      >
+                        Cây 5 đời
+                      </button>
+                    </div>
+                    {defaultModeNotice && (
+                      <p className="text-[11px] text-emerald-700 font-medium">{defaultModeNotice}</p>
+                    )}
                   </div>
-                  <p className="text-[11px] text-stone-500 leading-snug">
-                    Chế độ <strong>Tự động</strong> giữ thẻ tròn gọn trên điện thoại và mở thẻ đầy
-                    đủ trên máy tính.
-                  </p>
-
-                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#FAF8F4] border border-[#EFECE4] cursor-pointer">
-                    <span className="font-semibold text-stone-800">
-                      Tự động thu gọn nhánh đông
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={v1AutoCollapse}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setV1AutoCollapse(checked);
-                        if (checked) {
-                          setV1ExpandedSiblings(false);
-                          setV1ExpandedChildren(false);
-                          setV1ExpandedGrandchildren({});
-                        }
-                      }}
-                      className="w-4 h-4 accent-emerald-900 rounded"
-                    />
-                  </label>
-                </div>
-
-                {/* Zone 2: Visible Family Groups */}
-                <div className="space-y-2.5">
-                  <p className="text-[10.5px] font-bold uppercase tracking-wider text-stone-500">
-                    2. Nhánh hiển thị trên sơ đồ
-                  </p>
-                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#FAF8F4] border border-[#EFECE4] cursor-pointer">
-                    <span className="font-semibold text-stone-800">Hiện Vợ / Chồng</span>
-                    <input
-                      type="checkbox"
-                      checked={v1ShowSpouses}
-                      onChange={(e) => setV1ShowSpouses(e.target.checked)}
-                      className="w-4 h-4 accent-emerald-900 rounded"
-                    />
-                  </label>
-
-                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#FAF8F4] border border-[#EFECE4] cursor-pointer">
-                    <span className="font-semibold text-stone-800">
-                      Hiện Cô / Chú / Bác ({tree5.parentSiblings.length})
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={v1ShowParentSiblings}
-                      onChange={(e) => setV1ShowParentSiblings(e.target.checked)}
-                      className="w-4 h-4 accent-emerald-900 rounded"
-                    />
-                  </label>
-
-                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#FAF8F4] border border-[#EFECE4] cursor-pointer">
-                    <span className="font-semibold text-stone-800">
-                      Mở rộng 7 đời (Cụ / Chắt)
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={v1Expand7Gen}
-                      onChange={(e) => setV1Expand7Gen(e.target.checked)}
-                      className="w-4 h-4 accent-amber-700 rounded"
-                    />
-                  </label>
-                </div>
-
-                {/* Zone 3: Quick Navigation & Reset */}
-                <div className="space-y-2.5">
-                  <p className="text-[10.5px] font-bold uppercase tracking-wider text-stone-500">
-                    3. Điều hướng &amp; Đặt lại
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={!hasV1Parent}
-                      onClick={() => {
-                        const pid = tree5.father?.id ?? tree5.mother?.id;
-                        if (pid) navigateFocusV1(pid, true);
-                        setControlsOpen(false);
-                      }}
-                      className="min-h-[36px] px-3 rounded-xl border border-[#E7E2D8] bg-white hover:bg-[#FAF8F4] disabled:opacity-40 font-semibold text-stone-800 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Lên bậc Cha</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={v1History.length === 0}
-                      onClick={() => {
-                        handleGoBackV1();
-                        setControlsOpen(false);
-                      }}
-                      className="min-h-[36px] px-3 rounded-xl border border-[#E7E2D8] bg-white hover:bg-[#FAF8F4] disabled:opacity-40 font-semibold text-stone-800 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Quay lại</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleExpandAllV1();
-                        setControlsOpen(false);
-                      }}
-                      className="min-h-[36px] px-3 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 font-semibold text-emerald-950 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Mở hết nhánh</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleResetV1Standard}
-                      className="min-h-[36px] px-3 rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] hover:bg-stone-200/60 font-semibold text-stone-700 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Trục chuẩn</span>
-                    </button>
-                  </div>
-                </div>
+                )}
               </div>
             ) : (
               /* ---------- V2 / V3 ULTRA-COMPACT 3-SECTION POPOVER (ZERO DUPLICATION) ---------- */
@@ -1675,595 +1469,274 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                     <span>In &amp; Xuất khổ lớn (SVG/PNG/PDF)</span>
                   </button>
                 </div>
+
+                {/* Admin-only Clan Default Tree Mode Switch */}
+                {canManageDefaultMode && onSaveDefaultTreeMode && (
+                  <div className="space-y-2 pt-2.5 border-t border-[#EFECE4]">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-900">
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Quản trị: Chế độ mở mặc định toàn họ</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#FAF8F4] border border-[#E7E2D8]">
+                      <button
+                        type="button"
+                        disabled={savingDefaultMode}
+                        onClick={() => void handleSaveClanDefaultMode('v2')}
+                        className={`h-8 px-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+                          resolvedDefaultMode === 'v2'
+                            ? 'bg-emerald-950 text-white shadow-2xs'
+                            : 'text-stone-700 hover:bg-white'
+                        }`}
+                      >
+                        Phả đồ toàn họ
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingDefaultMode}
+                        onClick={() => void handleSaveClanDefaultMode('v1')}
+                        className={`h-8 px-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+                          resolvedDefaultMode === 'v1'
+                            ? 'bg-emerald-950 text-white shadow-2xs'
+                            : 'text-stone-700 hover:bg-white'
+                        }`}
+                      >
+                        Cây 5 đời
+                      </button>
+                    </div>
+                    {defaultModeNotice && (
+                      <p className="text-[11px] text-emerald-700 font-medium">{defaultModeNotice}</p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* ==================== MODE V1: CÂY 5 ĐỜI GỌN NHẸ (MẶC ĐỊNH — TỰ THU GỌN GAS) ==================== */}
+      {/* ==================== MODE V1: CÂY 5 ĐỜI NỘI – NGOẠI (VECTOR SVG SẮC NÉT) ==================== */}
       {mode === 'v1' && (
-        <div
-          data-testid="pedigree-tree-canvas"
-          className="relative bg-white rounded-2xl border border-[#E7E2D8] shadow-xs overflow-hidden"
-        >
-          {/* Slim Top Context Strip inside Canvas: Ancestor Breadcrumb + Auto-Collapse Status */}
-          <div className="px-3 sm:px-4 py-2 bg-[#FAF8F4]/90 border-b border-[#EFECE4] flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px]">
-            {/* Clickable Ancestor Breadcrumb */}
-            <div className="flex items-center gap-1 min-w-0 flex-wrap text-stone-600">
-              {v1Breadcrumb.map((anc) => (
-                <React.Fragment key={anc.id}>
-                  <button
-                    type="button"
-                    onClick={() => navigateFocusV1(anc.id, true)}
-                    className="hover:text-emerald-900 hover:underline font-medium truncate max-w-[115px] sm:max-w-[150px] cursor-pointer"
-                  >
-                    {getCompactShortName(anc.fullName)}
-                  </button>
-                  <ChevronRight className="w-3 h-3 text-stone-400 shrink-0" aria-hidden="true" />
-                </React.Fragment>
-              ))}
-              <span className="font-bold text-emerald-950 truncate max-w-[160px] sm:max-w-[220px]">
-                {tree5.focus.fullName}
-              </span>
-              {lineageMap[tree5.focus.id]?.doi && (
-                <span className="px-1.5 py-0.2 rounded bg-emerald-900/10 text-emerald-900 font-semibold shrink-0">
-                  Đời {lineageMap[tree5.focus.id].doi}
-                </span>
-              )}
-            </div>
-
-            {/* Auto-collapse status & 1-tap toggle */}
-            <div className="flex items-center gap-1.5 shrink-0">
-              {v1Budget.hiddenTotalCount > 0 ? (
+        <div className="space-y-2">
+          {/* Outer 1-Tap Quick Controls Strip (PC single row, Mobile horizontal scroll — NO buried toggles!) */}
+          <div className="bg-white rounded-xl border border-[#E7E2D8] px-2.5 sm:px-3 py-2 space-y-1.5">
+            {/* Row A: Frequent 1-Tap Action Controls */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
+              {/* Mobile/Tablet 1-Tap Card Style Toggle (Icon tròn | Thẻ đầy đủ) */}
+              <div className="inline-flex lg:hidden items-center rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] p-0.5 shrink-0">
                 <button
                   type="button"
-                  onClick={handleExpandAllV1}
-                  className="px-2 py-0.5 rounded-full bg-amber-100/90 hover:bg-amber-200/80 text-amber-950 font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                  data-testid="v1-mobile-compact-toggle"
+                  onClick={() => {
+                    v1ManualCompactRef.current = true;
+                    setV1Compact(true);
+                  }}
+                  className={`min-h-[34px] px-2.5 rounded-md text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    v1Compact
+                      ? 'bg-emerald-950 text-white shadow-2xs'
+                      : 'text-stone-700'
+                  }`}
                 >
-                  <Minimize2 className="w-3 h-3" aria-hidden="true" />
-                  <span>Đang thu gọn {v1Budget.hiddenTotalCount} nhánh • Mở hết</span>
+                  <CircleDot className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Icon tròn</span>
                 </button>
-              ) : (
-                (v1ExpandedSiblings ||
-                  v1ExpandedChildren ||
-                  Object.keys(v1ExpandedGrandchildren).length > 0) && (
-                  <button
-                    type="button"
-                    onClick={handleCollapseV1Default}
-                    className="px-2 py-0.5 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Minimize2 className="w-3 h-3" aria-hidden="true" />
-                    <span>Thu gọn lại</span>
-                  </button>
-                )
-              )}
-
-              {!effectiveV1Compact && (
                 <button
                   type="button"
-                  onClick={centerV1Viewport}
-                  className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-[#E7E2D8] hover:bg-emerald-50 text-emerald-900 font-semibold cursor-pointer"
+                  onClick={() => {
+                    v1ManualCompactRef.current = true;
+                    setV1Compact(false);
+                  }}
+                  className={`min-h-[34px] px-2.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                    !v1Compact
+                      ? 'bg-emerald-950 text-white shadow-2xs'
+                      : 'text-stone-700'
+                  }`}
                 >
-                  <Crosshair className="w-3 h-3" aria-hidden="true" />
-                  <span>Căn giữa</span>
+                  Thẻ đầy đủ
                 </button>
-              )}
-            </div>
-          </div>
-
-          {/* Main 5-Generation Pedigree Canvas — Clean, box-free circular layout on mobile */}
-          <div
-            ref={v1ViewportRef}
-            className={`relative ${
-              effectiveV1Compact ? 'px-2 py-3 sm:p-4 pb-10 sm:pb-7 overflow-x-hidden' : 'p-3 sm:p-5 pb-14 sm:pb-8 overflow-x-auto'
-            }`}
-          >
-            <div
-              className={
-                effectiveV1Compact
-                  ? 'w-full min-w-0 max-w-3xl mx-auto flex flex-col items-center space-y-2'
-                  : 'w-max min-w-full mx-auto flex flex-col items-center space-y-5 px-2'
-              }
-              style={
-                !effectiveV1Compact && v1Zoom !== 100
-                  ? {
-                      transform: `scale(${v1Zoom / 100})`,
-                      transformOrigin: 'top center',
-                    }
-                  : undefined
-              }
-            >
-              {/* OPTIONAL ĐỜI -3: CÁC CỤ (7-GEN GAS EXPANSION) */}
-              {v1Expand7Gen &&
-                v1ExtraGen &&
-                (v1ExtraGen.paternalGreatGrandparents.length > 0 ||
-                  v1ExtraGen.maternalGreatGrandparents.length > 0) && (
-                  <div className="w-full flex flex-col items-center">
-                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-amber-800 mb-1">
-                      Đời -3 · Các Cụ
-                    </span>
-                    <div className="flex flex-nowrap overflow-x-auto max-w-full justify-start sm:justify-center gap-1.5 sm:gap-2 px-1">
-                      {v1ExtraGen.paternalGreatGrandparents.map((m) =>
-                        renderV1Card(m, 'Cụ (Nội)', 'muted')
-                      )}
-                      {v1ExtraGen.maternalGreatGrandparents.map((m) =>
-                        renderV1Card(m, 'Cụ (Ngoại)', 'muted')
-                      )}
-                    </div>
-                    <div className="w-px h-3 bg-amber-300/70 mt-1" />
-                  </div>
-                )}
-
-              {/* TIER 1 (ĐỜI -2): ÔNG BÀ NỘI & NGOẠI */}
-              {(tree5.paternalGrandparents.length > 0 ||
-                tree5.maternalGrandparents.length > 0) && (
-                <div className="w-full flex flex-col items-center">
-                  <span className="text-[9.5px] font-semibold uppercase tracking-wider text-stone-400 mb-1">
-                    Ông Bà
-                  </span>
-                  <div
-                    className={`w-full flex items-start justify-center ${
-                      effectiveV1Compact ? 'gap-3 sm:gap-6 flex-nowrap overflow-x-auto px-1' : 'flex-wrap gap-8'
-                    }`}
-                  >
-                    {tree5.paternalGrandparents.length > 0 && (
-                      <div
-                        className={
-                          effectiveV1Compact
-                            ? 'flex flex-col items-center shrink-0'
-                            : 'flex flex-col items-center bg-[#FAF8F4]/70 rounded-xl p-1.5 sm:p-2 border border-[#EFECE4]'
-                        }
-                      >
-                        <span className="text-[9px] font-semibold text-emerald-900/75 mb-1">
-                          Bên Nội
-                        </span>
-                        <div className="flex flex-nowrap justify-center gap-1 sm:gap-2">
-                          {tree5.paternalGrandparents.map((gp) =>
-                            renderV1Card(
-                              gp,
-                              gp.gender === 'female' ? 'Bà nội' : 'Ông nội',
-                              'muted'
-                            )
-                          )}
-                        </div>
-                      </div>
-                    )}
-                    {effectiveV1Compact &&
-                      tree5.paternalGrandparents.length > 0 &&
-                      tree5.maternalGrandparents.length > 0 && (
-                        <div className="w-px self-stretch my-2 bg-[#E5E0D5] shrink-0" aria-hidden="true" />
-                      )}
-                    {tree5.maternalGrandparents.length > 0 && (
-                      <div
-                        className={
-                          effectiveV1Compact
-                            ? 'flex flex-col items-center shrink-0'
-                            : 'flex flex-col items-center bg-[#FAF8F4]/70 rounded-xl p-1.5 sm:p-2 border border-[#EFECE4]'
-                        }
-                      >
-                        <span className="text-[9px] font-semibold text-amber-800/75 mb-1">
-                          Bên Ngoại
-                        </span>
-                        <div className="flex flex-nowrap justify-center gap-1 sm:gap-2">
-                          {tree5.maternalGrandparents.map((gp) =>
-                            renderV1Card(
-                              gp,
-                              gp.gender === 'female' ? 'Bà ngoại' : 'Ông ngoại',
-                              'muted'
-                            )
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                  <div className={`w-px bg-[#D6D0C4] ${effectiveV1Compact ? 'h-3 mt-1' : 'h-4 mt-1.5'}`} />
-                </div>
-              )}
-
-              {/* TIER 2 (ĐỜI -1): CHA MẸ & (TÙY CHỌN) CÔ CHÚ BÁC */}
-              {(tree5.father || tree5.mother || tree5.parentSiblings.length > 0) && (
-                <div className="w-full flex flex-col items-center">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-[9.5px] font-semibold uppercase tracking-wider text-stone-400">
-                      Cha Mẹ
-                    </span>
-                    {tree5.parentSiblings.length > 0 && !v1ShowParentSiblings && (
-                      <button
-                        type="button"
-                        onClick={() => setV1ShowParentSiblings(true)}
-                        className="text-[9.5px] font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full cursor-pointer"
-                      >
-                        +{tree5.parentSiblings.length} Cô/Chú/Bác
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex flex-nowrap items-start justify-center gap-2 sm:gap-3">
-                    {tree5.father && renderV1Card(tree5.father, 'Cha', 'parent')}
-                    {tree5.mother && renderV1Card(tree5.mother, 'Mẹ', 'parent')}
-                  </div>
-
-                  {v1ShowParentSiblings && tree5.parentSiblings.length > 0 && (
-                    <div className="mt-1.5 w-full flex flex-col items-center">
-                      <div
-                        className={
-                          effectiveV1Compact
-                            ? 'flex flex-nowrap items-start justify-start sm:justify-center gap-1.5 overflow-x-auto max-w-full px-1 pt-1 border-t border-dashed border-[#E6E1D6]'
-                            : 'flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 bg-[#FAF8F4] rounded-xl px-2 py-1.5 border border-[#EFECE4]'
-                        }
-                      >
-                        {v1Budget.parentSiblingsVisible.map((u) =>
-                          renderV1Card(u, u.gender === 'female' ? 'Cô / Dì' : 'Chú / Bác', 'muted')
-                        )}
-                        {v1Budget.parentSiblingsHiddenCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setV1ExpandedParentSiblings(true)}
-                            className={
-                              effectiveV1Compact
-                                ? 'w-9 h-9 mt-0.5 rounded-full border border-dashed border-stone-400 bg-stone-50 hover:bg-emerald-50 text-[10px] font-bold text-emerald-900 shrink-0 inline-flex items-center justify-center cursor-pointer'
-                                : 'min-h-[36px] px-2.5 py-1 rounded-xl border border-dashed border-stone-300 bg-white hover:bg-emerald-50 text-[11px] font-semibold text-emerald-900 cursor-pointer'
-                            }
-                            title={`Xem thêm ${v1Budget.parentSiblingsHiddenCount} Cô/Chú/Bác`}
-                          >
-                            +{v1Budget.parentSiblingsHiddenCount}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className={`w-px bg-[#D6D0C4] ${effectiveV1Compact ? 'h-3 mt-1' : 'h-4 mt-1.5'}`} />
-                </div>
-              )}
-
-              {/* TIER 3 (ĐỜI 0): NGƯỜI TRUNG TÂM + VỢ/CHỒNG + ANH CHỊ EM — CÙNG 1 HÀNG NGANG */}
-              <div className="w-full flex flex-col items-center">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="text-[9.5px] font-bold uppercase tracking-wider text-emerald-900">
-                    Trung tâm &amp; Anh Chị Em
-                  </span>
-                  {effectiveV1Compact && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectProfile(tree5.focus.id)}
-                      className="text-[10px] font-semibold text-emerald-800 hover:underline cursor-pointer"
-                    >
-                      Xem hồ sơ ↗
-                    </button>
-                  )}
-                </div>
-
-                {/* Single Horizontal Generation Row: [Older Siblings] — [Focus + Spouse] — [Younger Siblings] */}
-                <div className="w-full overflow-x-auto pb-1">
-                  <div
-                    className={`flex flex-nowrap items-start justify-center w-max min-w-full mx-auto px-1 ${
-                      effectiveV1Compact ? 'gap-1.5 sm:gap-2.5' : 'gap-2.5 sm:gap-3'
-                    }`}
-                  >
-                    {/* Older Siblings (Left of Focus on the EXACT SAME ROW) */}
-                    {v1Budget.olderHiddenCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setV1ExpandedSiblings(true)}
-                        title={`Xem thêm ${v1Budget.olderHiddenCount} anh/chị`}
-                        className={
-                          effectiveV1Compact
-                            ? 'flex flex-col items-center shrink-0 w-[48px] cursor-pointer group'
-                            : 'self-center min-h-[36px] px-2.5 py-1 rounded-xl border border-dashed border-amber-400 bg-amber-50/70 hover:bg-amber-100 text-[11px] font-semibold text-amber-950 inline-flex items-center gap-1 shrink-0 cursor-pointer'
-                        }
-                      >
-                        {effectiveV1Compact ? (
-                          <>
-                            <span className="w-9 h-9 rounded-full border border-dashed border-amber-500 bg-amber-50/80 group-hover:bg-amber-100 text-[10px] font-bold text-amber-950 inline-flex items-center justify-center">
-                              +{v1Budget.olderHiddenCount}
-                            </span>
-                            <span className="mt-1 text-[8.5px] font-semibold text-amber-900 leading-tight">
-                              Anh/chị
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <Plus className="w-3 h-3" aria-hidden="true" />
-                            <span>{v1Budget.olderHiddenCount} anh/chị</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-
-                    {v1Budget.olderVisible.map((s) =>
-                      renderV1Card(s, s.gender === 'female' ? 'Chị' : 'Anh', 'muted')
-                    )}
-
-                    {/* Subtle divider between Older Siblings and Focus Core */}
-                    {(v1Budget.olderVisible.length > 0 || v1Budget.olderHiddenCount > 0) && (
-                      <div
-                        className="w-3 h-px bg-[#D6D0C4] self-start mt-5 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-
-                    {/* Focus + Spouse Core (No nested box in compact mode!) */}
-                    <div
-                      className={
-                        effectiveV1Compact
-                          ? 'flex flex-nowrap items-start gap-1.5 shrink-0'
-                          : 'flex flex-nowrap items-center gap-2 px-2.5 py-2 rounded-2xl bg-emerald-950/[0.03] border border-emerald-900/15 shrink-0'
-                      }
-                    >
-                      {renderV1Card(tree5.focus, 'Trung tâm', 'focus')}
-                      {v1ShowSpouses &&
-                        tree5.spouses.map((sp) => (
-                          <React.Fragment key={`sp-wrap-${sp.id}`}>
-                            {effectiveV1Compact && (
-                              <span
-                                className="self-start mt-4 text-[10px] font-bold text-amber-600/80 select-none shrink-0"
-                                aria-hidden="true"
-                              >
-                                &amp;
-                              </span>
-                            )}
-                            {renderV1Card(sp, sp.gender === 'female' ? 'Vợ' : 'Chồng', 'spouse')}
-                          </React.Fragment>
-                        ))}
-                    </div>
-
-                    {/* Subtle divider between Focus Core and Younger Siblings */}
-                    {(v1Budget.youngerVisible.length > 0 || v1Budget.youngerHiddenCount > 0) && (
-                      <div
-                        className="w-3 h-px bg-[#D6D0C4] self-start mt-5 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-
-                    {/* Younger Siblings (Right of Focus on the EXACT SAME ROW) */}
-                    {v1Budget.youngerVisible.map((s) => renderV1Card(s, 'Em', 'muted'))}
-
-                    {v1Budget.youngerHiddenCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setV1ExpandedSiblings(true)}
-                        title={`Xem thêm ${v1Budget.youngerHiddenCount} em`}
-                        className={
-                          effectiveV1Compact
-                            ? 'flex flex-col items-center shrink-0 w-[48px] cursor-pointer group'
-                            : 'self-center min-h-[36px] px-2.5 py-1 rounded-xl border border-dashed border-amber-400 bg-amber-50/70 hover:bg-amber-100 text-[11px] font-semibold text-amber-950 inline-flex items-center gap-1 shrink-0 cursor-pointer'
-                        }
-                      >
-                        {effectiveV1Compact ? (
-                          <>
-                            <span className="w-9 h-9 rounded-full border border-dashed border-amber-500 bg-amber-50/80 group-hover:bg-amber-100 text-[10px] font-bold text-amber-950 inline-flex items-center justify-center">
-                              +{v1Budget.youngerHiddenCount}
-                            </span>
-                            <span className="mt-1 text-[8.5px] font-semibold text-amber-900 leading-tight">
-                              em
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <Plus className="w-3 h-3" aria-hidden="true" />
-                            <span>{v1Budget.youngerHiddenCount} em</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {v1ExpandedSiblings &&
-                  (tree5.olderSiblings.length > (isMobile ? 2 : 3) ||
-                    tree5.youngerSiblings.length > (isMobile ? 2 : 3)) && (
-                    <button
-                      type="button"
-                      onClick={() => setV1ExpandedSiblings(false)}
-                      className="mt-1 text-[10.5px] font-semibold text-stone-500 hover:text-stone-800 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <ChevronUp className="w-3 h-3" aria-hidden="true" />
-                      <span>Thu gọn anh chị em</span>
-                    </button>
-                  )}
-
-                {tree5.children.length > 0 && (
-                  <div className={`w-px bg-[#D6D0C4] ${effectiveV1Compact ? 'h-3 mt-1' : 'h-4 mt-2'}`} />
-                )}
               </div>
 
-              {/* TIER 4 & 5 (ĐỜI +1 & +2): CÁC CON & CÁC CHÁU (KHÔNG KHUNG VUÔNG LỒNG NHAU) */}
-              {tree5.children.length > 0 && (
-                <div className="w-full flex flex-col items-center">
-                  <span className="text-[9.5px] font-semibold uppercase tracking-wider text-stone-400 mb-1.5">
-                    Các con ({tree5.children.length}) &amp; Các cháu
-                  </span>
-
-                  <div
-                    className={`w-full ${
-                      effectiveV1Compact
-                        ? 'flex flex-wrap items-start justify-center gap-x-4 gap-y-3 pt-1.5 border-t border-[#E6E1D6]/80'
-                        : 'flex flex-wrap justify-center gap-4'
-                    }`}
-                  >
-                    {v1Budget.childrenVisible.map((childNode) => {
-                      const gcCount = childNode.grandchildren.length;
-                      const isGcCollapsed = Boolean(
-                        v1Budget.collapsedGrandchildrenMap[childNode.member.id]
-                      );
-
-                      return (
-                        <div
-                          key={childNode.member.id}
-                          className={
-                            effectiveV1Compact
-                              ? 'flex flex-col items-center min-w-[66px]'
-                              : 'flex flex-col items-center rounded-2xl border border-[#EFECE4] bg-[#FAF8F4]/55 p-3'
-                          }
-                        >
-                          <div className="flex flex-nowrap items-start justify-center gap-1">
-                            {renderV1Card(
-                              childNode.member,
-                              childNode.member.gender === 'female' ? 'Con gái' : 'Con trai',
-                              'child'
-                            )}
-                            {v1ShowSpouses &&
-                              childNode.spouses.map((sp) =>
-                                renderV1Card(
-                                  sp,
-                                  sp.gender === 'female' ? 'Con dâu' : 'Con rể',
-                                  'spouse'
-                                )
-                              )}
-                          </div>
-
-                          {/* Tier 5: Grandchildren — auto-collapsed into tap-to-expand chip when crowded */}
-                          {gcCount > 0 && (
-                            <div
-                              className={`flex flex-col items-center ${
-                                effectiveV1Compact
-                                  ? 'mt-1 pt-1'
-                                  : 'mt-2 pt-2 border-t border-[#E7E2D8]/80 w-full'
-                              }`}
-                            >
-                              {effectiveV1Compact && (
-                                <div className="w-px h-2.5 bg-[#D6D0C4] mb-1" aria-hidden="true" />
-                              )}
-                              {isGcCollapsed ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setV1ExpandedGrandchildren((prev) => ({
-                                      ...prev,
-                                      [childNode.member.id]: true,
-                                    }))
-                                  }
-                                  className={
-                                    effectiveV1Compact
-                                      ? 'px-2 py-0.5 rounded-full bg-emerald-50/90 hover:bg-emerald-100 border border-emerald-200/80 text-[9.5px] font-semibold text-emerald-900 inline-flex items-center gap-0.5 cursor-pointer'
-                                      : 'min-h-[32px] px-2.5 py-1 rounded-full bg-white hover:bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-900 inline-flex items-center gap-1 shadow-xs cursor-pointer'
-                                  }
-                                >
-                                  <ChevronDown className="w-3 h-3" aria-hidden="true" />
-                                  <span>{gcCount} cháu</span>
-                                </button>
-                              ) : (
-                                <>
-                                  <div className="flex flex-wrap justify-center gap-1">
-                                    {childNode.grandchildren.map((gc) => {
-                                      const ggcList =
-                                        v1Expand7Gen && v1ExtraGen
-                                          ? v1ExtraGen.greatGrandchildrenByGrandchildId[gc.id] || []
-                                          : [];
-                                      return (
-                                        <div key={gc.id} className="flex flex-col items-center">
-                                          {renderV1Card(gc, 'Cháu', 'muted')}
-                                          {ggcList.length > 0 && (
-                                            <div className="mt-1 pt-1 border-t border-amber-200/60 flex flex-wrap justify-center gap-1">
-                                              {ggcList.map((ggc) =>
-                                                renderV1Card(ggc, 'Chắt', 'muted')
-                                              )}
-                                            </div>
-                                          )}
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                  {v1ExpandedGrandchildren[childNode.member.id] && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setV1ExpandedGrandchildren((prev) => {
-                                          const next = { ...prev };
-                                          delete next[childNode.member.id];
-                                          return next;
-                                        })
-                                      }
-                                      className="mt-1 text-[9.5px] font-semibold text-stone-500 hover:text-stone-800 inline-flex items-center gap-0.5 cursor-pointer"
-                                    >
-                                      <ChevronUp className="w-3 h-3" aria-hidden="true" />
-                                      <span>Thu gọn</span>
-                                    </button>
-                                  )}
-                                </>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Children Auto-Collapse Expand / Collapse Pill */}
-                  {v1Budget.childrenHiddenCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setV1ExpandedChildren(true)}
-                      className="mt-3 min-h-[38px] px-4 py-1.5 rounded-full border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-950 inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>
-                        Xem thêm {v1Budget.childrenHiddenCount} người con nữa (tổng{' '}
-                        {tree5.children.length})
-                      </span>
-                    </button>
-                  )}
-
-                  {v1ExpandedChildren && tree5.children.length > (isMobile ? 4 : 5) && (
-                    <button
-                      type="button"
-                      onClick={() => setV1ExpandedChildren(false)}
-                      className="mt-2 text-xs font-semibold text-stone-500 hover:text-stone-800 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Thu gọn danh sách con</span>
-                    </button>
-                  )}
-                </div>
+              {/* Navigation: Lên Cha & Quay lại */}
+              {hasV1Parent && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pid = tree5.father?.id ?? tree5.mother?.id;
+                    if (pid) navigateFocusV1(pid, true);
+                  }}
+                  className="shrink-0 min-h-[34px] px-2.5 rounded-lg border border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100 text-xs font-semibold text-emerald-950 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Lên Cha</span>
+                </button>
               )}
+
+              {v1History.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleGoBackV1}
+                  className="shrink-0 min-h-[34px] px-2.5 rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] hover:bg-stone-100 text-xs font-semibold text-stone-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Quay lại</span>
+                </button>
+              )}
+
+              <div className="h-5 w-px bg-[#EAE4D8] shrink-0 mx-0.5" aria-hidden="true" />
+
+              {/* 1-Tap Branch Filters with live counts */}
+              <button
+                type="button"
+                onClick={() => setV1ShowSpouses((v) => !v)}
+                aria-pressed={v1ShowSpouses}
+                className={`shrink-0 min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  v1ShowSpouses
+                    ? 'bg-emerald-950 text-white border-emerald-950'
+                    : 'bg-white text-stone-600 border-[#E7E2D8] hover:bg-[#FAF8F4]'
+                }`}
+              >
+                Vợ/Chồng
+              </button>
+
+              {hasMaternalBranchDataV1 && (
+                <button
+                  type="button"
+                  onClick={() => setV1ShowMaternalSide((v) => !v)}
+                  aria-pressed={v1ShowMaternalSide}
+                  title="Bật/tắt nhánh Ông Bà Ngoại & Cậu/Dì (vẫn giữ thẻ Mẹ)"
+                  className={`shrink-0 min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                    v1ShowMaternalSide
+                      ? 'bg-amber-700 text-white border-amber-700'
+                      : 'bg-white text-stone-600 border-[#E7E2D8] hover:bg-[#FAF8F4]'
+                  }`}
+                >
+                  Bên ngoại
+                </button>
+              )}
+
+              {siblingsCountV1 > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setV1ShowSiblings((v) => !v)}
+                  aria-pressed={v1ShowSiblings}
+                  className={`shrink-0 min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap tabular-nums transition-colors ${
+                    v1ShowSiblings
+                      ? 'bg-emerald-50 text-emerald-950 border-emerald-300'
+                      : 'bg-white text-stone-600 border-[#E7E2D8] hover:bg-[#FAF8F4]'
+                  }`}
+                >
+                  ACE ({siblingsCountV1})
+                </button>
+              )}
+
+              {paternalAuCountV1 > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setV1ShowPaternalAU((v) => !v)}
+                  aria-pressed={v1ShowPaternalAU}
+                  className={`shrink-0 min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap tabular-nums transition-colors ${
+                    v1ShowPaternalAU
+                      ? 'bg-emerald-50 text-emerald-950 border-emerald-300'
+                      : 'bg-white text-stone-600 border-[#E7E2D8] hover:bg-[#FAF8F4]'
+                  }`}
+                >
+                  Cô/Bác ({paternalAuCountV1})
+                </button>
+              )}
+
+              {v1ShowMaternalSide && maternalAuCountV1 > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setV1ShowMaternalAU((v) => !v)}
+                  aria-pressed={v1ShowMaternalAU}
+                  className={`shrink-0 min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap tabular-nums transition-colors ${
+                    v1ShowMaternalAU
+                      ? 'bg-amber-50 text-amber-950 border-amber-300'
+                      : 'bg-white text-stone-600 border-[#E7E2D8] hover:bg-[#FAF8F4]'
+                  }`}
+                >
+                  Cậu/Dì ({maternalAuCountV1})
+                </button>
+              )}
+
+              {totalGrandchildrenV1 > 0 && (
+                <button
+                  type="button"
+                  onClick={handleToggleAllV1Grandchildren}
+                  aria-pressed={anyGrandchildrenVisibleV1}
+                  className={`shrink-0 min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap tabular-nums transition-colors ${
+                    anyGrandchildrenVisibleV1
+                      ? 'bg-emerald-50 text-emerald-950 border-emerald-300'
+                      : 'bg-white text-stone-600 border-[#E7E2D8] hover:bg-[#FAF8F4]'
+                  }`}
+                >
+                  Cháu ({totalGrandchildrenV1})
+                </button>
+              )}
+
+              {/* Quiet right-aligned people count on desktop */}
+              <span className="hidden xl:inline ml-auto text-[11px] text-stone-500 whitespace-nowrap tabular-nums pl-2">
+                {tree5Layout.stats.totalPeople} thành viên đang hiện
+              </span>
             </div>
+
+            {/* Row B: Slim Clickable Ancestor Trail (quiet typography, zero bloat) */}
+            {v1Breadcrumb.length > 0 && (
+              <div className="pt-1 border-t border-[#F2EFE8] flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar text-[11px] text-stone-500">
+                {v1Breadcrumb.map((anc) => (
+                  <React.Fragment key={anc.id}>
+                    <button
+                      type="button"
+                      onClick={() => navigateFocusV1(anc.id, true)}
+                      className="hover:text-emerald-900 hover:underline font-medium truncate max-w-[110px] sm:max-w-[155px] cursor-pointer shrink-0"
+                    >
+                      {getCompactShortName(anc.fullName)}
+                    </button>
+                    <ChevronRight className="w-3 h-3 text-stone-400 shrink-0" aria-hidden="true" />
+                  </React.Fragment>
+                ))}
+                <span className="font-bold text-emerald-950 truncate shrink-0">
+                  {tree5.focus.fullName}
+                </span>
+                {lineageMap[tree5.focus.id]?.doi && (
+                  <span className="text-stone-400 font-medium shrink-0">
+                    · Đời {lineageMap[tree5.focus.id].doi}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Floating Mini Zoom Pill inside V1 Canvas (Only visible in Full mode to keep Mobile Compact 100% clutter-free) */}
-          {!effectiveV1Compact && (
-            <div className="absolute bottom-3 left-3 z-20 inline-flex items-center gap-0.5 rounded-xl border border-[#E7E2D8] bg-white/95 backdrop-blur px-1.5 py-1 shadow-sm">
-              <button
-                type="button"
-                onClick={() => setV1Zoom((z) => Math.max(70, z - 10))}
-                aria-label="Thu nhỏ sơ đồ 5 đời"
-                className="w-7 h-7 rounded-lg hover:bg-stone-100 inline-flex items-center justify-center text-stone-700 cursor-pointer"
-              >
-                <Minus className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setV1Zoom(100)}
-                className="px-1.5 text-[11px] font-bold text-stone-700 cursor-pointer"
-                title="Đặt lại 100%"
-              >
-                {v1Zoom}%
-              </button>
-              <button
-                type="button"
-                onClick={() => setV1Zoom((z) => Math.min(130, z + 10))}
-                aria-label="Phóng to sơ đồ 5 đời"
-                className="w-7 h-7 rounded-lg hover:bg-stone-100 inline-flex items-center justify-center text-stone-700 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          )}
-
-          {/* Subtle Bottom Helper Tip */}
-          <div className="px-3 py-1.5 border-t border-[#EFECE4] bg-[#FAF8F4]/70 flex items-center justify-between gap-2 text-[10.5px] text-stone-500">
-            <span className="truncate">
-              Chạm vào thành viên để đặt trung tâm · Bấm <strong>Hồ sơ</strong> để xem chi tiết
-            </span>
-            <button
-              type="button"
-              onClick={() => setMode('v2')}
-              className="shrink-0 font-semibold text-emerald-900 hover:underline cursor-pointer"
-            >
-              Mở Phả đồ toàn họ →
-            </button>
-          </div>
+          <Tree5VectorCanvas
+            ref={tree5CanvasRef}
+            layout={tree5Layout}
+            focusMember={tree5.focus}
+            lineageMap={lineageMap}
+            theme={prefs.theme}
+            compact={v1Compact}
+            isMobile={isMobile}
+            selectedMemberId={selectedV1MemberId}
+            onSelectMember={setSelectedV1MemberId}
+            onToggleChip={handleToggleV1Chip}
+            onOpenQuickProfile={onSelectProfile}
+            onSetAsFocus={(memberId) => navigateFocusV1(memberId, true)}
+            onJumpToV2WithMember={handleJumpToV2WithMember}
+            onCompareWithMember={(memberId) => {
+              if (memberId !== focusId) {
+                userManuallySwitchedModeRef.current = true;
+                setMode('v2');
+                setCompareBarOpen(true);
+                activateRelationSubtree(focusId, memberId);
+              } else if (onOpenKinshipWith) {
+                onOpenKinshipWith(memberId);
+              }
+            }}
+            onToggleTheme={() =>
+              setPrefs((p) => ({
+                ...p,
+                theme: p.theme === 'classic-gold' ? 'light' : 'classic-gold',
+              }))
+            }
+          />
         </div>
       )}
 

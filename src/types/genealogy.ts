@@ -604,6 +604,8 @@ export interface Tree5Model {
   father?: Member;
   mother?: Member;
   parentSiblings: Member[];
+  paternalAuntsUncles: Member[];
+  maternalAuntsUncles: Member[];
   spouses: Member[];
   olderSiblings: Member[];
   youngerSiblings: Member[];

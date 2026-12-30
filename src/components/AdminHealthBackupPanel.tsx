@@ -86,6 +86,9 @@ export const AdminHealthBackupPanel: React.FC<AdminHealthBackupPanelProps> = ({
   const [trashDaysDraft, setTrashDaysDraft] = useState(
     settings.find((s) => s.key === 'SoNgayLuuThungRac')?.value ?? '30'
   );
+  const [defaultTreeModeDraft, setDefaultTreeModeDraft] = useState<'v1' | 'v2'>(
+    settings.find((s) => s.key === 'DefaultTreeMode')?.value === 'v1' ? 'v1' : 'v2'
+  );
   const [savingCfg, setSavingCfg] = useState(false);
   const [perfReport, setPerfReport] = useState<PerformanceBenchmarkReport | null>(null);
   const [perfMode, setPerfMode] = useState<'synthetic500' | 'live'>('synthetic500');
@@ -249,6 +252,11 @@ export const AdminHealthBackupPanel: React.FC<AdminHealthBackupPanelProps> = ({
       await onSaveSetting({
         key: 'SoNgayLuuThungRac',
         value: String(clampedDays),
+        visibility: 'public',
+      });
+      await onSaveSetting({
+        key: 'DefaultTreeMode',
+        value: defaultTreeModeDraft,
         visibility: 'public',
       });
       setTrashDaysDraft(String(clampedDays));
@@ -550,7 +558,7 @@ export const AdminHealthBackupPanel: React.FC<AdminHealthBackupPanelProps> = ({
           </h3>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div className="space-y-1">
             <label htmlFor="cfg-clan" className="block text-xs font-medium text-stone-700">
               Tên dòng họ (TenDongHo)
@@ -588,6 +596,22 @@ export const AdminHealthBackupPanel: React.FC<AdminHealthBackupPanelProps> = ({
               onChange={(e) => setTrashDaysDraft(e.target.value)}
               className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm tabular-nums"
             />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="cfg-default-tree" className="block text-xs font-medium text-stone-700">
+              Phả đồ mở mặc định (DefaultTreeMode)
+            </label>
+            <select
+              id="cfg-default-tree"
+              value={defaultTreeModeDraft}
+              onChange={(e) =>
+                setDefaultTreeModeDraft(e.target.value === 'v1' ? 'v1' : 'v2')
+              }
+              className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+            >
+              <option value="v2">Phả đồ toàn họ (Vector)</option>
+              <option value="v1">Cây 5 đời (Nội – Ngoại)</option>
+            </select>
           </div>
         </div>
 

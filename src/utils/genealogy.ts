@@ -383,11 +383,10 @@ export function buildTree5(
     getMemberById(active, mother?.motherId),
   ].filter((x): x is Member => Boolean(x));
 
-  const parentSiblings = father
-    ? getSiblings(father, active)
-    : mother
-      ? getSiblings(mother, active)
-      : [];
+  const paternalAuntsUncles = father ? getSiblings(father, active) : [];
+  const maternalAuntsUncles = mother ? getSiblings(mother, active) : [];
+  const parentSiblings =
+    paternalAuntsUncles.length > 0 ? paternalAuntsUncles : maternalAuntsUncles;
 
   const spouses = getSpouses(focus, active, marriages);
   const allSiblings = getSiblings(focus, active);
@@ -408,6 +407,8 @@ export function buildTree5(
     father,
     mother,
     parentSiblings,
+    paternalAuntsUncles,
+    maternalAuntsUncles,
     spouses,
     olderSiblings,
     youngerSiblings,

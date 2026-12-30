@@ -3781,7 +3781,20 @@ export default function App() {
           members={activeMembers}
           marriages={marriages}
           lineageMap={lineageMap}
-          initialMode="v1"
+          initialMode={
+            settings.find((s) => s.key === 'DefaultTreeMode')?.value === 'v1' ? 'v1' : 'v2'
+          }
+          defaultTreeMode={
+            settings.find((s) => s.key === 'DefaultTreeMode')?.value === 'v1' ? 'v1' : 'v2'
+          }
+          canManageDefaultMode={canManage}
+          onSaveDefaultTreeMode={async (nextDefault) => {
+            await handleSaveSetting({
+              key: 'DefaultTreeMode',
+              value: nextDefault,
+              visibility: 'public',
+            });
+          }}
           onChangeFocus={setTreeFocusId}
           onSelectProfile={openQuickProfile}
           onOpenKinshipWith={openKinshipWith}
