@@ -295,3 +295,36 @@ test('Tree5 layout: per-child grandchild collapse & interactive +N chips carry e
 
   assertNoOverlaps([...layout.units, ...layout.chips]);
 });
+
+test('Tree5 layout: computes continuous selection lineage paths back to Focus for every relative tier', () => {
+  const { members, marriages } = buildFull5GenFixture();
+  const model = buildTree5('FOCUS', members, marriages)!;
+
+  const layout = computeTree5Layout(model, {
+    compact: true,
+    showSpouses: true,
+    showMaternalSide: true,
+    showSiblings: true,
+    showPaternalAuntsUncles: true,
+    showMaternalAuntsUncles: true,
+  });
+
+  // Verify zero overlap after Icon-mode stacked grandchild capsule sizing update
+  assertNoOverlaps([...layout.units, ...layout.chips]);
+
+  // Every non-focus unit must have a valid continuous lineage highlight path back to focusUnitId
+  for (const unit of layout.units) {
+    if (unit.id === layout.focusUnitId) {
+      assert.deepEqual(layout.selectionUnitIds[unit.id], [layout.focusUnitId]);
+      continue;
+    }
+    const paths = layout.selectionPaths[unit.id];
+    const chain = layout.selectionUnitIds[unit.id];
+    assert.ok(paths && paths.length > 0, `Missing selectionPaths for ${unit.id} (${unit.kind})`);
+    assert.ok(
+      chain && chain.includes(layout.focusUnitId) && chain.includes(unit.id),
+      `selectionUnitIds for ${unit.id} must link to focusUnitId`
+    );
+  }
+});
+

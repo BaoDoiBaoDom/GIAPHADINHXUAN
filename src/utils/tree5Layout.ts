@@ -137,6 +137,10 @@ export interface Tree5LayoutResult {
   memberToSlot: Record<string, { unit: Tree5UnitNode; slot: Tree5PersonSlot }>;
   focusUnitId: string;
   focusCenter: { x: number; y: number };
+  /** Exact SVG pathD segments connecting each unitId to the Focus unit for live lineage highlighting */
+  selectionPaths: Record<string, string[]>;
+  /** Unit IDs along the active lineage path from each unitId to the Focus unit */
+  selectionUnitIds: Record<string, string[]>;
   bounds: {
     minX: number;
     minY: number;
@@ -238,8 +242,8 @@ const CIRCLE_DIM: DimSpec = {
   childSpouseStackedH: 0,
   childSpouseCircleW: 64,
   childSpouseCircleBridgeW: 16,
-  gcStackCardW: 132,
-  gcStackCardH: 44,
+  gcStackCardW: 142,
+  gcStackCardH: 46,
   gcStackGapY: 8,
   gcStackIndentX: 14,
   gapX: 14,
@@ -801,6 +805,8 @@ export function computeTree5Layout(
   const edges: Tree5Edge[] = [];
   const chips: Tree5BranchChip[] = [];
   const memberToSlot: Record<string, { unit: Tree5UnitNode; slot: Tree5PersonSlot }> = {};
+  const selectionPaths: Record<string, string[]> = {};
+  const selectionUnitIds: Record<string, string[]> = {};
 
   const registerUnit = (u: Tree5UnitNode) => {
     units.push(u);
@@ -1178,6 +1184,29 @@ export function computeTree5Layout(
           model.father ? 'paternal' : 'maternal'
         )
       );
+
+      // Register exact selection highlight paths for Parents & Siblings -> Focus
+      const parentsToFocusPath = buildOrthogonalPath(
+        parentsDescent.x,
+        parentsDescent.y,
+        focusBloodX,
+        focusUnit.primary.y - (focusUnit.showCeremonialFrame ? 6 : 0),
+        tier0RailY
+      );
+      selectionPaths[parentsUnit.id] = [parentsToFocusPath];
+      selectionUnitIds[parentsUnit.id] = [parentsUnit.id, focusUnit.id];
+
+      for (const sibUnit of [...olderSiblingUnits, ...youngerSiblingUnits]) {
+        const sibPath = buildOrthogonalPath(
+          parentsDescent.x,
+          parentsDescent.y,
+          sibUnit.primary.x + sibUnit.primary.w / 2,
+          sibUnit.primary.y,
+          tier0RailY
+        );
+        selectionPaths[sibUnit.id] = [parentsToFocusPath, sibPath];
+        selectionUnitIds[sibUnit.id] = [sibUnit.id, parentsUnit.id, focusUnit.id];
+      }
     }
   }
 
@@ -1296,6 +1325,31 @@ export function computeTree5Layout(
           'paternal'
         )
       );
+
+      const pgpToFatherPath = buildOrthogonalPath(
+        pgpDescent.x,
+        pgpDescent.y,
+        fatherSlot.x + fatherSlot.w / 2,
+        fatherSlot.y,
+        railY
+      );
+      const parentsBasePaths = parentsUnit ? selectionPaths[parentsUnit.id] ?? [] : [];
+      const parentsBaseUnits = parentsUnit ? selectionUnitIds[parentsUnit.id] ?? [focusUnit.id] : [focusUnit.id];
+
+      selectionPaths[paternalGpUnit.id] = [pgpToFatherPath, ...parentsBasePaths];
+      selectionUnitIds[paternalGpUnit.id] = [paternalGpUnit.id, ...parentsBaseUnits];
+
+      for (const auUnit of paternalAuUnits) {
+        const pgpToAuPath = buildOrthogonalPath(
+          pgpDescent.x,
+          pgpDescent.y,
+          auUnit.primary.x + auUnit.primary.w / 2,
+          auUnit.primary.y,
+          railY
+        );
+        selectionPaths[auUnit.id] = [pgpToAuPath, pgpToFatherPath, ...parentsBasePaths];
+        selectionUnitIds[auUnit.id] = [auUnit.id, paternalGpUnit.id, ...parentsBaseUnits];
+      }
     }
 
     if (maternalGpUnit && motherSlot) {
@@ -1325,6 +1379,31 @@ export function computeTree5Layout(
           'maternal'
         )
       );
+
+      const mgpToMotherPath = buildOrthogonalPath(
+        mgpDescent.x,
+        mgpDescent.y,
+        motherSlot.x + motherSlot.w / 2,
+        motherSlot.y,
+        railY
+      );
+      const parentsBasePaths = parentsUnit ? selectionPaths[parentsUnit.id] ?? [] : [];
+      const parentsBaseUnits = parentsUnit ? selectionUnitIds[parentsUnit.id] ?? [focusUnit.id] : [focusUnit.id];
+
+      selectionPaths[maternalGpUnit.id] = [mgpToMotherPath, ...parentsBasePaths];
+      selectionUnitIds[maternalGpUnit.id] = [maternalGpUnit.id, ...parentsBaseUnits];
+
+      for (const auUnit of maternalAuUnits) {
+        const mgpToAuPath = buildOrthogonalPath(
+          mgpDescent.x,
+          mgpDescent.y,
+          auUnit.primary.x + auUnit.primary.w / 2,
+          auUnit.primary.y,
+          railY
+        );
+        selectionPaths[auUnit.id] = [mgpToAuPath, mgpToMotherPath, ...parentsBasePaths];
+        selectionUnitIds[auUnit.id] = [auUnit.id, maternalGpUnit.id, ...parentsBaseUnits];
+      }
     }
   }
 
@@ -1392,6 +1471,10 @@ export function computeTree5Layout(
     const childTargets: Array<{ id: string; x: number; y: number; isHighlight?: boolean }> =
       [];
 
+    const focusBottomY =
+      focusUnit.y + focusUnit.h + (focusUnit.showCeremonialFrame ? 7 : 0);
+    const childRailY = Math.round(focusBottomY + (cy - focusBottomY) * 0.5);
+
     for (const spec of childSpecs) {
       const clusterCenterX = cursorX + spec.clusterW / 2;
       const childX = clusterCenterX - spec.childUnitW / 2;
@@ -1412,12 +1495,24 @@ export function computeTree5Layout(
       });
       registerUnit(childUnit);
 
+      const childTopX = childUnit.primary.x + childUnit.primary.w / 2;
+      const childTopY = childUnit.primary.y;
       childTargets.push({
         id: childUnit.id,
-        x: childUnit.primary.x + childUnit.primary.w / 2,
-        y: childUnit.primary.y,
+        x: childTopX,
+        y: childTopY,
         isHighlight: true,
       });
+
+      const focusToChildPath = buildOrthogonalPath(
+        focusDescent.x,
+        focusBottomY,
+        childTopX,
+        childTopY,
+        childRailY
+      );
+      selectionPaths[childUnit.id] = [focusToChildPath];
+      selectionUnitIds[childUnit.id] = [focusUnit.id, childUnit.id];
 
       const childDescent = getDescentAnchor(childUnit, dim);
       const childSide: Tree5Side =
@@ -1429,6 +1524,7 @@ export function computeTree5Layout(
         const chipH = 22;
         const chipX = childDescent.x - spec.chipW / 2;
         const chipY = childUnit.y + childUnit.h + 7;
+        const chipConnectorPath = `M ${fmt(childDescent.x)} ${fmt(childUnit.y + childUnit.h)} L ${fmt(childDescent.x)} ${fmt(chipY)}`;
         chips.push({
           id: `chip-gc-${spec.childNode.member.id}`,
           kind: 'child_grandchildren',
@@ -1441,7 +1537,7 @@ export function computeTree5Layout(
           w: spec.chipW,
           h: chipH,
           childMemberId: spec.childNode.member.id,
-          connectorPathD: `M ${fmt(childDescent.x)} ${fmt(childUnit.y + childUnit.h)} L ${fmt(childDescent.x)} ${fmt(chipY)}`,
+          connectorPathD: chipConnectorPath,
         });
 
         if (gcy !== undefined && spec.visibleGcList.length > 0) {
@@ -1475,7 +1571,37 @@ export function computeTree5Layout(
                 isStackedGrandchild: true,
               });
               registerUnit(gcUnit);
-              cardMidYs.push(cardY + dim.gcStackCardH / 2);
+              const midY = cardY + dim.gcStackCardH / 2;
+              cardMidYs.push(midY);
+
+              // Continuous highlight path from Focus -> Child -> Chip -> Vertical Spine -> this Grandchild!
+              const elbowY = stemStartY + 8;
+              const entryPath = buildOrthogonalPath(
+                childDescent.x,
+                stemStartY,
+                spineX,
+                elbowY + 6,
+                elbowY,
+                5
+              );
+              const cornerR = Math.min(
+                6,
+                (cardLeftX - spineX) / 2,
+                Math.max(2, midY - (elbowY + 5))
+              );
+              const spineToCardPath = [
+                `M ${fmt(spineX)} ${fmt(elbowY + 5)}`,
+                `L ${fmt(spineX)} ${fmt(midY - cornerR)}`,
+                `Q ${fmt(spineX)} ${fmt(midY)} ${fmt(spineX + cornerR)} ${fmt(midY)}`,
+                `L ${fmt(cardLeftX)} ${fmt(midY)}`,
+              ].join(' ');
+              selectionPaths[gcUnit.id] = [
+                focusToChildPath,
+                chipConnectorPath,
+                entryPath,
+                spineToCardPath,
+              ];
+              selectionUnitIds[gcUnit.id] = [focusUnit.id, childUnit.id, gcUnit.id];
             });
 
             edges.push(
@@ -1507,6 +1633,13 @@ export function computeTree5Layout(
             });
             registerUnit(gcUnit);
             const railY = Math.round(stemStartY + (gcY - stemStartY) * 0.5);
+            const gcSinglePath = buildOrthogonalPath(
+              childDescent.x,
+              stemStartY,
+              gcUnit.primary.x + gcUnit.primary.w / 2,
+              gcUnit.primary.y,
+              railY
+            );
             edges.push(
               ...buildBracketFanEdges(
                 `edge-gc-${spec.childNode.member.id}`,
@@ -1523,6 +1656,12 @@ export function computeTree5Layout(
                 gcEdgeKind
               )
             );
+            selectionPaths[gcUnit.id] = [
+              focusToChildPath,
+              chipConnectorPath,
+              gcSinglePath,
+            ];
+            selectionUnitIds[gcUnit.id] = [focusUnit.id, childUnit.id, gcUnit.id];
           }
         }
       }
@@ -1531,9 +1670,6 @@ export function computeTree5Layout(
     }
 
     // Edge: Focus -> Children
-    const focusBottomY =
-      focusUnit.y + focusUnit.h + (focusUnit.showCeremonialFrame ? 7 : 0);
-    const childRailY = Math.round(focusBottomY + (cy - focusBottomY) * 0.5);
     edges.push(
       ...buildBracketFanEdges(
         'edge-focus-children',
@@ -1581,6 +1717,9 @@ export function computeTree5Layout(
   const minY = rawMinY - dim.padY - (hasGrandparents ? 16 : 0);
   const maxY = rawMaxY + dim.padY;
 
+  selectionPaths[focusUnit.id] = [];
+  selectionUnitIds[focusUnit.id] = [focusUnit.id];
+
   return {
     units,
     edges,
@@ -1592,6 +1731,8 @@ export function computeTree5Layout(
       x: focusUnit.x + focusUnit.w / 2,
       y: focusUnit.y + focusUnit.h / 2,
     },
+    selectionPaths,
+    selectionUnitIds,
     bounds: {
       minX,
       minY,
