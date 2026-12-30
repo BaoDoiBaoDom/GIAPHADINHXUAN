@@ -16,15 +16,23 @@ import {
   X,
 } from 'lucide-react';
 import type { LineageInfo, Marriage, Member } from '../types/genealogy';
-import { buildTree5, getMemberById } from '../utils/genealogy';
+import { getChildren, getMemberById } from '../utils/genealogy';
+import {
+  computeDefaultHourglassExpandedAncestors,
+  computeHourglassLayout,
+  computeHourglassNodeToggleMaps,
+  computeHourglassSpouseBranchToggleMaps,
+  type HourglassChip,
+  type HourglassNode,
+} from '../utils/hourglassTree';
 import { normalizeTextVi } from '../utils/lineage';
-import { computeTree5Layout, type Tree5BranchChip } from '../utils/tree5Layout';
 import {
   buildRelationSubtreePlan,
   collapseRootDownOneGeneration,
   computeAccordionToggleMaps,
   computeDefaultTreeV2RootId,
   computeSmartV2CollapsedMap,
+  computeSpouseBranchToggleMaps,
   computeTreeV2Layout,
   expandRootUpOneGeneration,
   findBloodPathFromRoot,
@@ -36,13 +44,17 @@ import {
   type RelationSubtreePlan,
   type TreeV2LayoutNode,
   type TreeV2Prefs,
+  type TreeV2SpouseBranch,
 } from '../utils/treeV2';
+import {
+  HourglassVectorCanvas,
+  type HourglassVectorCanvasHandle,
+} from './HourglassVectorCanvas';
 import { MobileTreeDrilldownView } from './MobileTreeDrilldownView';
 import {
   PedigreeVectorCanvas,
   type PedigreeVectorCanvasHandle,
 } from './PedigreeVectorCanvas';
-import { Tree5VectorCanvas, type Tree5VectorCanvasHandle } from './Tree5VectorCanvas';
 import { TreePrintStudioModal } from './TreePrintStudioModal';
 
 interface PedigreeTreeViewProps {
@@ -99,21 +111,26 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
   const [memberSearch, setMemberSearch] = useState('');
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
 
-  // ==================== V1 (Cây 5 đời Nội – Ngoại — Vector SVG Đồng hồ cát) ====================
+  // ==================== V1 (Cây 5 đời Nội – Ngoại — Unified Hourglass V2 Engine) ====================
   // Choice 2A: Mobile defaults to Icon tròn (compact=true), PC defaults to Thẻ đầy đủ (compact=false)
   const [v1Compact, setV1Compact] = useState<boolean>(() => detectIsMobileViewport());
   const v1ManualCompactRef = useRef<boolean>(false);
   const [v1ShowSpouses, setV1ShowSpouses] = useState<boolean>(true);
-  // Choice 1A: Turning off Bên ngoại hides Ông Bà Ngoại & Cậu/Dì while keeping thẻ Mẹ
+  const [v1ShowParents, setV1ShowParents] = useState<boolean>(true);
+  // Choice 3A: Maternal side open by default & expandable infinitely up (Cụ ngoại...) + down (Cậu/Dì -> anh em họ ngoại)
   const [v1ShowMaternalSide, setV1ShowMaternalSide] = useState<boolean>(true);
   const [v1ShowSiblings, setV1ShowSiblings] = useState<boolean>(true);
   const [v1ShowPaternalAU, setV1ShowPaternalAU] = useState<boolean>(false);
   const [v1ShowMaternalAU, setV1ShowMaternalAU] = useState<boolean>(false);
-  const [v1CollapsedChildIds, setV1CollapsedChildIds] = useState<Record<string, boolean>>({});
+  const [v1ExpandedAncestors, setV1ExpandedAncestors] = useState<Record<string, boolean>>(() =>
+    computeDefaultHourglassExpandedAncestors(focusId, members)
+  );
+  const [v1ExpandedMap, setV1ExpandedMap] = useState<Record<string, boolean>>({});
+  const [v1CollapsedMap, setV1CollapsedMap] = useState<Record<string, boolean>>({});
   const [selectedV1MemberId, setSelectedV1MemberId] = useState<string | null>(null);
   const [v1History, setV1History] = useState<string[]>([]);
   const v1HomeFocusIdRef = useRef<string>(focusId);
-  const tree5CanvasRef = useRef<Tree5VectorCanvasHandle | null>(null);
+  const tree5CanvasRef = useRef<HourglassVectorCanvasHandle | null>(null);
 
   // ==================== V2 / V3 (Phả đồ toàn họ — Vector SVG Nâng cao) ====================
   const [prefs, setPrefs] = useState<TreeV2Prefs>(() => loadTreeV2Prefs());
@@ -274,82 +291,182 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId]);
 
-  // ==================== V1 DATA & VECTOR HOURGLASS LAYOUT ====================
-  const tree5 = useMemo(
-    () => buildTree5(focusId, members, marriages, { showDivorced: prefs.showDivorced }),
-    [focusId, members, marriages, prefs.showDivorced]
+  // ==================== V1 DATA & UNIFIED HOURGLASS V2 LAYOUT ====================
+  const focusMemberV1 = useMemo(
+    () => getMemberById(members, focusId),
+    [members, focusId]
   );
 
-  // Choice 2A Smart Defaults whenever Focus person changes:
-  // - Siblings open if <= 5, auto-collapse into +N ACE chip if > 5
-  // - Grandchildren open if total <= 8, auto-collapse per child (+N cháu) if > 8
-  // - Cô/Chú/Bác & Cậu/Dì default collapsed into +N chips beside Cha/Mẹ
+  // Reset per-focus expansion maps cleanly whenever Focus person changes
   useEffect(() => {
-    if (!tree5) return;
-    const sibCount = tree5.olderSiblings.length + tree5.youngerSiblings.length;
-    setV1ShowSiblings(sibCount <= 5);
+    if (!focusMemberV1) return;
+    setV1ShowParents(true);
+    setV1ExpandedAncestors(computeDefaultHourglassExpandedAncestors(focusId, members));
+    setV1ExpandedMap({});
+    setV1CollapsedMap({});
     setV1ShowPaternalAU(false);
     setV1ShowMaternalAU(false);
+    // Siblings open if <= 5, auto-collapse into +N ACE chip if > 5
+    const sibCount = members.filter(
+      (m) =>
+        !m.isDeleted &&
+        m.id !== focusMemberV1.id &&
+        ((focusMemberV1.fatherId && m.fatherId === focusMemberV1.fatherId) ||
+          (focusMemberV1.motherId && m.motherId === focusMemberV1.motherId))
+    ).length;
+    setV1ShowSiblings(sibCount <= 5);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusId]);
 
-    const totalGc = tree5.children.reduce((sum, c) => sum + c.grandchildren.length, 0);
-    if (totalGc > 8) {
-      const nextCollapsed: Record<string, boolean> = {};
-      for (const c of tree5.children) {
-        if (c.grandchildren.length > 0) {
-          nextCollapsed[c.member.id] = true;
+  const handleToggleV1ParentsUp = useCallback(() => {
+    setV1ShowParents((prev) => {
+      const next = !prev;
+      if (!next) {
+        // Collapsing Đời trên cleanly folds ACE and collaterals so no orphan siblings float
+        setV1ShowSiblings(false);
+        setV1ShowPaternalAU(false);
+        setV1ShowMaternalAU(false);
+      } else if (focusMemberV1) {
+        const sibCount = members.filter(
+          (m) =>
+            !m.isDeleted &&
+            m.id !== focusMemberV1.id &&
+            ((focusMemberV1.fatherId && m.fatherId === focusMemberV1.fatherId) ||
+              (focusMemberV1.motherId && m.motherId === focusMemberV1.motherId))
+        ).length;
+        setV1ShowSiblings(sibCount <= 5);
+      }
+      return next;
+    });
+  }, [focusMemberV1, members]);
+
+  const handleToggleV1Chip = useCallback(
+    (chip: HourglassChip) => {
+      if (chip.kind === 'parents_up') {
+        handleToggleV1ParentsUp();
+      } else if (chip.kind === 'paternal_au') {
+        const nextOn = !chip.expanded;
+        setV1ShowPaternalAU(nextOn);
+        if (nextOn) {
+          setV1ShowParents(true);
+          if (focusMemberV1?.fatherId) {
+            setV1ExpandedAncestors((prev) => ({ ...prev, [focusMemberV1.fatherId!]: true }));
+          }
+        }
+      } else if (chip.kind === 'maternal_au') {
+        const nextOn = !chip.expanded;
+        setV1ShowMaternalAU(nextOn);
+        if (nextOn) {
+          setV1ShowParents(true);
+          setV1ShowMaternalSide(true);
+          if (focusMemberV1?.motherId) {
+            setV1ExpandedAncestors((prev) => ({ ...prev, [focusMemberV1.motherId!]: true }));
+          }
+        }
+      } else if (chip.kind === 'siblings') {
+        setV1ShowSiblings((v) => !v);
+      } else if (chip.kind === 'maternal_side') {
+        setV1ShowParents(true);
+        setV1ShowMaternalSide(true);
+        if (focusMemberV1?.motherId) {
+          setV1ExpandedAncestors((prev) => ({ ...prev, [focusMemberV1.motherId!]: true }));
         }
       }
-      setV1CollapsedChildIds(nextCollapsed);
-    } else {
-      setV1CollapsedChildIds({});
-    }
-  }, [tree5]);
+    },
+    [focusMemberV1, handleToggleV1ParentsUp]
+  );
 
-  const handleToggleV1Chip = useCallback((chip: Tree5BranchChip) => {
-    if (chip.kind === 'paternal_au') {
-      setV1ShowPaternalAU((v) => !v);
-    } else if (chip.kind === 'maternal_au') {
-      setV1ShowMaternalAU((v) => !v);
-    } else if (chip.kind === 'siblings') {
-      setV1ShowSiblings((v) => !v);
-    } else if (chip.kind === 'child_grandchildren' && chip.childMemberId) {
-      const cid = chip.childMemberId;
-      setV1CollapsedChildIds((prev) => ({
-        ...prev,
-        [cid]: !prev[cid],
-      }));
-    }
-  }, []);
+  const handleToggleV1AncestorUp = useCallback(
+    (ancestorId: string) => {
+      setV1ExpandedAncestors((prev) => {
+        const nextVal = !prev[ancestorId];
+        if (!nextVal) {
+          if (focusMemberV1?.fatherId === ancestorId) {
+            setV1ShowPaternalAU(false);
+          }
+          if (focusMemberV1?.motherId === ancestorId) {
+            setV1ShowMaternalAU(false);
+          }
+        }
+        return {
+          ...prev,
+          [ancestorId]: nextVal,
+        };
+      });
+    },
+    [focusMemberV1]
+  );
 
-  const tree5Layout = useMemo(() => {
-    if (!tree5) return null;
-    return computeTree5Layout(tree5, {
+  const handleToggleV1DownNode = useCallback(
+    (node: HourglassNode) => {
+      const { nextExpanded, nextCollapsed } = computeHourglassNodeToggleMaps({
+        node,
+        expandedMap: v1ExpandedMap,
+        collapsedMap: v1CollapsedMap,
+      });
+      setV1ExpandedMap(nextExpanded);
+      setV1CollapsedMap(nextCollapsed);
+    },
+    [v1ExpandedMap, v1CollapsedMap]
+  );
+
+  const handleToggleV1SpouseBranch = useCallback(
+    (node: HourglassNode, branch: TreeV2SpouseBranch) => {
+      const { nextExpanded, nextCollapsed } = computeHourglassSpouseBranchToggleMaps({
+        node,
+        branch,
+        expandedMap: v1ExpandedMap,
+        collapsedMap: v1CollapsedMap,
+      });
+      setV1ExpandedMap(nextExpanded);
+      setV1CollapsedMap(nextCollapsed);
+    },
+    [v1ExpandedMap, v1CollapsedMap]
+  );
+
+  const hourglassLayout = useMemo(() => {
+    if (!focusMemberV1) return null;
+    return computeHourglassLayout({
+      focusId,
+      members,
+      marriages,
+      lineageMap,
       compact: v1Compact,
       showSpouses: v1ShowSpouses,
+      showDivorced: prefs.showDivorced,
+      showParents: v1ShowParents,
       showMaternalSide: v1ShowMaternalSide,
       showSiblings: v1ShowSiblings,
       showPaternalAuntsUncles: v1ShowPaternalAU,
       showMaternalAuntsUncles: v1ShowMaternalAU,
-      collapsedChildIds: v1CollapsedChildIds,
-      lineageMap,
+      expandedAncestors: v1ExpandedAncestors,
+      expandedMap: v1ExpandedMap,
+      collapsedMap: v1CollapsedMap,
     });
   }, [
-    tree5,
+    focusMemberV1,
+    focusId,
+    members,
+    marriages,
+    lineageMap,
     v1Compact,
     v1ShowSpouses,
+    prefs.showDivorced,
+    v1ShowParents,
     v1ShowMaternalSide,
     v1ShowSiblings,
     v1ShowPaternalAU,
     v1ShowMaternalAU,
-    v1CollapsedChildIds,
-    lineageMap,
+    v1ExpandedAncestors,
+    v1ExpandedMap,
+    v1CollapsedMap,
   ]);
 
   // Clickable direct ancestor breadcrumb for V1 (up to 3 steps above focus)
   const v1Breadcrumb = useMemo(() => {
-    if (!tree5) return [];
+    if (!focusMemberV1) return [];
     const chain: Member[] = [];
-    let cur: Member | undefined = tree5.focus;
+    let cur: Member | undefined = focusMemberV1;
     const seen = new Set<string>([cur.id]);
     for (let i = 0; i < 3; i++) {
       const parentId = cur.fatherId || cur.motherId;
@@ -361,7 +478,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
       cur = parent;
     }
     return chain;
-  }, [tree5, members]);
+  }, [focusMemberV1, members]);
 
   // ==================== V2 / V3 DATA & SMART PROGRESSIVE 5-GEN SPINE ====================
   const highlightPathIds = useMemo(() => {
@@ -560,6 +677,22 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
     setCollapsedMap(nextCollapsed);
   };
 
+  const handleToggleSpouseBranchV2 = (
+    node: TreeV2LayoutNode,
+    branch: TreeV2SpouseBranch
+  ) => {
+    const { nextExpanded, nextCollapsed } = computeSpouseBranchToggleMaps({
+      node,
+      branch,
+      members,
+      expandedMap,
+      collapsedMap,
+      highlightPathIds,
+    });
+    setExpandedMap(nextExpanded);
+    setCollapsedMap(nextCollapsed);
+  };
+
   const handlePickSearchMember = (member: Member) => {
     setMemberSearch('');
     setShowSearchDropdown(false);
@@ -695,29 +828,22 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
     v1ManualCompactRef.current = false;
     setV1Compact(isMobile);
     setV1ShowSpouses(true);
+    setV1ShowParents(true);
     setV1ShowMaternalSide(true);
     setV1ShowPaternalAU(false);
     setV1ShowMaternalAU(false);
-    if (tree5) {
-      const sibCount = tree5.olderSiblings.length + tree5.youngerSiblings.length;
-      setV1ShowSiblings(sibCount <= 5);
-      const totalGc = tree5.children.reduce((sum, c) => sum + c.grandchildren.length, 0);
-      if (totalGc > 8) {
-        const collapsed: Record<string, boolean> = {};
-        for (const c of tree5.children) {
-          if (c.grandchildren.length > 0) collapsed[c.member.id] = true;
-        }
-        setV1CollapsedChildIds(collapsed);
-      } else {
-        setV1CollapsedChildIds({});
-      }
+    setV1ExpandedAncestors(computeDefaultHourglassExpandedAncestors(focusId, members));
+    setV1ExpandedMap({});
+    setV1CollapsedMap({});
+    if (hourglassLayout) {
+      setV1ShowSiblings(hourglassLayout.stats.siblingsCount <= 5);
     }
     setSelectedV1MemberId(null);
     setControlsOpen(false);
     window.setTimeout(() => tree5CanvasRef.current?.fitToViewport(), 40);
   };
 
-  if (!tree5 || !tree5Layout) {
+  if (!focusMemberV1 || !hourglassLayout) {
     return (
       <div className="bg-white rounded-2xl border border-[#E7E2D8] p-8 text-center text-stone-500">
         Chưa có dữ liệu thành viên để dựng cây gia phả.
@@ -728,27 +854,34 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
   const rootMemberV2 = getMemberById(members, v2RootId);
   const canRootGoUpV2 = Boolean(rootMemberV2?.fatherId || rootMemberV2?.motherId);
   const canRootStepDownV2 = Boolean(getNextRootDownId(v2RootId, focusId, members, marriages));
-  const hasV1Parent = Boolean(tree5.father || tree5.mother);
-  const siblingsCountV1 = tree5.olderSiblings.length + tree5.youngerSiblings.length;
-  const paternalAuCountV1 = tree5.paternalAuntsUncles.length;
-  const maternalAuCountV1 = tree5.maternalAuntsUncles.length;
-  const hasMaternalBranchDataV1 = tree5Layout.stats.hasMaternalBranchData;
-  const childrenWithGcV1 = tree5.children.filter((c) => c.grandchildren.length > 0);
-  const totalGrandchildrenV1 = tree5Layout.stats.totalGrandchildrenCount;
-  const anyGrandchildrenVisibleV1 = childrenWithGcV1.some(
-    (c) => !v1CollapsedChildIds[c.member.id]
+  const hasV1Parent = Boolean(focusMemberV1.fatherId || focusMemberV1.motherId);
+  const siblingsCountV1 = hourglassLayout.stats.siblingsCount;
+  const paternalAuCountV1 = hourglassLayout.stats.paternalAuCount;
+  const maternalAuCountV1 = hourglassLayout.stats.maternalAuCount;
+  const hasMaternalBranchDataV1 = hourglassLayout.stats.hasMaternalBranchData;
+  const directChildrenV1 = getChildren(focusMemberV1.id, members);
+  const childrenWithGcV1 = directChildrenV1.filter((c) => getChildren(c.id, members).length > 0);
+  const totalGrandchildrenV1 = hourglassLayout.stats.totalGrandchildrenCount;
+  const anyGrandchildrenVisibleV1 = hourglassLayout.nodes.some(
+    (n) => n.role === 'descendant' && n.tier === 2
   );
 
   const handleToggleAllV1Grandchildren = () => {
+    const nextExpanded = { ...v1ExpandedMap };
+    const nextCollapsed = { ...v1CollapsedMap };
     if (anyGrandchildrenVisibleV1) {
-      const next: Record<string, boolean> = {};
       for (const c of childrenWithGcV1) {
-        next[c.member.id] = true;
+        delete nextExpanded[c.id];
+        nextCollapsed[c.id] = true;
       }
-      setV1CollapsedChildIds(next);
     } else {
-      setV1CollapsedChildIds({});
+      for (const c of childrenWithGcV1) {
+        delete nextCollapsed[c.id];
+        nextExpanded[c.id] = true;
+      }
     }
+    setV1ExpandedMap(nextExpanded);
+    setV1CollapsedMap(nextCollapsed);
   };
 
   const compareMemberA = getMemberById(members, compareAId);
@@ -760,6 +893,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
       ? Number(prefs.theme === 'classic-gold') +
         Number(!v1ShowSpouses) +
         Number(prefs.showDivorced) +
+        Number(hasV1Parent && !v1ShowParents) +
         Number(hasMaternalBranchDataV1 && !v1ShowMaternalSide) +
         Number(v1ShowPaternalAU) +
         Number(v1ShowMaternalAU)
@@ -825,7 +959,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                 mode === 'v1'
                   ? isMobile
                     ? 'Gõ tên đổi trung tâm...'
-                    : `Đang xem: ${tree5.focus.fullName} — gõ tên đổi trung tâm...`
+                    : `Đang xem: ${focusMemberV1.fullName} — gõ tên đổi trung tâm...`
                   : isMobile
                     ? 'Tìm thành viên trên phả đồ...'
                     : 'Tìm & tô sáng thành viên trên phả đồ...'
@@ -1229,13 +1363,27 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                         />
                       </label>
                     )}
+                    {hasV1Parent && (
+                      <label className="flex items-center justify-between py-2 cursor-pointer">
+                        <span className="font-medium text-stone-800">Hiện Đời trên (Cha Mẹ &amp; Ông Bà)</span>
+                        <input
+                          type="checkbox"
+                          checked={v1ShowParents}
+                          onChange={() => handleToggleV1ParentsUp()}
+                          className="w-3.5 h-3.5 accent-emerald-900 rounded"
+                        />
+                      </label>
+                    )}
                     {hasMaternalBranchDataV1 && (
                       <label className="flex items-center justify-between py-2 cursor-pointer">
                         <span className="font-medium text-stone-800">Hiện Bên ngoại (Ông Bà ngoại)</span>
                         <input
                           type="checkbox"
-                          checked={v1ShowMaternalSide}
-                          onChange={(e) => setV1ShowMaternalSide(e.target.checked)}
+                          checked={v1ShowParents && v1ShowMaternalSide}
+                          onChange={(e) => {
+                            if (e.target.checked) setV1ShowParents(true);
+                            setV1ShowMaternalSide(e.target.checked);
+                          }}
                           className="w-3.5 h-3.5 accent-emerald-900 rounded"
                         />
                       </label>
@@ -1260,8 +1408,20 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                         </span>
                         <input
                           type="checkbox"
-                          checked={v1ShowPaternalAU}
-                          onChange={(e) => setV1ShowPaternalAU(e.target.checked)}
+                          checked={v1ShowParents && v1ShowPaternalAU}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setV1ShowPaternalAU(checked);
+                            if (checked) {
+                              setV1ShowParents(true);
+                              if (focusMemberV1.fatherId) {
+                                setV1ExpandedAncestors((prev) => ({
+                                  ...prev,
+                                  [focusMemberV1.fatherId!]: true,
+                                }));
+                              }
+                            }
+                          }}
                           className="w-3.5 h-3.5 accent-emerald-900 rounded"
                         />
                       </label>
@@ -1273,12 +1433,20 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                         </span>
                         <input
                           type="checkbox"
-                          checked={v1ShowMaternalSide && v1ShowMaternalAU}
+                          checked={v1ShowParents && v1ShowMaternalSide && v1ShowMaternalAU}
                           onChange={(e) => {
-                            if (e.target.checked && !v1ShowMaternalSide) {
+                            const checked = e.target.checked;
+                            setV1ShowMaternalAU(checked);
+                            if (checked) {
+                              setV1ShowParents(true);
                               setV1ShowMaternalSide(true);
+                              if (focusMemberV1.motherId) {
+                                setV1ExpandedAncestors((prev) => ({
+                                  ...prev,
+                                  [focusMemberV1.motherId!]: true,
+                                }));
+                              }
                             }
-                            setV1ShowMaternalAU(e.target.checked);
                           }}
                           className="w-3.5 h-3.5 accent-emerald-900 rounded"
                         />
@@ -1360,7 +1528,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => handleJumpToV2WithMember(tree5.focus.id)}
+                      onClick={() => handleJumpToV2WithMember(focusMemberV1.id)}
                       className="min-h-[36px] px-2.5 rounded-xl border border-[#E7E2D8] bg-white hover:bg-[#FAF8F4] font-semibold text-emerald-950 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <Layers className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1679,19 +1847,25 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
         </div>
       )}
 
-      {/* ==================== MODE V1: CÂY 5 ĐỜI NỘI – NGOẠI (FULL-SPACE CANVAS — ZERO EXTRA TOOLBAR BOX!) ==================== */}
+      {/* ==================== MODE V1: CÂY 5 ĐỜI NỘI – NGOẠI (UNIFIED HOURGLASS V2 ENGINE) ==================== */}
       {mode === 'v1' && (
-        <Tree5VectorCanvas
+        <HourglassVectorCanvas
           ref={tree5CanvasRef}
-          layout={tree5Layout}
-          focusMember={tree5.focus}
+          layout={hourglassLayout}
+          focusMember={focusMemberV1}
+          members={members}
           lineageMap={lineageMap}
           theme={prefs.theme}
           compact={v1Compact}
+          showSpouses={v1ShowSpouses}
           isMobile={isMobile}
           selectedMemberId={selectedV1MemberId}
           onSelectMember={setSelectedV1MemberId}
           onToggleChip={handleToggleV1Chip}
+          onToggleAncestorUp={handleToggleV1AncestorUp}
+          onToggleParentsUp={handleToggleV1ParentsUp}
+          onToggleDownNode={handleToggleV1DownNode}
+          onToggleSpouseBranch={handleToggleV1SpouseBranch}
           onOpenQuickProfile={onSelectProfile}
           onSetAsFocus={(memberId) => navigateFocusV1(memberId, true)}
           onJumpToV2WithMember={handleJumpToV2WithMember}
@@ -1707,7 +1881,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
           }}
           canGoUpParent={hasV1Parent}
           onGoUpParent={() => {
-            const pid = tree5.father?.id ?? tree5.mother?.id;
+            const pid = focusMemberV1.fatherId ?? focusMemberV1.motherId;
             if (pid) navigateFocusV1(pid, true);
           }}
           canGoBack={v1History.length > 0}
@@ -1723,11 +1897,11 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
             shortName: getCompactShortName(anc.fullName),
           }))}
           focusDoi={
-            lineageMap[tree5.focus.id]?.isBloodDinhXuan
-              ? lineageMap[tree5.focus.id]?.doi
-              : lineageMap[tree5.focus.id]?.isMaternalDinhXuan
-                ? lineageMap[tree5.focus.id]?.maternalDoi
-                : lineageMap[tree5.focus.id]?.doi ?? null
+            lineageMap[focusMemberV1.id]?.isBloodDinhXuan
+              ? lineageMap[focusMemberV1.id]?.doi
+              : lineageMap[focusMemberV1.id]?.isMaternalDinhXuan
+                ? lineageMap[focusMemberV1.id]?.maternalDoi
+                : lineageMap[focusMemberV1.id]?.doi ?? null
           }
         />
       )}
@@ -1772,6 +1946,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
             selectedNodeId={selectedV2NodeId}
             onSelectNode={setSelectedV2NodeId}
             onToggleCollapseNode={handleToggleCollapseNode}
+            onToggleSpouseBranch={handleToggleSpouseBranchV2}
             onOpenQuickProfile={onSelectProfile}
             onSetAsFocus={(memberId) => {
               setRelationPlan(null);

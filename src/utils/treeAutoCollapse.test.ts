@@ -7,11 +7,13 @@ import {
   collapseRootDownOneGeneration,
   computeAccordionToggleMaps,
   computeSmartV2CollapsedMap,
+  computeSpouseBranchToggleMaps,
   computeTreeV1AutoBudget,
   computeTreeV1ExtraGen,
   computeTreeV2Layout,
   expandRootUpOneGeneration,
   findBloodPathFromRoot,
+  makeSpouseBranchKey,
   TREE_V2_CFG,
 } from './treeV2';
 
@@ -516,7 +518,7 @@ test('resolveTreeSpouses prioritizes active over divorced, hides childless divor
   );
 });
 
-test('TreeV2 multi-spouse full card stacks both wives and groups/tags children by mother (Ông Ngậu -> Bà Ý ① & Bà Ẩn ② -> Xuân Chơu)', () => {
+test('TreeV2 1A/2A multi-spouse cluster renders side-by-side wives in vertical mode, stacked strips in horizontal mode, and supports independent per-spouse branch collapse/expand', () => {
   const members: Member[] = [
     makeMember({ id: 'NGAU', fullName: 'Đinh Xuân Ngậu', birthYear: 1867, spouseIds: ['Y', 'AN'] }),
     makeMember({ id: 'Y', fullName: 'Hoàng Thị Ý', gender: 'female', spouseIds: ['NGAU'] }),
@@ -529,7 +531,8 @@ test('TreeV2 multi-spouse full card stacks both wives and groups/tags children b
     { id: 'm2', husbandId: 'NGAU', wifeId: 'AN', status: 'married', order: 2, visibility: 'public' },
   ];
 
-  const layout = computeTreeV2Layout({
+  // 1. Vertical Full Card -> classic unified fused stacked couple card (174 x (58 + 2*28)) with independent bottom branch toggles
+  const vLayout = computeTreeV2Layout({
     members,
     marriages,
     rootId: 'NGAU',
@@ -539,26 +542,90 @@ test('TreeV2 multi-spouse full card stacks both wives and groups/tags children b
     showSpouses: true,
   });
 
-  const ngauNode = layout.nodeById['NGAU'];
-  assert.equal(ngauNode.spouseEntries.length, 2);
-  assert.equal(ngauNode.spouseEntries[0].spouse.id, 'Y');
-  assert.equal(ngauNode.spouseEntries[1].spouse.id, 'AN');
-  // Full card grows cleanly to accommodate 2 stacked spouse strips
+  const ngauV = vLayout.nodeById['NGAU'];
+  assert.equal(ngauV.isMultiSpouseCluster, true);
+  assert.equal(ngauV.compactCoupleStacked, true);
+  assert.equal(ngauV.spouseEntries.length, 2);
+  assert.equal(ngauV.spouseBranches.length, 2);
+  assert.equal(ngauV.spouseBranches[0].spouse?.id, 'Y');
+  assert.equal(ngauV.spouseBranches[1].spouse?.id, 'AN');
+  assert.equal(ngauV.boxW, TREE_V2_CFG.NORMAL.PRIMARY_W, 'Vertical Full Card keeps classic 174px width');
   assert.equal(
-    ngauNode.boxH,
-    ngauNode.primaryH + 2 * TREE_V2_CFG.NORMAL.STACKED_SPOUSE_H
+    ngauV.boxH,
+    ngauV.primaryH + 2 * TREE_V2_CFG.NORMAL.STACKED_SPOUSE_H,
+    'Vertical Full Card stacks 2 spouse strips seamlessly inside classic card'
+  );
+  assert.ok(
+    ngauV.spouseBranches[0].toggleX < ngauV.spouseBranches[1].toggleX,
+    'Wife 1 toggle sits to the left of Wife 2 toggle along bottom edge'
   );
 
-  // Children carry accurate biological mother attribution & grouped order (Bà Ý ① first, Bà Ẩn ② second)
-  const vuongNode = layout.nodeById['VUONG'];
-  const chouNode = layout.nodeById['CHOU'];
+  // Children carry accurate biological mother attribution & grouped order (Bà Ý ① left, Bà Ẩn ② right)
+  const vuongNode = vLayout.nodeById['VUONG'];
+  const chouNode = vLayout.nodeById['CHOU'];
   assert.equal(vuongNode.parentSpouseIndex, 1);
   assert.equal(vuongNode.parentSpouseName, 'Thị Ý');
+  assert.equal(vuongNode.parentUsesSpouseCluster, true);
   assert.equal(chouNode.parentSpouseIndex, 2);
   assert.equal(chouNode.parentSpouseName, 'Thị Ẩn');
-  assert.ok(vuongNode.x < chouNode.x, 'Children of wife ① should group to the left of children of wife ②');
+  assert.equal(chouNode.parentUsesSpouseCluster, true);
+  assert.ok(vuongNode.x < chouNode.x, 'Children of wife ① group to the left of children of wife ②');
+
+  // 1b. Vertical Compact Icon tròn -> sleek bottom-right companion spouse chain matching single-spouse height (86px)
+  const vcLayout = computeTreeV2Layout({
+    members,
+    marriages,
+    rootId: 'NGAU',
+    orientation: 'vertical',
+    compact: true,
+    showSpouses: true,
+  });
+  const ngauVC = vcLayout.nodeById['NGAU'];
+  assert.equal(ngauVC.isMultiSpouseCluster, true);
+  assert.equal(ngauVC.boxH, TREE_V2_CFG.COMPACT.PRIMARY_H + TREE_V2_CFG.COMPACT.STACKED_SPOUSE_H);
+  assert.ok(ngauVC.boxW >= 106 && ngauVC.boxW <= 120, 'Compact 2-wife kissing chain stays ultra-compact');
+  assert.ok(
+    ngauVC.spouseBranches[1].toggleX - ngauVC.spouseBranches[0].toggleX >= 36,
+    'Compact spouse toggles keep >= 36px clearance so +N pills never overlap'
+  );
+
+  // 2. Horizontal Full Card -> stacked spouse strips with per-spouse branch toggles
+  const hLayout = computeTreeV2Layout({
+    members,
+    marriages,
+    rootId: 'NGAU',
+    orientation: 'horizontal',
+    compact: false,
+    compactCouple: true,
+    showSpouses: true,
+  });
+  const ngauH = hLayout.nodeById['NGAU'];
+  assert.equal(ngauH.isMultiSpouseCluster, true);
+  assert.equal(ngauH.boxH, ngauH.primaryH + 2 * TREE_V2_CFG.NORMAL.STACKED_SPOUSE_H);
+
+  // 3. Option 2A: Collapsing Bà Ý's branch hides ONLY Bà Ý's children while keeping Bà Ẩn's branch OPEN
+  const wife1Branch = ngauV.spouseBranches[0];
+  const { nextExpanded, nextCollapsed } = computeSpouseBranchToggleMaps({
+    node: ngauV,
+    branch: wife1Branch,
+    members,
+    expandedMap: {},
+    collapsedMap: {},
+  });
+  assert.equal(nextCollapsed[makeSpouseBranchKey('NGAU', 'Y')], true);
+
+  const afterFoldWife1 = computeTreeV2Layout({
+    members,
+    marriages,
+    rootId: 'NGAU',
+    orientation: 'vertical',
+    compact: true,
+    showSpouses: true,
+    expandedMap: nextExpanded,
+    collapsedMap: nextCollapsed,
+  });
+  assert.equal(afterFoldWife1.nodeById['VUONG'], undefined, 'Wife 1 child should be folded');
+  assert.ok(afterFoldWife1.nodeById['CHOU'], 'Wife 2 child should remain visible');
+  assert.equal(afterFoldWife1.nodeById['NGAU'].spouseBranches[0].hiddenChildrenCount, 1);
+  assert.equal(afterFoldWife1.nodeById['NGAU'].spouseBranches[1].hiddenChildrenCount, 0);
 });
-
-
-
-

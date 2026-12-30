@@ -74,6 +74,39 @@ export const TREE_V2_CFG = {
   },
 } as const;
 
+export const UNKNOWN_SPOUSE_BRANCH_ID = '__unknown__';
+
+export function makeSpouseBranchKey(memberId: string, spouseId: string): string {
+  return `${memberId}::${spouseId}`;
+}
+
+export interface TreeV2SpouseBranch {
+  /** Toggle key stored in collapsedMap / expandedMap: `${memberId}::${spouseId}` */
+  branchKey: string;
+  /** Spouse member ID, or UNKNOWN_SPOUSE_BRANCH_ID for children with no recorded mother/father */
+  spouseId: string;
+  spouse: Member | null;
+  isDivorced: boolean;
+  displayIndex: number; // 1..n for spouses, 0 for unknown-other-parent bucket
+  roleShortLabel: string;
+  totalChildrenCount: number;
+  totalDescendantCount: number;
+  visibleChildrenCount: number;
+  hiddenChildrenCount: number;
+  isExpanded: boolean;
+  /** Absolute SVG coords of this spouse's slot inside the cluster / card */
+  slotX: number;
+  slotY: number;
+  slotW: number;
+  slotH: number;
+  /** Exact toggle badge center (x, y) */
+  toggleX: number;
+  toggleY: number;
+  /** Exact outgoing Cubic Bezier anchor (x, y) */
+  outX: number;
+  outY: number;
+}
+
 export interface TreeV2LayoutNode {
   id: string;
   member: Member;
@@ -85,6 +118,14 @@ export interface TreeV2LayoutNode {
   spouseEntries: ResolvedTreeSpouse[];
   extraSpousesCount: number;
   allSpouses: Member[];
+  /** True when this node uses the 1A Multi-Spouse Cluster layout (2+ visible spouses) */
+  isMultiSpouseCluster: boolean;
+  /** Per-spouse visual slots & independent branch toggle ports (populated when isMultiSpouseCluster is true) */
+  spouseBranches: TreeV2SpouseBranch[];
+  /** Which spouse branch key of parentId this node belongs to (for Bezier routing & inter-spouse gap) */
+  parentBranchKey?: string;
+  /** True when rendered parent used a Multi-Spouse Cluster (so child needs no clunky ①/② badge) */
+  parentUsesSpouseCluster?: boolean;
   /** 1-based spouse index of this child's other parent when rendered parent has >= 2 spouses */
   parentSpouseIndex?: number;
   parentSpouseName?: string;
@@ -119,6 +160,8 @@ export interface TreeV2LayoutEdge {
   toId: string;
   pathD: string;
   isHighlight: boolean;
+  /** Optional parent spouse branch key for visual grouping */
+  branchKey?: string;
 }
 
 export interface TreeV2LayoutResult {
@@ -345,6 +388,20 @@ export function findBloodPathFromRoot(
   return [];
 }
 
+interface InternalSpouseBranchSpec {
+  branchKey: string;
+  spouseId: string;
+  spouse: Member | null;
+  isDivorced: boolean;
+  displayIndex: number;
+  roleShortLabel: string;
+  totalChildrenCount: number;
+  totalDescendantCount: number;
+  visibleChildrenCount: number;
+  hiddenChildrenCount: number;
+  isExpanded: boolean;
+}
+
 interface InternalTreeNode {
   id: string;
   member: Member;
@@ -354,6 +411,10 @@ interface InternalTreeNode {
   spouseEntries: ResolvedTreeSpouse[];
   extraSpousesCount: number;
   allSpouses: Member[];
+  isMultiSpouseCluster: boolean;
+  branchSpecs: InternalSpouseBranchSpec[];
+  parentBranchKey?: string;
+  parentUsesSpouseCluster?: boolean;
   parentSpouseIndex?: number;
   parentSpouseName?: string;
   parentSpouseFullName?: string;
@@ -488,12 +549,25 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
     return parts.slice(-2).join(' ');
   };
 
+  // Compact (Icon tròn) sleek bottom-right kissing companion chain (zero heavy capsule!)
+  const COMPACT_CHAIN_PRIMARY_CX = 39; // primary circle center (r=21 -> left rim at +18)
+  const COMPACT_CHAIN_FIRST_SP_X = 55.5; // spouse 1 bottom-right badge (cx + 16.5, matching single-spouse)
+  const COMPACT_CHAIN_SP_STEP_X = 24;  // kissing rims for r=11.5 circles (2*11.5 + 1px)
+  const COMPACT_CHAIN_H_ROW_H = 26;    // horizontal mode compact vertical companion step
+  const COMPACT_CHAIN_H_BOX_W = 124;
+
   const buildSubtree = (
     member: Member,
     depth: number,
     parentId: string | null,
     ancestors: Set<string>,
-    parentSpouseMeta?: { index: number; shortName: string; fullName: string }
+    parentSpouseMeta?: {
+      index: number;
+      shortName: string;
+      fullName: string;
+      branchKey?: string;
+      parentUsesSpouseCluster?: boolean;
+    }
   ): InternalTreeNode | null => {
     if (ancestors.has(member.id) || seenRenderedIds.has(member.id)) return null;
     if (nodeCount >= TREE_V2_CFG.MAX_RENDER_NODES) {
@@ -511,6 +585,8 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
     const allSpouses = spouseEntries.map((e) => e.spouse);
     const primarySpouse = allSpouses.length > 0 ? allSpouses[0] : null;
     const extraSpousesCount = allSpouses.length > 1 ? allSpouses.length - 1 : 0;
+    const isMultiSpouseCluster = showSpouses && spouseEntries.length >= 2;
+    const visibleClusterSpouses = spouseEntries.slice(0, 4);
 
     // Also mark couple as highlighted if primary OR any visible spouse is in highlightSet
     const isHighlighted =
@@ -520,95 +596,222 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
       (k) => !ancestors.has(k.id) && k.id !== member.id
     );
 
-    // When this member has 2+ visible spouses, group children cleanly by their other parent (mother/father)
-    const spouseEntryById = new Map(spouseEntries.map((e) => [e.spouse.id, e]));
-    const multiSpouseActive = spouseEntries.length >= 2;
-    const allKids = multiSpouseActive
-      ? rawKids
-          .map((kid, origIdx) => {
-            const otherParentId =
-              kid.fatherId === member.id
-                ? kid.motherId
-                : kid.motherId === member.id
-                  ? kid.fatherId
-                  : undefined;
-            const matched = otherParentId ? spouseEntryById.get(otherParentId) : undefined;
-            return { kid, origIdx, groupOrder: matched ? matched.displayIndex : 99, matched };
-          })
-          .sort((a, b) => a.groupOrder - b.groupOrder || a.origIdx - b.origIdx)
-      : rawKids.map((kid, origIdx) => ({
-          kid,
-          origIdx,
-          groupOrder: 99,
-          matched: undefined as ResolvedTreeSpouse | undefined,
-        }));
-
     const onHighlightLine = highlightSet.has(member.id);
     const stoppedByPatrilineal =
       patrilinealOnly && depth > 0 && member.gender === 'female' && !onHighlightLine;
 
     const explicitlyCollapsed = Boolean(collapsedMap[member.id]);
     const explicitlyExpanded = Boolean(expandedMap[member.id]);
-    const hasHighlightedDescendant = allKids.some((entry) => highlightSet.has(entry.kid.id));
-
-    let shouldExpandChildren = false;
-    if (allKids.length > 0 && !stoppedByPatrilineal) {
-      if (explicitlyCollapsed) {
-        // Always respect user's manual collapse, even on highlighted bloodlines
-        shouldExpandChildren = false;
-      } else if (explicitlyExpanded || hasHighlightedDescendant) {
-        shouldExpandChildren = true;
-      } else {
-        shouldExpandChildren = depth < maxDepth;
-      }
-    }
 
     const nextAncestors = new Set(ancestors);
     nextAncestors.add(member.id);
 
     const childNodes: InternalTreeNode[] = [];
-    if (shouldExpandChildren) {
-      for (const entry of allKids) {
-        const kidMeta =
-          multiSpouseActive && entry.matched
-            ? {
-                index: entry.matched.displayIndex,
-                shortName: getShortGivenName(entry.matched.spouse.fullName),
-                fullName: entry.matched.spouse.fullName,
-              }
-            : undefined;
-        const sub = buildSubtree(entry.kid, depth + 1, member.id, nextAncestors, kidMeta);
-        if (sub) childNodes.push(sub);
+    const branchSpecs: InternalSpouseBranchSpec[] = [];
+
+    if (isMultiSpouseCluster) {
+      // 1A + 2A: Partition children cleanly by visible spouse (plus optional unknown-other-parent bucket)
+      const visibleSpouseIdSet = new Set(visibleClusterSpouses.map((e) => e.spouse.id));
+      const kidsBySpouseId = new Map<string, Member[]>();
+      for (const e of visibleClusterSpouses) {
+        kidsBySpouseId.set(e.spouse.id, []);
+      }
+      const unknownKids: Member[] = [];
+
+      for (const kid of rawKids) {
+        const otherParentId =
+          kid.fatherId === member.id
+            ? kid.motherId
+            : kid.motherId === member.id
+              ? kid.fatherId
+              : undefined;
+        if (otherParentId && visibleSpouseIdSet.has(otherParentId)) {
+          kidsBySpouseId.get(otherParentId)!.push(kid);
+        } else {
+          unknownKids.push(kid);
+        }
+      }
+
+      // Build ordered buckets: optional unknown-parent bucket under Primary first (leftmost), then Spouse 1..N
+      const orderedBuckets: Array<{
+        spouseId: string;
+        spouse: Member | null;
+        isDivorced: boolean;
+        displayIndex: number;
+        roleShortLabel: string;
+        kids: Member[];
+      }> = [];
+
+      if (unknownKids.length > 0) {
+        orderedBuckets.push({
+          spouseId: UNKNOWN_SPOUSE_BRANCH_ID,
+          spouse: null,
+          isDivorced: false,
+          displayIndex: 0,
+          roleShortLabel: 'Chưa rõ mẹ/cha',
+          kids: unknownKids,
+        });
+      }
+
+      for (const entry of visibleClusterSpouses) {
+        orderedBuckets.push({
+          spouseId: entry.spouse.id,
+          spouse: entry.spouse,
+          isDivorced: entry.isDivorced,
+          displayIndex: entry.displayIndex,
+          roleShortLabel: entry.roleShortLabel,
+          kids: kidsBySpouseId.get(entry.spouse.id) ?? [],
+        });
+      }
+
+      for (const bucket of orderedBuckets) {
+        const branchKey = makeSpouseBranchKey(member.id, bucket.spouseId);
+        const branchExplicitlyCollapsed = Boolean(collapsedMap[branchKey]);
+        const branchExplicitlyExpanded = Boolean(expandedMap[branchKey]);
+        const branchHasHighlight = bucket.kids.some((k) => highlightSet.has(k.id));
+
+        let shouldExpandBranch = false;
+        if (bucket.kids.length > 0 && !stoppedByPatrilineal) {
+          if (branchExplicitlyCollapsed) {
+            shouldExpandBranch = false;
+          } else if (explicitlyCollapsed && !branchExplicitlyExpanded) {
+            shouldExpandBranch = false;
+          } else if (branchExplicitlyExpanded || explicitlyExpanded || branchHasHighlight) {
+            shouldExpandBranch = true;
+          } else {
+            shouldExpandBranch = depth < maxDepth;
+          }
+        }
+
+        let visibleInBranch = 0;
+        if (shouldExpandBranch) {
+          for (const kid of bucket.kids) {
+            const kidMeta = bucket.spouse
+              ? {
+                  index: bucket.displayIndex,
+                  shortName: getShortGivenName(bucket.spouse.fullName),
+                  fullName: bucket.spouse.fullName,
+                  branchKey,
+                  parentUsesSpouseCluster: true,
+                }
+              : {
+                  index: 0,
+                  shortName: '',
+                  fullName: '',
+                  branchKey,
+                  parentUsesSpouseCluster: true,
+                };
+            const sub = buildSubtree(kid, depth + 1, member.id, nextAncestors, kidMeta);
+            if (sub) {
+              childNodes.push(sub);
+              visibleInBranch += 1;
+            }
+          }
+        }
+
+        const branchDescCount = bucket.kids.reduce(
+          (sum, k) => sum + 1 + (descendantCounts.get(k.id) ?? 0),
+          0
+        );
+
+        branchSpecs.push({
+          branchKey,
+          spouseId: bucket.spouseId,
+          spouse: bucket.spouse,
+          isDivorced: bucket.isDivorced,
+          displayIndex: bucket.displayIndex,
+          roleShortLabel: bucket.roleShortLabel,
+          totalChildrenCount: bucket.kids.length,
+          totalDescendantCount: branchDescCount,
+          visibleChildrenCount: visibleInBranch,
+          hiddenChildrenCount: Math.max(0, bucket.kids.length - visibleInBranch),
+          isExpanded: visibleInBranch > 0,
+        });
+      }
+    } else {
+      const hasHighlightedDescendant = rawKids.some((k) => highlightSet.has(k.id));
+      let shouldExpandChildren = false;
+      if (rawKids.length > 0 && !stoppedByPatrilineal) {
+        if (explicitlyCollapsed) {
+          shouldExpandChildren = false;
+        } else if (explicitlyExpanded || hasHighlightedDescendant) {
+          shouldExpandChildren = true;
+        } else {
+          shouldExpandChildren = depth < maxDepth;
+        }
+      }
+      if (shouldExpandChildren) {
+        for (const kid of rawKids) {
+          const sub = buildSubtree(kid, depth + 1, member.id, nextAncestors);
+          if (sub) childNodes.push(sub);
+        }
       }
     }
 
     // Couple geometry:
-    // - Compact (Circular): unified overlapping companion-badge emblem for BOTH vertical & horizontal
-    //   (spouse mini-circle overlaps bottom-right of primary circle; 2-line stacked label underneath:
-    //   "Tên chính" + "& Tên vợ/chồng"). Saves ~25-30% space and eliminates vertical child-confusion.
-    // - Normal (Card): fuse ALL visible spouses (up to 4 strips) directly into bottom bands of ONE unified card
-    //   in horizontal mode or whenever compactCouple is true.
+    // - Compact (Icon tròn):
+    //   * Single spouse: overlapping bottom-right companion badge (94 x 86).
+    //   * Multi-spouse (2+): sleek bottom-right companion chain (no heavy capsule!),
+    //     each spouse sitting right next to the previous with its own (+N / −) toggle!
+    // - Full Card (Thẻ đầy đủ):
+    //   * Always uses the classic unified fused stacked card (174 x (58 + N*28)),
+    //     while preserving independent per-spouse branch split toggles!
     const useStackedCouple = Boolean(primarySpouse)
       ? compact
-        ? true
-        : orientation === 'horizontal' || compactCouple
+        ? !isMultiSpouseCluster
+        : isMultiSpouseCluster || orientation === 'horizontal' || compactCouple
       : false;
 
     let boxW: number = dims.PRIMARY_W;
     let boxH: number = dims.PRIMARY_H;
+    let primaryW: number = dims.PRIMARY_W;
+    let primaryH: number = dims.PRIMARY_H;
     let spouseW: number = dims.SPOUSE_W;
     let spouseH: number = dims.SPOUSE_H;
 
-    if (primarySpouse) {
+    if (isMultiSpouseCluster) {
+      const spCount = visibleClusterSpouses.length;
+      if (compact) {
+        if (orientation === 'vertical') {
+          primaryW = COMPACT_CHAIN_PRIMARY_CX * 2;
+          primaryH = dims.PRIMARY_H;
+          spouseW = COMPACT_CHAIN_SP_STEP_X;
+          spouseH = dims.PRIMARY_H + dims.STACKED_SPOUSE_H;
+          const activeChildCount = branchSpecs.filter((s) => s.totalChildrenCount > 0).length;
+          boxW = Math.max(
+            110,
+            Math.ceil(COMPACT_CHAIN_FIRST_SP_X + (spCount - 1) * COMPACT_CHAIN_SP_STEP_X + 29),
+            activeChildCount >= 3 ? activeChildCount * 36 + 12 : 0
+          );
+          boxH = dims.PRIMARY_H + dims.STACKED_SPOUSE_H;
+        } else {
+          // Horizontal compact: primary circle top-left + compact spouses stacked at bottom-right
+          primaryW = COMPACT_CHAIN_PRIMARY_CX * 2;
+          primaryH = dims.PRIMARY_H;
+          spouseW = COMPACT_CHAIN_H_BOX_W;
+          spouseH = spCount * COMPACT_CHAIN_H_ROW_H;
+          boxW = COMPACT_CHAIN_H_BOX_W;
+          boxH = Math.max(
+            dims.PRIMARY_H + dims.STACKED_SPOUSE_H,
+            36 + (spCount - 1) * COMPACT_CHAIN_H_ROW_H + 20
+          );
+        }
+      } else {
+        // Full Card (both Vertical & Horizontal): classic unified fused stacked couple card!
+        spouseW = dims.PRIMARY_W;
+        spouseH = dims.STACKED_SPOUSE_H * spCount;
+        boxW = dims.PRIMARY_W;
+        boxH = dims.PRIMARY_H + spouseH;
+      }
+    } else if (primarySpouse) {
       if (compact) {
         spouseW = dims.PRIMARY_W;
         spouseH = dims.STACKED_SPOUSE_H;
         boxW = dims.PRIMARY_W;
         boxH = dims.PRIMARY_H + spouseH;
       } else if (useStackedCouple) {
-        const visibleStripCount = Math.min(spouseEntries.length, 4);
         spouseW = dims.PRIMARY_W;
-        spouseH = dims.STACKED_SPOUSE_H * visibleStripCount;
+        spouseH = dims.STACKED_SPOUSE_H;
         boxW = dims.PRIMARY_W;
         boxH = dims.PRIMARY_H + spouseH;
       } else {
@@ -626,20 +829,24 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
       spouseEntries,
       extraSpousesCount,
       allSpouses,
-      parentSpouseIndex: parentSpouseMeta?.index,
-      parentSpouseName: parentSpouseMeta?.shortName,
-      parentSpouseFullName: parentSpouseMeta?.fullName,
-      totalChildrenCount: allKids.length,
-      totalDescendantCount: descendantCounts.get(member.id) ?? allKids.length,
-      hiddenByPatrilineal: stoppedByPatrilineal && allKids.length > 0,
+      isMultiSpouseCluster,
+      branchSpecs,
+      parentBranchKey: parentSpouseMeta?.branchKey,
+      parentUsesSpouseCluster: parentSpouseMeta?.parentUsesSpouseCluster,
+      parentSpouseIndex: parentSpouseMeta?.index || undefined,
+      parentSpouseName: parentSpouseMeta?.shortName || undefined,
+      parentSpouseFullName: parentSpouseMeta?.fullName || undefined,
+      totalChildrenCount: rawKids.length,
+      totalDescendantCount: descendantCounts.get(member.id) ?? rawKids.length,
+      hiddenByPatrilineal: stoppedByPatrilineal && rawKids.length > 0,
       isExpanded: childNodes.length > 0,
       isHighlighted,
       compactCoupleStacked: useStackedCouple,
       children: childNodes,
       boxW,
       boxH,
-      primaryW: dims.PRIMARY_W,
-      primaryH: dims.PRIMARY_H,
+      primaryW,
+      primaryH,
       spouseW,
       spouseH,
       coupleGap: dims.COUPLE_GAP,
@@ -715,16 +922,25 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
     let mergedRight = [...node.children[0].rightContour];
 
     for (let i = 1; i < node.children.length; i++) {
+      const prevCh = node.children[i - 1];
       const ch = node.children[i];
+      // Add generous inter-branch breathing room when transitioning between children of different spouses!
+      const isSpouseBoundary =
+        node.isMultiSpouseCluster &&
+        prevCh.parentBranchKey &&
+        ch.parentBranchKey &&
+        prevCh.parentBranchKey !== ch.parentBranchKey;
+      const effectiveSibGap = isSpouseBoundary ? Math.round(sibGap * 2.25) : sibGap;
+
       const maxSharedDepth = Math.min(mergedRight.length, ch.leftContour.length);
       let requiredShift = -Infinity;
 
       for (let d = 0; d < maxSharedDepth; d++) {
-        const needed = mergedRight[d] + sibGap - ch.leftContour[d];
+        const needed = mergedRight[d] + effectiveSibGap - ch.leftContour[d];
         if (needed > requiredShift) requiredShift = needed;
       }
       if (!Number.isFinite(requiredShift)) {
-        requiredShift = mergedRight[0] + sibGap - ch.leftContour[0];
+        requiredShift = mergedRight[0] + effectiveSibGap - ch.leftContour[0];
       }
 
       childOffsets.push(requiredShift);
@@ -831,6 +1047,121 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
           ? node.y + (node.boxH - node.spouseH) / 2
           : node.y + node.primaryH;
 
+    // Build exact absolute geometry for each Multi-Spouse branch slot & its independent (+N / −) toggle port
+    const spouseBranches: TreeV2SpouseBranch[] = [];
+    const branchByKey = new Map<string, TreeV2SpouseBranch>();
+
+    if (node.isMultiSpouseCluster) {
+      // Pre-compute evenly distributed bottom X ports for Vertical mode (Full Card & Compact — guarantees zero pill overlap!)
+      const activeVerticalKeys =
+        orientation === 'vertical'
+          ? node.branchSpecs.filter((s) => s.totalChildrenCount > 0).map((s) => s.branchKey)
+          : [];
+      const verticalBottomToggleX = (branchKey: string): number => {
+        const count = activeVerticalKeys.length;
+        const idx = activeVerticalKeys.indexOf(branchKey);
+        if (count <= 1 || idx < 0) return node.x + node.boxW / 2;
+        if (count === 2) {
+          const halfSpread = compact ? 20 : 44;
+          return idx === 0
+            ? node.x + node.boxW / 2 - halfSpread
+            : node.x + node.boxW / 2 + halfSpread;
+        }
+        const inset = compact ? 22 : 28;
+        const span = Math.max(40, node.boxW - inset * 2);
+        return node.x + inset + (idx * span) / (count - 1);
+      };
+
+      let spVisualIdx = 0;
+      for (const spec of node.branchSpecs) {
+        let slotX = primaryX;
+        let slotY = primaryY;
+        let slotW = node.primaryW;
+        let slotH = node.primaryH;
+        let toggleX = node.x + node.boxW / 2;
+        let toggleY = node.y + node.boxH + 12;
+        let outX = toggleX;
+        let outY = toggleY + 6;
+
+        if (spec.spouseId === UNKNOWN_SPOUSE_BRANCH_ID) {
+          // Unknown-mother/father children descend straight from Primary slot
+          slotX = primaryX;
+          slotY = primaryY;
+          slotW = node.primaryW;
+          slotH = node.primaryH;
+          if (orientation === 'vertical') {
+            toggleX = verticalBottomToggleX(spec.branchKey);
+            toggleY = node.y + node.boxH + (compact ? 14 : 12);
+            outX = toggleX;
+            outY = toggleY + 6;
+          } else {
+            toggleX = node.x + node.boxW + 13;
+            toggleY = primaryY + (compact ? 23 : node.primaryH / 2);
+            outX = toggleX + 6;
+            outY = toggleY;
+          }
+        } else {
+          if (compact) {
+            if (orientation === 'vertical') {
+              const spCx =
+                node.x + COMPACT_CHAIN_FIRST_SP_X + spVisualIdx * COMPACT_CHAIN_SP_STEP_X;
+              slotW = COMPACT_CHAIN_SP_STEP_X;
+              slotH = node.boxH;
+              slotX = spCx - slotW / 2;
+              slotY = node.y;
+              toggleX = verticalBottomToggleX(spec.branchKey);
+              toggleY = node.y + node.boxH + 14;
+              outX = toggleX;
+              outY = toggleY + 6;
+            } else {
+              const spCy = node.y + 36 + spVisualIdx * COMPACT_CHAIN_H_ROW_H;
+              slotX = node.x + 38;
+              slotY = spCy - COMPACT_CHAIN_H_ROW_H / 2;
+              slotW = node.boxW - 38;
+              slotH = COMPACT_CHAIN_H_ROW_H;
+              toggleX = node.x + node.boxW + 13;
+              toggleY = spCy;
+              outX = toggleX + 6;
+              outY = toggleY;
+            }
+          } else {
+            // Full Card (classic fused stacked strips in BOTH vertical & horizontal)
+            const rowH = TREE_V2_CFG.NORMAL.STACKED_SPOUSE_H;
+            slotX = node.x;
+            slotY = primaryY + node.primaryH + spVisualIdx * rowH;
+            slotW = node.boxW;
+            slotH = rowH;
+            if (orientation === 'vertical') {
+              toggleX = verticalBottomToggleX(spec.branchKey);
+              toggleY = node.y + node.boxH + 12;
+              outX = toggleX;
+              outY = toggleY + 6;
+            } else {
+              toggleX = node.x + node.boxW + 13;
+              toggleY = slotY + rowH / 2;
+              outX = toggleX + 6;
+              outY = toggleY;
+            }
+          }
+          spVisualIdx += 1;
+        }
+
+        const built: TreeV2SpouseBranch = {
+          ...spec,
+          slotX,
+          slotY,
+          slotW,
+          slotH,
+          toggleX,
+          toggleY,
+          outX,
+          outY,
+        };
+        spouseBranches.push(built);
+        branchByKey.set(built.branchKey, built);
+      }
+    }
+
     const hiddenChildrenCount = Math.max(0, node.totalChildrenCount - node.children.length);
     if (hiddenChildrenCount > 0 && !node.hiddenByPatrilineal) hasExpandableNodes = true;
     if (node.children.length > 0 && node.depth > 0) hasCollapsibleNodes = true;
@@ -846,6 +1177,10 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
       spouseEntries: node.spouseEntries,
       extraSpousesCount: node.extraSpousesCount,
       allSpouses: node.allSpouses,
+      isMultiSpouseCluster: node.isMultiSpouseCluster,
+      spouseBranches,
+      parentBranchKey: node.parentBranchKey,
+      parentUsesSpouseCluster: node.parentUsesSpouseCluster,
       parentSpouseIndex: node.parentSpouseIndex,
       parentSpouseName: node.parentSpouseName,
       parentSpouseFullName: node.parentSpouseFullName,
@@ -879,22 +1214,52 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
 
     for (const ch of node.children) {
       let pathD = '';
+      const matchedBranch =
+        ch.parentBranchKey ? branchByKey.get(ch.parentBranchKey) : undefined;
+
+      // Compute child incoming anchor cleanly (lands right on Primary avatar/card, even if child is multi-spouse!)
+      const chPrimaryX = ch.x;
+
       if (orientation === 'vertical') {
-        const outX =
-          !compact && node.spouse && !node.compactCoupleStacked
+        const outX = matchedBranch
+          ? matchedBranch.outX
+          : !compact && node.spouse && !node.compactCoupleStacked
             ? node.x + node.primaryW + node.coupleGap / 2
             : node.x + node.boxW / 2;
-        const outY = compact ? node.y + node.boxH + 14 : node.y + node.boxH;
-        const inX =
-          ch.compactCoupleStacked || compact ? ch.x + ch.boxW / 2 : ch.x + ch.primaryW / 2;
-        const inY = compact ? ch.y + 2 : ch.y; // Flush with top rim of child avatar circle (cy=23, r=21)
+        const outY = matchedBranch
+          ? matchedBranch.outY
+          : compact
+            ? node.y + node.boxH + 14
+            : node.y + node.boxH;
+        const inX = ch.isMultiSpouseCluster
+          ? chPrimaryX + ch.primaryW / 2
+          : ch.compactCoupleStacked || compact
+            ? ch.x + ch.boxW / 2
+            : ch.x + ch.primaryW / 2;
+        const inY = compact
+          ? ch.y + 2
+          : ch.isMultiSpouseCluster
+            ? ch.y
+            : ch.y; // Flush with top rim of child avatar circle (cy=23, r=21) or card top
         const midY = (outY + inY) / 2;
         pathD = `M ${outX.toFixed(1)} ${outY.toFixed(1)} C ${outX.toFixed(1)} ${midY.toFixed(1)}, ${inX.toFixed(1)} ${midY.toFixed(1)}, ${inX.toFixed(1)} ${inY.toFixed(1)}`;
       } else {
-        const outX = compact ? node.x + node.boxW + 2 : node.x + node.boxW;
-        const outY = compact ? node.y + 23 : node.y + node.boxH / 2;
-        const inX = compact ? ch.x + ch.boxW / 2 - 21 : ch.x; // Flush with left rim of child avatar circle
-        const inY = compact ? ch.y + 23 : ch.y + ch.boxH / 2;
+        const outX = matchedBranch
+          ? matchedBranch.outX
+          : compact
+            ? node.x + node.boxW + 2
+            : node.x + node.boxW;
+        const outY = matchedBranch
+          ? matchedBranch.outY
+          : compact
+            ? node.y + 23
+            : node.y + node.boxH / 2;
+        const inX = compact ? ch.x + ch.boxW / 2 - 21 : ch.x;
+        const inY = compact
+          ? ch.y + 23
+          : ch.isMultiSpouseCluster
+            ? ch.y + ch.primaryH / 2
+            : ch.y + ch.boxH / 2;
         const midX = (outX + inX) / 2;
         pathD = `M ${outX.toFixed(1)} ${outY.toFixed(1)} C ${midX.toFixed(1)} ${outY.toFixed(1)}, ${midX.toFixed(1)} ${inY.toFixed(1)}, ${inX.toFixed(1)} ${inY.toFixed(1)}`;
       }
@@ -906,6 +1271,7 @@ export function computeTreeV2Layout(options: TreeV2LayoutOptions): TreeV2LayoutR
         toId: ch.id,
         pathD,
         isHighlight,
+        branchKey: ch.parentBranchKey,
       });
 
       collect(ch);
@@ -1027,6 +1393,84 @@ export function computeAccordionToggleMaps(params: {
   if (node.totalChildrenCount > 0) {
     nextCollapsed[node.id] = true;
     delete nextExpanded[node.id];
+  }
+
+  return { nextExpanded, nextCollapsed, didExpand: false };
+}
+
+/**
+ * Toggles ONE specific spouse branch (`memberId::spouseId`) independently inside a Multi-Spouse Cluster.
+ * - If the branch is currently collapsed -> opens ONLY this spouse's children (progressive 1-step auto-fold on grandchildren).
+ * - If the branch is currently expanded -> collapses ONLY this spouse's children while preserving sibling spouse branches!
+ */
+export function computeSpouseBranchToggleMaps(params: {
+  node: TreeV2LayoutNode;
+  branch: TreeV2SpouseBranch;
+  members: Member[];
+  expandedMap: Record<string, boolean>;
+  collapsedMap: Record<string, boolean>;
+  highlightPathIds?: string[];
+}): {
+  nextExpanded: Record<string, boolean>;
+  nextCollapsed: Record<string, boolean>;
+  didExpand: boolean;
+} {
+  const {
+    node,
+    branch,
+    members,
+    expandedMap,
+    collapsedMap,
+    highlightPathIds = [],
+  } = params;
+
+  const nextExpanded = { ...expandedMap };
+  const nextCollapsed = { ...collapsedMap };
+  const highlightSet = new Set(highlightPathIds);
+
+  if (branch.hiddenChildrenCount > 0 && !node.hiddenByPatrilineal) {
+    // Expand ONLY this spouse branch (even if the whole node was previously collapsed)
+    if (nextCollapsed[node.id]) {
+      // Transfer whole-node collapse onto the OTHER spouse branches so they stay folded
+      delete nextCollapsed[node.id];
+      for (const other of node.spouseBranches) {
+        if (other.branchKey !== branch.branchKey && other.totalChildrenCount > 0 && !other.isExpanded) {
+          nextCollapsed[other.branchKey] = true;
+          delete nextExpanded[other.branchKey];
+        }
+      }
+    }
+    nextExpanded[branch.branchKey] = true;
+    delete nextCollapsed[branch.branchKey];
+
+    // Auto-fold newly revealed grandchildren so expanding a large spouse branch stays crisp
+    const active = getActiveMembers(members);
+    const directKids = getChildren(node.id, active).filter((kid) => {
+      const otherParentId =
+        kid.fatherId === node.id
+          ? kid.motherId
+          : kid.motherId === node.id
+            ? kid.fatherId
+            : undefined;
+      if (branch.spouseId === UNKNOWN_SPOUSE_BRANCH_ID) {
+        const knownSpouseIds = new Set(node.spouseEntries.slice(0, 4).map((e) => e.spouse.id));
+        return !otherParentId || !knownSpouseIds.has(otherParentId);
+      }
+      return otherParentId === branch.spouseId;
+    });
+    for (const kid of directKids) {
+      if (highlightSet.has(kid.id) || nextExpanded[kid.id]) continue;
+      if (getChildren(kid.id, active).length > 0) {
+        nextCollapsed[kid.id] = true;
+      }
+    }
+
+    return { nextExpanded, nextCollapsed, didExpand: true };
+  }
+
+  if (branch.totalChildrenCount > 0) {
+    nextCollapsed[branch.branchKey] = true;
+    delete nextExpanded[branch.branchKey];
   }
 
   return { nextExpanded, nextCollapsed, didExpand: false };
