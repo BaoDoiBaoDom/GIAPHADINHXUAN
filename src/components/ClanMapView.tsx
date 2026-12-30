@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   CheckSquare,
+  ChevronUp,
   Compass,
   Crosshair,
   ExternalLink,
@@ -11,10 +12,12 @@ import {
   Map as MapIcon,
   MapPin,
   Navigation,
+  RefreshCw,
   Route,
   Satellite,
   Search,
   Share2,
+  SlidersHorizontal,
   Square,
   Users,
   X,
@@ -37,6 +40,7 @@ import {
   formatCleanLocationLabel,
   parseLivingLocationMeta,
 } from '../utils/clanMapGeo';
+import { parseTwoTierLivingLocation } from '../utils/vnAdmin2025';
 import { formatLunarDateLabel } from '../utils/x4Tools';
 import {
   ClanLeafletMap,
@@ -48,6 +52,58 @@ import {
   LocationPinPickerModal,
   type LocationPickerConfirmResult,
 } from './LocationPinPickerModal';
+
+/**
+ * Local ErrorBoundary strictly isolating the Leaflet map canvas so that even an
+ * unexpected browser/tile/WebGL quirk on mobile can NEVER take down the whole app.
+ */
+class MapCanvasErrorBoundary extends React.Component<
+  { children: React.ReactNode; onReset?: () => void },
+  { hasError: boolean }
+> {
+  constructor(props: { children: React.ReactNode; onReset?: () => void }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('ClanLeafletMap isolated error:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="w-full h-[380px] sm:h-[500px] lg:h-[640px] rounded-2xl border border-[#DCD6CA] bg-[#FAF8F4] flex flex-col items-center justify-center p-6 text-center space-y-3">
+          <Compass className="w-9 h-9 text-stone-400" aria-hidden="true" />
+          <div className="space-y-1 max-w-sm">
+            <p className="font-serif text-base font-semibold text-stone-900">
+              Bản đồ cần làm mới lại khung hình
+            </p>
+            <p className="text-xs text-stone-600 leading-relaxed">
+              Dữ liệu con cháu và mộ phần vẫn an toàn. Chạm nút bên dưới để mở lại bản đồ tương tác.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ hasError: false });
+              this.props.onReset?.();
+            }}
+            className="min-h-[42px] px-4 rounded-xl bg-emerald-900 text-white text-xs font-medium inline-flex items-center gap-1.5 hover:bg-emerald-800 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Tải lại bản đồ</span>
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 interface ClanMapViewProps {
   members: Member[];
@@ -68,6 +124,14 @@ type ActiveLocationPicker =
   | { mode: 'burial'; member: Member }
   | { mode: 'cemetery_batch'; site: GroupedCemeterySite };
 
+function getMemberWardBucketLabel(member: Member): string {
+  const parsed = parseTwoTierLivingLocation(member.province);
+  if (parsed.scope === 'overseas') {
+    return parsed.overseasCity || 'Khu vực khác';
+  }
+  return parsed.wardName || 'Chưa ghi Phường/Xã';
+}
+
 export const ClanMapView: React.FC<ClanMapViewProps> = ({
   members,
   marriages = [],
@@ -86,9 +150,17 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
   const [branchFilter, setBranchFilter] = useState<string>('all');
 
   const [selectedRegionKey, setSelectedRegionKey] = useState<string | null>(null);
+  const [selectedWardFilter, setSelectedWardFilter] = useState<string | null>(null);
+  const [selectedLivingPinMemberIds, setSelectedLivingPinMemberIds] = useState<string[] | null>(
+    null
+  );
+  const [selectedLivingPinTitle, setSelectedLivingPinTitle] = useState<string | null>(null);
+
   const [rightTab, setRightTab] = useState<DesktopRightTab>('detail');
   const [mobileTab, setMobileTab] = useState<MobileSectionTab>('map');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [mapResetKey, setMapResetKey] = useState(0);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [unmappedFilter, setUnmappedFilter] = useState<'all' | 'living' | 'burial'>('all');
@@ -154,10 +226,34 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
     return geo.domesticRegions[0] ?? geo.allRegions[0] ?? null;
   }, [selectedRegionKey, regionByKey, geo.domesticRegions, geo.allRegions]);
 
+  // 2-tier Ward/Commune breakdown inside activeRegion for instant sub-area drilldown
+  const activeRegionWards = useMemo(() => {
+    if (!activeRegion || activeRegion.livingMembers.length === 0) return [];
+    const counts = new Map<string, number>();
+    for (const m of activeRegion.livingMembers) {
+      const label = getMemberWardBucketLabel(m);
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => {
+        const aMissing = a.label.startsWith('Chưa ghi');
+        const bMissing = b.label.startsWith('Chưa ghi');
+        if (aMissing !== bMissing) return aMissing ? 1 : -1;
+        return b.count - a.count || a.label.localeCompare(b.label, 'vi');
+      });
+  }, [activeRegion]);
+
   const ancestralHallMeta = useMemo(
     () => (ancestralHallAddress ? extractBurialGeoMeta(ancestralHallAddress) : null),
     [ancestralHallAddress]
   );
+
+  const activeFilterCount =
+    (standard !== 'vn_2025' ? 1 : 0) +
+    (kinshipScope !== 'clan_family' ? 1 : 0) +
+    (generationRange !== 'all' ? 1 : 0) +
+    (branchFilter !== 'all' ? 1 : 0);
 
   // Filtered lists inside inspector
   const normalizedSearch = searchQuery.trim().toLowerCase();
@@ -168,8 +264,8 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
       (r) =>
         r.unit.label.toLowerCase().includes(normalizedSearch) ||
         r.legacySubLabels.some((l) => l.toLowerCase().includes(normalizedSearch)) ||
-        r.livingMembers.some((m) => m.fullName.toLowerCase().includes(normalizedSearch)) ||
-        r.burialMembers.some((m) => m.fullName.toLowerCase().includes(normalizedSearch))
+        r.livingMembers.some((m) => (m.fullName || '').toLowerCase().includes(normalizedSearch)) ||
+        r.burialMembers.some((m) => (m.fullName || '').toLowerCase().includes(normalizedSearch))
     );
   }, [geo.allRegions, normalizedSearch]);
 
@@ -180,7 +276,9 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
         s.displayName.toLowerCase().includes(normalizedSearch) ||
         s.regionLabel.toLowerCase().includes(normalizedSearch) ||
         (s.legacyRegionLabel ?? '').toLowerCase().includes(normalizedSearch) ||
-        s.members.some((item) => item.member.fullName.toLowerCase().includes(normalizedSearch))
+        s.members.some((item) =>
+          (item.member.fullName || '').toLowerCase().includes(normalizedSearch)
+        )
     );
   }, [geo.cemeteryGroups, normalizedSearch]);
 
@@ -192,7 +290,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
     if (!normalizedSearch) return byKind;
     return byKind.filter(
       (u) =>
-        u.member.fullName.toLowerCase().includes(normalizedSearch) ||
+        (u.member.fullName || '').toLowerCase().includes(normalizedSearch) ||
         u.reason.toLowerCase().includes(normalizedSearch)
     );
   }, [geo.unmappedMembers, unmappedFilter, normalizedSearch]);
@@ -225,11 +323,19 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
   );
 
   const flyToPoint = (lat: number, lng: number, zoom: number) => {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
     setFocusRequest({ lat, lng, zoom, nonce: Date.now() + Math.random() });
+  };
+
+  const clearWardSelection = () => {
+    setSelectedWardFilter(null);
+    setSelectedLivingPinMemberIds(null);
+    setSelectedLivingPinTitle(null);
   };
 
   const handleSelectRegion = (regionKey: string, openSheetOnMobile = true) => {
     setSelectedRegionKey(regionKey);
+    clearWardSelection();
     setRightTab('detail');
     const reg = regionByKey.get(regionKey);
     if (reg && reg.unit.macroRegion !== 'nuoc_ngoai') {
@@ -240,6 +346,16 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
     }
   };
 
+  const handleSelectLivingAreaPin = (pin: LivingAreaPin) => {
+    setSelectedRegionKey(pin.parentRegionKey);
+    setSelectedWardFilter(null);
+    setSelectedLivingPinMemberIds(pin.members.map((m) => m.id));
+    setSelectedLivingPinTitle(pin.label);
+    setRightTab('detail');
+    setMobileSheetOpen(true);
+    flyToPoint(pin.lat, pin.lng, 11);
+  };
+
   const handleInspectCemeteryOnSatellite = (site: GroupedCemeterySite) => {
     if (site.lat !== null && site.lng !== null) {
       setBasemap('satellite');
@@ -247,7 +363,10 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
       setMobileTab('map');
       setMobileSheetOpen(false);
       flyToPoint(site.lat, site.lng, site.hasExactCoords ? 16 : 11);
-      if (site.regionKey) setSelectedRegionKey(site.regionKey);
+      if (site.regionKey) {
+        setSelectedRegionKey(site.regionKey);
+        clearWardSelection();
+      }
       showToast(
         site.hasExactCoords
           ? `Đang soi ảnh vệ tinh vị trí GPS: ${site.displayName}`
@@ -296,10 +415,8 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
     setLocationPicker({ mode: 'cemetery_batch', site });
   };
 
-  const handleSelectLivingAreaPin = (pin: LivingAreaPin) => {
-    flyToPoint(pin.lat, pin.lng, 11);
-    showToast(`Khu vực ${pin.label} (${pin.members.length} con cháu)`);
-  };
+  const canPinGraveFor = (memberId: string) =>
+    Boolean(onUpdateMember && (!canEditMember || canEditMember(memberId)));
 
   const handleConfirmLocationPicker = async (result: LocationPickerConfirmResult) => {
     if (!locationPicker || !onUpdateMember) return;
@@ -380,9 +497,6 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
     }
   };
 
-  const canPinGraveFor = (memberId: string) =>
-    Boolean(onUpdateMember && (!canEditMember || canEditMember(memberId)));
-
   // Reusable Region Detail Content (used in both PC right drawer and Mobile Bottom Sheet)
   const renderRegionDetailBody = () => {
     if (!activeRegion) {
@@ -399,7 +513,21 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
       );
     }
 
-    const regionMapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(activeRegion.unit.label + (activeRegion.unit.macroRegion === 'nuoc_ngoai' ? '' : ', Việt Nam'))}`;
+    const regionMapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+      activeRegion.unit.label + (activeRegion.unit.macroRegion === 'nuoc_ngoai' ? '' : ', Việt Nam')
+    )}`;
+
+    const pinMemberIdSet = selectedLivingPinMemberIds
+      ? new Set(selectedLivingPinMemberIds)
+      : null;
+
+    const displayedLivingMembers = activeRegion.livingMembers.filter((m) => {
+      if (pinMemberIdSet) return pinMemberIdSet.has(m.id);
+      if (selectedWardFilter) return getMemberWardBucketLabel(m) === selectedWardFilter;
+      return true;
+    });
+
+    const isFilteredBySubArea = Boolean(pinMemberIdSet || selectedWardFilter);
 
     return (
       <div className="space-y-4">
@@ -425,7 +553,9 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
             </h3>
             <p className="text-xs text-stone-500 mt-1 tabular-nums">
               {activeRegion.livingMembers.length} con cháu · {activeRegion.burialMembers.length} mộ phần
-              {activeRegion.pinnedBurialCount > 0 ? ` · ${activeRegion.pinnedBurialCount} mộ có GPS` : ''}
+              {activeRegion.pinnedBurialCount > 0
+                ? ` · ${activeRegion.pinnedBurialCount} mộ có GPS`
+                : ''}
             </p>
             {standard === 'vn_2025' && activeRegion.legacySubLabels.length > 0 && (
               <p className="text-[11.5px] text-stone-500 mt-1 leading-snug">
@@ -440,15 +570,35 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
             href={regionMapsUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="min-h-[36px] px-3 rounded-xl border border-[#DCD6CA] text-xs font-medium text-emerald-900 hover:bg-[#FAF8F4] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+            className="min-h-[38px] px-3 rounded-xl border border-[#DCD6CA] text-xs font-medium text-emerald-900 hover:bg-[#FAF8F4] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
           >
             <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Mở Maps</span>
           </a>
         </div>
 
+        {/* Active Ward Pin Banner (when tapped a Ward/Commune pin on zoomed map) */}
+        {selectedLivingPinTitle && (
+          <div className="rounded-xl border border-emerald-900/25 bg-emerald-950/[0.04] px-3 py-2.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium text-emerald-900">Đang lọc theo khu vực đã chọn</p>
+              <p className="text-xs font-semibold text-stone-900 truncate">
+                {selectedLivingPinTitle} ({displayedLivingMembers.length} con cháu)
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={clearWardSelection}
+              className="min-h-[32px] px-2.5 rounded-lg bg-white border border-[#DCD6CA] text-xs font-medium text-stone-700 hover:text-stone-950 shrink-0 cursor-pointer whitespace-nowrap"
+            >
+              Xem cả tỉnh
+            </button>
+          </div>
+        )}
+
         {/* Burial Members in Selected Region */}
-        {(layer === 'all' || layer === 'burial' || layer === 'migration') &&
+        {!pinMemberIdSet &&
+          (layer === 'all' || layer === 'burial' || layer === 'migration') &&
           activeRegion.burialMembers.length > 0 && (
             <div className="space-y-2">
               <h4 className="text-xs font-semibold text-amber-900 flex items-center gap-1.5">
@@ -459,7 +609,10 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                 {activeRegion.burialMembers.map((m) => {
                   const kInfo = kinshipMap[m.id];
                   const meta = extractBurialGeoMeta(m.burialPlace);
-                  const lunar = formatLunarDateLabel(m.lunarMemorialDate, Boolean(m.isLunarLeapDeath));
+                  const lunar = formatLunarDateLabel(
+                    m.lunarMemorialDate,
+                    Boolean(m.isLunarLeapDeath)
+                  );
                   const editable = canPinGraveFor(m.id);
 
                   return (
@@ -490,7 +643,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                             href={meta.mapsUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="min-h-[34px] px-2.5 rounded-lg bg-emerald-900 text-white text-xs font-medium inline-flex items-center gap-1 hover:bg-emerald-800 whitespace-nowrap"
+                            className="min-h-[36px] px-2.5 rounded-lg bg-emerald-900 text-white text-xs font-medium inline-flex items-center gap-1 hover:bg-emerald-800 whitespace-nowrap"
                           >
                             <Navigation className="w-3 h-3" aria-hidden="true" />
                             <span>Chỉ đường</span>
@@ -505,7 +658,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                               setMobileSheetOpen(false);
                               flyToPoint(meta.lat!, meta.lng!, 17);
                             }}
-                            className="min-h-[34px] px-2.5 rounded-lg border border-[#DCD6CA] bg-white text-stone-700 text-xs font-medium inline-flex items-center gap-1 hover:bg-[#FAF8F4] cursor-pointer whitespace-nowrap"
+                            className="min-h-[36px] px-2.5 rounded-lg border border-[#DCD6CA] bg-white text-stone-700 text-xs font-medium inline-flex items-center gap-1 hover:bg-[#FAF8F4] cursor-pointer whitespace-nowrap"
                           >
                             <Satellite className="w-3 h-3" aria-hidden="true" />
                             <span>Soi vệ tinh</span>
@@ -526,7 +679,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                                 m.fullName
                               )
                             }
-                            className="min-h-[34px] px-2.5 rounded-lg border border-[#DCD6CA] bg-white text-stone-700 text-xs font-medium inline-flex items-center gap-1 hover:bg-[#FAF8F4] cursor-pointer whitespace-nowrap"
+                            className="min-h-[36px] px-2.5 rounded-lg border border-[#DCD6CA] bg-white text-stone-700 text-xs font-medium inline-flex items-center gap-1 hover:bg-[#FAF8F4] cursor-pointer whitespace-nowrap"
                           >
                             <Share2 className="w-3 h-3" aria-hidden="true" />
                             <span>Zalo</span>
@@ -536,7 +689,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                           <button
                             type="button"
                             onClick={() => openGpsPinModal(m)}
-                            className="min-h-[34px] px-2.5 rounded-lg border border-amber-800/30 bg-amber-50/70 text-amber-950 text-xs font-medium inline-flex items-center gap-1 hover:bg-amber-100/70 cursor-pointer whitespace-nowrap"
+                            className="min-h-[36px] px-2.5 rounded-lg border border-amber-800/30 bg-amber-50/70 text-amber-950 text-xs font-medium inline-flex items-center gap-1 hover:bg-amber-100/70 cursor-pointer whitespace-nowrap"
                           >
                             <Crosshair className="w-3 h-3" aria-hidden="true" />
                             <span>{meta.hasDirectPin ? 'Sửa GPS' : 'Ghim GPS'}</span>
@@ -550,23 +703,63 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
             </div>
           )}
 
-        {/* Living Descendants in Selected Region */}
+        {/* Living Descendants in Selected Region + 2-Tier Ward Filter Bar */}
         {(layer === 'all' || layer === 'living' || layer === 'migration') &&
           activeRegion.livingMembers.length > 0 && (
-            <div className="space-y-2">
-              <h4 className="text-xs font-semibold text-emerald-900 flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Con cháu đang sinh sống ({activeRegion.livingMembers.length})</span>
-              </h4>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold text-emerald-900 flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    Con cháu đang sinh sống ({displayedLivingMembers.length}
+                    {isFilteredBySubArea ? `/${activeRegion.livingMembers.length}` : ''})
+                  </span>
+                </h4>
+              </div>
+
+              {/* Quick Ward/Commune Filter Controls when province has multiple wards */}
+              {!pinMemberIdSet && activeRegionWards.length >= 2 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedWardFilter(null)}
+                    className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      selectedWardFilter === null
+                        ? 'bg-emerald-900 text-white'
+                        : 'bg-[#FAF8F4] border border-[#E7E2D8] text-stone-700 hover:text-stone-950'
+                    }`}
+                  >
+                    Tất cả ({activeRegion.livingMembers.length})
+                  </button>
+                  {activeRegionWards.map((w) => {
+                    const active = selectedWardFilter === w.label;
+                    return (
+                      <button
+                        key={w.label}
+                        type="button"
+                        onClick={() => setSelectedWardFilter(active ? null : w.label)}
+                        className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
+                          active
+                            ? 'bg-emerald-900 text-white'
+                            : 'bg-[#FAF8F4] border border-[#E7E2D8] text-stone-700 hover:text-stone-950'
+                        }`}
+                      >
+                        {w.label} ({w.count})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="divide-y divide-[#EFECE4] border border-[#EFECE4] rounded-xl overflow-hidden">
-                {activeRegion.livingMembers.map((m) => {
+                {displayedLivingMembers.map((m) => {
                   const kInfo = kinshipMap[m.id];
                   const livingMeta = parseLivingLocationMeta(m.province);
                   const editable = canPinGraveFor(m.id);
                   return (
                     <div
                       key={m.id}
-                      className="min-h-[54px] px-3 py-2.5 bg-white hover:bg-[#FAF8F4] flex items-center justify-between gap-2"
+                      className="min-h-[56px] px-3 py-2.5 bg-white hover:bg-[#FAF8F4] flex items-center justify-between gap-2"
                     >
                       <button
                         type="button"
@@ -581,7 +774,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                           {kInfo?.safeBranchLabel ? ` · ${kInfo.safeBranchLabel}` : ''}
                           {m.birthYear ? ` · SN ${m.birthYear}` : ''}
                           {livingMeta.displayLabel ? ` · ${livingMeta.displayLabel}` : ''}
-                          {livingMeta.hasCustomCoords ? ' · Đã chấm vị trí' : ''}
+                          {livingMeta.hasCustomCoords ? ' · Đã chấm GPS' : ''}
                         </p>
                       </button>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -590,7 +783,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                             type="button"
                             onClick={() => openLivingPinModal(m)}
                             title="Sửa Phường/Xã hoặc chấm lại vị trí sinh sống trên bản đồ"
-                            className="min-h-[32px] px-2.5 rounded-lg border border-emerald-900/25 bg-emerald-950/[0.04] text-emerald-950 text-[11px] font-medium hover:bg-emerald-950/10 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            className="min-h-[36px] px-2.5 rounded-lg border border-emerald-900/25 bg-emerald-950/[0.04] text-emerald-950 text-[11px] font-medium hover:bg-emerald-950/10 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           >
                             <MapPin className="w-3 h-3" aria-hidden="true" />
                             <span>Sửa vị trí</span>
@@ -599,7 +792,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onSelectProfile(m.id)}
-                          className="text-xs text-emerald-900 font-medium hover:underline cursor-pointer whitespace-nowrap px-1"
+                          className="min-h-[36px] px-1.5 text-xs text-emerald-900 font-medium hover:underline cursor-pointer whitespace-nowrap"
                         >
                           Hồ sơ →
                         </button>
@@ -614,7 +807,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
     );
   };
 
-  // Reusable Full Province List (NO 8-item truncation!)
+  // Reusable Full Province List
   const renderProvinceListBody = () => (
     <div className="space-y-2">
       {filteredRegions.length === 0 ? (
@@ -630,13 +823,12 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                 key={r.unit.key}
                 type="button"
                 onClick={() => {
-                  handleSelectRegion(r.unit.key, true);
                   if (mobileTab === 'provinces') {
                     setMobileTab('map');
-                    setMobileSheetOpen(true);
                   }
+                  handleSelectRegion(r.unit.key, true);
                 }}
-                className={`w-full min-h-[54px] px-3.5 py-2.5 text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                className={`w-full min-h-[56px] px-3.5 py-2.5 text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
                   isActive ? 'bg-emerald-950/[0.06]' : 'bg-white hover:bg-[#FAF8F4]'
                 }`}
               >
@@ -693,7 +885,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedRouteSiteKeys([])}
-                className="min-h-[34px] px-2.5 rounded-lg border border-[#DCD6CA] bg-white text-xs text-stone-600 hover:text-stone-900 cursor-pointer whitespace-nowrap"
+                className="min-h-[36px] px-2.5 rounded-lg border border-[#DCD6CA] bg-white text-xs text-stone-600 hover:text-stone-900 cursor-pointer whitespace-nowrap"
               >
                 Bỏ chọn
               </button>
@@ -701,7 +893,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                 href={multiStopRouteUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[34px] px-3 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[36px] px-3 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Route className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Mở lộ trình ({selectedRouteSites.length})</span>
@@ -734,7 +926,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                     onClick={() => handleToggleRouteSite(site.groupKey)}
                     title="Chọn vào lộ trình đi thăm nhiều mộ"
                     aria-label={`Chọn ${site.displayName} vào lộ trình tảo mộ`}
-                    className="mt-0.5 text-emerald-900 hover:text-emerald-700 cursor-pointer shrink-0"
+                    className="mt-0.5 text-emerald-900 hover:text-emerald-700 cursor-pointer shrink-0 p-1 -m-1"
                   >
                     {isChecked ? (
                       <CheckSquare className="w-4 h-4" />
@@ -766,14 +958,11 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                     const kInfo = kinshipMap[m.id];
                     const editable = canPinGraveFor(m.id);
                     return (
-                      <div
-                        key={m.id}
-                        className="flex items-center justify-between gap-2 text-xs"
-                      >
+                      <div key={m.id} className="flex items-center justify-between gap-2 text-xs">
                         <button
                           type="button"
                           onClick={() => onSelectProfile(m.id)}
-                          className="text-emerald-950 hover:underline text-left truncate cursor-pointer"
+                          className="text-emerald-950 hover:underline text-left truncate cursor-pointer py-0.5"
                         >
                           <span className="font-medium">{m.fullName}</span>
                           <span className="text-stone-500">
@@ -787,7 +976,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                             type="button"
                             onClick={() => openGpsPinModal(m)}
                             title="Ghim tọa độ GPS hoặc dán link Google Maps cho phần mộ này"
-                            className="text-[11px] text-amber-900 hover:underline shrink-0 cursor-pointer whitespace-nowrap"
+                            className="text-[11px] text-amber-900 hover:underline shrink-0 cursor-pointer whitespace-nowrap py-1"
                           >
                             Ghim GPS
                           </button>
@@ -808,7 +997,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                     href={site.mapsUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[34px] px-3 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 inline-flex items-center gap-1.5 whitespace-nowrap"
+                    className="min-h-[36px] px-3 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 inline-flex items-center gap-1.5 whitespace-nowrap"
                   >
                     <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Chỉ đường</span>
@@ -817,7 +1006,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleInspectCemeteryOnSatellite(site)}
-                      className="min-h-[34px] px-2.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-stone-700 text-xs font-medium hover:bg-stone-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="min-h-[36px] px-2.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-stone-700 text-xs font-medium hover:bg-stone-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <Satellite className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Soi vệ tinh</span>
@@ -841,7 +1030,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                         site.displayName
                       )
                     }
-                    className="min-h-[34px] px-2.5 rounded-lg border border-[#DCD6CA] bg-white text-stone-700 text-xs font-medium hover:bg-[#FAF8F4] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    className="min-h-[36px] px-2.5 rounded-lg border border-[#DCD6CA] bg-white text-stone-700 text-xs font-medium hover:bg-[#FAF8F4] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
                     <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Chia sẻ Zalo</span>
@@ -851,7 +1040,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                       type="button"
                       onClick={() => openBatchCemeteryPinModal(site)}
                       title="Ghim 1 tọa độ chung cho cả khu nghĩa trang này"
-                      className="min-h-[34px] px-2.5 rounded-lg border border-amber-800/30 bg-amber-50/80 text-amber-950 text-xs font-medium hover:bg-amber-100/80 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="min-h-[36px] px-2.5 rounded-lg border border-amber-800/30 bg-amber-50/80 text-amber-950 text-xs font-medium hover:bg-amber-100/80 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>
@@ -868,7 +1057,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
     </div>
   );
 
-  // Reusable Unmapped Records Audit List (Actionable!)
+  // Reusable Unmapped Records Audit List
   const renderUnmappedBody = () => (
     <div className="space-y-3">
       <div className="rounded-xl border border-amber-800/20 bg-amber-50/50 p-3 text-xs text-stone-700 leading-relaxed space-y-2">
@@ -876,7 +1065,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
           Danh sách gồm <strong>{unmappedLivingCount}</strong> con cháu chưa rõ Tỉnh/Quê quán và{' '}
           <strong>{unmappedBurialCount}</strong> hồ sơ đã mất chưa ghi Nơi an táng/Quê quán. Chạm vào từng hồ sơ để cập nhật bổ sung.
         </p>
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
               { id: 'all', label: `Tất cả (${geo.unmappedMembers.length})` },
@@ -888,7 +1077,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
               key={f.id}
               type="button"
               onClick={() => setUnmappedFilter(f.id)}
-              className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+              className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium cursor-pointer whitespace-nowrap ${
                 unmappedFilter === f.id
                   ? 'bg-amber-900 text-white'
                   : 'bg-white border border-[#DCD6CA] text-stone-700 hover:bg-stone-50'
@@ -931,7 +1120,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                     <button
                       type="button"
                       onClick={() => openGpsPinModal(m)}
-                      className="min-h-[34px] px-2.5 rounded-lg border border-amber-800/30 bg-amber-50 text-amber-950 text-xs font-medium hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                      className="min-h-[36px] px-2.5 rounded-lg border border-amber-800/30 bg-amber-50 text-amber-950 text-xs font-medium hover:bg-amber-100 cursor-pointer whitespace-nowrap"
                     >
                       Ghim mộ
                     </button>
@@ -940,7 +1129,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                     <button
                       type="button"
                       onClick={() => openLivingPinModal(m)}
-                      className="min-h-[34px] px-2.5 rounded-lg border border-emerald-900/25 bg-emerald-950/[0.04] text-emerald-950 text-xs font-medium hover:bg-emerald-950/10 cursor-pointer whitespace-nowrap"
+                      className="min-h-[36px] px-2.5 rounded-lg border border-emerald-900/25 bg-emerald-950/[0.04] text-emerald-950 text-xs font-medium hover:bg-emerald-950/10 cursor-pointer whitespace-nowrap"
                     >
                       Gán Phường/Xã
                     </button>
@@ -948,7 +1137,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onSelectProfile(m.id)}
-                    className="min-h-[34px] px-2.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-emerald-950 text-xs font-medium hover:bg-stone-100 cursor-pointer whitespace-nowrap"
+                    className="min-h-[36px] px-2.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-emerald-950 text-xs font-medium hover:bg-stone-100 cursor-pointer whitespace-nowrap"
                   >
                     Hồ sơ
                   </button>
@@ -961,129 +1150,237 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
     </div>
   );
 
+  // Reusable Secondary Filters Content (shown inline on desktop, inside clean toggle drawer on mobile)
+  const renderSecondaryControls = () => (
+    <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center gap-2.5 lg:gap-2">
+      <div className="space-y-1 lg:space-y-0">
+        <p className="lg:hidden text-[11px] font-semibold text-stone-500">Chuẩn địa giới hành chính</p>
+        <div
+          role="group"
+          aria-label="Chuẩn địa giới hành chính"
+          className="inline-flex items-center p-0.5 rounded-lg bg-white border border-[#DCD6CA] w-full sm:w-auto"
+        >
+          <button
+            type="button"
+            onClick={() => setStandard('vn_2025')}
+            className={`flex-1 sm:flex-initial min-h-[34px] lg:min-h-[30px] px-2.5 rounded-md text-xs lg:text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+              standard === 'vn_2025'
+                ? 'bg-emerald-900 text-white'
+                : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            34 tỉnh mới (2025)
+          </button>
+          <button
+            type="button"
+            onClick={() => setStandard('legacy_63')}
+            className={`flex-1 sm:flex-initial min-h-[34px] lg:min-h-[30px] px-2.5 rounded-md text-xs lg:text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+              standard === 'legacy_63'
+                ? 'bg-emerald-900 text-white'
+                : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            63 tỉnh gốc
+          </button>
+        </div>
+      </div>
+
+      <div className="space-y-1 lg:space-y-0">
+        <p className="lg:hidden text-[11px] font-semibold text-stone-500">Phạm vi thành viên</p>
+        <div
+          role="group"
+          aria-label="Phạm vi dòng họ trên bản đồ"
+          className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 lg:gap-1"
+        >
+          {(
+            [
+              { id: 'clan_family', label: 'Nội tộc & Dâu/Rể' },
+              { id: 'clan_plus_maternal', label: '+ Cháu ngoại' },
+              { id: 'clan_plus_close_ext', label: '+ Thông gia' },
+              { id: 'all_records', label: 'Toàn sổ' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setKinshipScope(opt.id)}
+              className={`min-h-[36px] lg:min-h-[30px] px-2.5 rounded-lg text-xs lg:text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                kinshipScope === opt.id
+                  ? 'bg-stone-900 text-white'
+                  : 'bg-white border border-[#E7E2D8] text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
   return (
-    <section className="space-y-4 sm:space-y-5">
+    <section className="space-y-3 sm:space-y-4">
       {/* Inline Toast Feedback */}
       {toastMsg && (
         <div
           role="status"
-          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-stone-900 text-[#FAF8F4] text-xs font-medium shadow-lg flex items-center gap-2 max-w-[92vw]"
+          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-xl bg-stone-900 text-[#FAF8F4] text-xs font-medium shadow-lg flex items-center gap-2 max-w-[92vw]"
         >
           <Check className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
           <span className="truncate">{toastMsg}</span>
         </div>
       )}
 
-      {/* Header & Top Controls */}
-      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4 pb-4 border-b border-[#E7E2D8]">
-        <div className="space-y-1">
-          <p className="text-xs font-medium text-emerald-900">
-            Địa lý dòng họ · Bản đồ tương tác &amp; Tảo mộ GPS
-          </p>
-          <h1 className="font-serif text-2xl sm:text-3xl font-semibold text-stone-900 tracking-tight">
-            Bản đồ phân bố con cháu &amp; Mộ phần
-          </h1>
-          <p className="text-xs sm:text-sm text-stone-600 tabular-nums">
-            {geo.domesticRegions.length} tỉnh/thành Việt Nam · {geo.overseasRegions.length} quốc gia hải ngoại ·{' '}
-            {geo.totalMappedLiving} con cháu · {geo.totalMappedBurials} mộ phần
-            {geo.totalExactPinnedGraves > 0 ? ` (${geo.totalExactPinnedGraves} mộ có GPS)` : ''}
-          </p>
+      {/* ZONE 1: Compact Responsive Header + Primary Layer Bar */}
+      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-3 pb-3 border-b border-[#E7E2D8]">
+        <div className="flex items-start justify-between gap-2">
+          <div className="space-y-0.5 min-w-0">
+            <p className="hidden sm:block text-xs font-medium text-emerald-900">
+              Địa lý dòng họ · Bản đồ tương tác &amp; Tảo mộ GPS
+            </p>
+            <h1 className="font-serif text-xl sm:text-3xl font-semibold text-stone-900 tracking-tight">
+              Bản đồ phân bố &amp; Mộ phần
+            </h1>
+            <p className="text-xs sm:text-sm text-stone-600 tabular-nums">
+              {geo.domesticRegions.length} tỉnh · {geo.totalMappedLiving} con cháu ·{' '}
+              {geo.totalMappedBurials} mộ phần
+              {geo.overseasRegions.length > 0 ? ` · ${geo.overseasRegions.length} hải ngoại` : ''}
+            </p>
+          </div>
+
+          {/* Mobile-Only Compact Filter Toggle (keeps 6 secondary controls tucked cleanly away!) */}
+          <button
+            type="button"
+            onClick={() => setMobileFiltersOpen((v) => !v)}
+            aria-expanded={mobileFiltersOpen}
+            className={`lg:hidden min-h-[40px] px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
+              mobileFiltersOpen || activeFilterCount > 0
+                ? 'border-emerald-900 bg-emerald-900 text-white'
+                : 'border-[#DCD6CA] bg-white text-stone-800'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Bộ lọc</span>
+            {activeFilterCount > 0 && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-white/20 text-[10px] font-bold flex items-center justify-center tabular-nums">
+                {activeFilterCount}
+              </span>
+            )}
+          </button>
         </div>
 
-        <div className="flex flex-col items-start xl:items-end gap-2">
-          {/* Primary Layer Switcher */}
-          <div className="w-full sm:w-auto overflow-x-auto no-scrollbar">
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EFECE4] border border-[#E7E2D8]">
-              {(
-                [
-                  { id: 'all', label: 'Toàn bộ' },
-                  { id: 'living', label: `Con cháu (${geo.totalMappedLiving})` },
-                  { id: 'burial', label: `Mộ phần (${geo.totalMappedBurials})` },
-                  { id: 'migration', label: 'Hành trình di cư' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setLayer(item.id)}
-                  className={`min-h-[36px] px-3 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                    layer === item.id
-                      ? 'bg-white text-emerald-950 shadow-xs'
-                      : 'text-stone-600 hover:text-stone-900'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Second Row: 34-Province 2025 Toggle + Kinship Scope */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              role="group"
-              aria-label="Chuẩn địa giới hành chính"
-              className="inline-flex items-center p-0.5 rounded-lg bg-white border border-[#DCD6CA]"
-            >
+        {/* Desktop Controls + Mobile Single-Row Layer Bar */}
+        <div className="flex flex-col items-stretch xl:items-end gap-2">
+          {/* Primary Layer Switcher — 4 clean single-line buttons on mobile without overflow */}
+          <div className="grid grid-cols-4 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-[#EFECE4] border border-[#E7E2D8]">
+            {(
+              [
+                { id: 'all', mobileLabel: 'Tất cả', desktopLabel: 'Toàn bộ' },
+                {
+                  id: 'living',
+                  mobileLabel: 'Con cháu',
+                  desktopLabel: `Con cháu (${geo.totalMappedLiving})`,
+                },
+                {
+                  id: 'burial',
+                  mobileLabel: 'Mộ phần',
+                  desktopLabel: `Mộ phần (${geo.totalMappedBurials})`,
+                },
+                { id: 'migration', mobileLabel: 'Di cư', desktopLabel: 'Hành trình di cư' },
+              ] as const
+            ).map((item) => (
               <button
+                key={item.id}
                 type="button"
-                onClick={() => setStandard('vn_2025')}
-                className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                  standard === 'vn_2025'
-                    ? 'bg-emerald-900 text-white'
+                onClick={() => setLayer(item.id)}
+                className={`min-h-[38px] sm:min-h-[36px] px-1.5 sm:px-3 rounded-lg text-[11.5px] sm:text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  layer === item.id
+                    ? 'bg-white text-emerald-950 shadow-xs'
                     : 'text-stone-600 hover:text-stone-900'
                 }`}
               >
-                34 tỉnh mới (2025)
+                <span className="sm:hidden">{item.mobileLabel}</span>
+                <span className="hidden sm:inline">{item.desktopLabel}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setStandard('legacy_63')}
-                className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                  standard === 'legacy_63'
-                    ? 'bg-emerald-900 text-white'
-                    : 'text-stone-600 hover:text-stone-900'
-                }`}
-              >
-                63 tỉnh gốc
-              </button>
-            </div>
-
-            <div
-              role="group"
-              aria-label="Phạm vi dòng họ trên bản đồ"
-              className="flex flex-wrap items-center gap-1"
-            >
-              {(
-                [
-                  { id: 'clan_family', label: 'Nội tộc & Dâu/Rể' },
-                  { id: 'clan_plus_maternal', label: '+ Cháu ngoại' },
-                  { id: 'clan_plus_close_ext', label: '+ Thông gia' },
-                  { id: 'all_records', label: 'Toàn sổ' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setKinshipScope(opt.id)}
-                  className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    kinshipScope === opt.id
-                      ? 'bg-stone-900 text-white'
-                      : 'bg-white border border-[#E7E2D8] text-stone-600 hover:text-stone-900'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            ))}
           </div>
+
+          {/* Desktop Inline Secondary Filters */}
+          <div className="hidden lg:block">{renderSecondaryControls()}</div>
         </div>
       </div>
 
-      {/* Ancestral Hall Spotlight Ribbon */}
+      {/* Mobile Collapsible Secondary Filter Panel (Address standard, Kinship scope, Ancestral Hall) */}
+      {mobileFiltersOpen && (
+        <div className="lg:hidden rounded-2xl bg-white border border-[#DCD6CA] p-3.5 space-y-3 shadow-xs">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#EFECE4]">
+            <span className="text-xs font-semibold text-stone-900">
+              Tùy chỉnh hiển thị bản đồ
+            </span>
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen(false)}
+              aria-label="Đóng bộ lọc"
+              className="p-1 text-stone-500 hover:text-stone-900 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {renderSecondaryControls()}
+
+          {/* Compact Ancestral Hall inside Filter Drawer on mobile so map stays above the fold */}
+          {ancestralHallAddress && ancestralHallMeta && (
+            <div className="pt-2.5 border-t border-[#EFECE4] space-y-2">
+              <div className="flex items-start gap-2">
+                <Landmark className="w-4 h-4 text-emerald-900 mt-0.5 shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-emerald-900">
+                    Nhà thờ họ / Từ đường {clanName}
+                  </p>
+                  <p className="text-xs font-semibold text-stone-900">
+                    {ancestralHallMeta.placeName || ancestralHallAddress}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={ancestralHallMeta.mapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 min-h-[38px] px-3 rounded-xl bg-emerald-900 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5"
+                >
+                  <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Chỉ đường Từ đường</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleShareZalo(
+                      buildZaloBurialShareText({
+                        clanName,
+                        title: `Nhà thờ họ / Từ đường ${clanName}`,
+                        placeName: ancestralHallMeta.placeName || ancestralHallAddress,
+                        mapsUrl: ancestralHallMeta.mapsUrl,
+                      }),
+                      `Nhà thờ họ ${clanName}`
+                    )
+                  }
+                  className="min-h-[38px] px-3 rounded-xl border border-[#DCD6CA] bg-[#FAF8F4] text-stone-700 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Zalo</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Desktop-Only Ancestral Hall Spotlight Ribbon (hidden on mobile to keep Map above the fold!) */}
       {ancestralHallAddress && ancestralHallMeta && (
-        <div className="rounded-2xl bg-white border border-[#DCD6CA] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0">
+        <div className="hidden lg:flex rounded-2xl bg-white border border-[#DCD6CA] px-4 py-3 items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <span className="w-9 h-9 rounded-xl bg-emerald-950/[0.06] text-emerald-900 flex items-center justify-center shrink-0">
               <Landmark className="w-4.5 h-4.5" aria-hidden="true" />
             </span>
@@ -1130,16 +1427,13 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
 
       {/* Migration Arcs Filter Strip (visible when exploring Migration layer) */}
       {layer === 'migration' && (
-        <div className="rounded-2xl bg-white border border-amber-800/25 px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="rounded-2xl bg-white border border-amber-800/25 px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
           <div className="space-y-0.5">
             <p className="text-xs font-semibold text-amber-950 flex items-center gap-1.5">
-              <Route className="w-3.5 h-3.5 text-amber-800" aria-hidden="true" />
+              <Route className="w-3.5 h-3.5 text-amber-800 shrink-0" aria-hidden="true" />
               <span>
-                Hành trình lan tỏa từ Quê tổ {geo.originUnit.label} đến {geo.migrationArcs.length} địa phương
+                Lan tỏa từ Quê tổ {geo.originUnit.shortLabel} đến {geo.migrationArcs.length} địa phương
               </span>
-            </p>
-            <p className="text-xs text-stone-500">
-              Di chuột hoặc chạm vào từng đường cung để xem số lượng con cháu và khoảng đời di cư.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1147,15 +1441,15 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
               {(
                 [
                   { id: 'all', label: 'Mọi đời' },
-                  { id: 'early', label: 'Các đời trước' },
-                  { id: 'modern', label: 'Các đời gần đây' },
+                  { id: 'early', label: 'Đời trước' },
+                  { id: 'modern', label: 'Gần đây' },
                 ] as const
               ).map((g) => (
                 <button
                   key={g.id}
                   type="button"
                   onClick={() => setGenerationRange(g.id)}
-                  className={`min-h-[30px] px-2.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
+                  className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
                     generationRange === g.id
                       ? 'bg-amber-900 text-white'
                       : 'text-stone-600 hover:text-stone-900'
@@ -1184,7 +1478,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
         </div>
       )}
 
-      {/* Mobile-Only Ergonomic Segment Switcher (Zero scrolling past map to reach burials!) */}
+      {/* ZONE 2: Mobile-Only Ergonomic 4-Tab Switcher (thumb-friendly 44px height) */}
       <div className="lg:hidden grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#EFECE4] border border-[#E7E2D8]">
         {(
           [
@@ -1204,7 +1498,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                 setMobileTab(t.id);
                 if (t.id !== 'map') setMobileSheetOpen(false);
               }}
-              className={`min-h-[44px] px-1.5 rounded-lg text-[11px] font-medium flex flex-col items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer transition-colors ${
+              className={`min-h-[44px] px-1 rounded-lg text-[11px] font-medium flex flex-col items-center justify-center gap-0.5 whitespace-nowrap cursor-pointer transition-colors ${
                 active
                   ? 'bg-white text-emerald-950 shadow-xs'
                   : 'text-stone-600 hover:text-stone-900'
@@ -1217,40 +1511,75 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
         })}
       </div>
 
-      {/* Main Responsive Split-Pane (Desktop: 7/5 full-height side-by-side; Mobile: focused tab) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* LEFT COLUMN: Interactive Leaflet Map + Overseas Countries Strip */}
+      {/* ZONE 3: Main Responsive Split-Pane */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-stretch">
+        {/* LEFT COLUMN: Interactive Leaflet Map + Mobile Quick-Peek Bar + Overseas Strip */}
         <div
-          className={`lg:col-span-7 flex flex-col gap-3.5 ${
+          className={`lg:col-span-7 flex flex-col gap-3 ${
             mobileTab !== 'map' ? 'hidden lg:flex' : 'flex'
           }`}
         >
-          <ClanLeafletMap
-            regions={geo.domesticRegions}
-            livingAreaPins={geo.livingAreaPins}
-            exactGravePins={geo.exactGravePins}
-            originUnit={geo.originUnit}
-            migrationArcs={geo.migrationArcs}
-            layer={layer}
-            selectedRegionKey={activeRegion?.unit.key ?? null}
-            focusRequest={focusRequest}
-            basemap={basemap}
-            onBasemapChange={setBasemap}
-            onSelectRegion={(key) => handleSelectRegion(key, true)}
-            onSelectLivingArea={handleSelectLivingAreaPin}
-            onSelectGraveMember={(member) => {
-              onSelectProfile(member.id);
-            }}
-            heightClassName="h-[58vh] min-h-[390px] sm:h-[520px] lg:h-[640px]"
-          />
+          <MapCanvasErrorBoundary
+            key={mapResetKey}
+            onReset={() => setMapResetKey((k) => k + 1)}
+          >
+            <ClanLeafletMap
+              regions={geo.domesticRegions}
+              livingAreaPins={geo.livingAreaPins}
+              exactGravePins={geo.exactGravePins}
+              originUnit={geo.originUnit}
+              migrationArcs={geo.migrationArcs}
+              layer={layer}
+              selectedRegionKey={activeRegion?.unit.key ?? null}
+              focusRequest={focusRequest}
+              basemap={basemap}
+              onBasemapChange={setBasemap}
+              onSelectRegion={(key) => handleSelectRegion(key, true)}
+              onSelectLivingArea={handleSelectLivingAreaPin}
+              onSelectGraveMember={(member) => {
+                onSelectProfile(member.id);
+              }}
+              heightClassName="h-[54dvh] min-h-[370px] sm:h-[520px] lg:h-[640px]"
+            />
+          </MapCanvasErrorBoundary>
 
-          {/* Compact Overseas Countries Breakdown + Actionable Unmapped Link */}
+          {/* Mobile-Only Active Region Quick-Peek Bar (1-tap to open Bottom Sheet!) */}
+          {activeRegion && (
+            <button
+              type="button"
+              onClick={() => setMobileSheetOpen(true)}
+              className="lg:hidden w-full min-h-[54px] px-3.5 py-2.5 rounded-2xl bg-white border border-emerald-900/25 shadow-xs flex items-center justify-between gap-2 text-left cursor-pointer active:scale-[0.99] transition-transform"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm font-semibold text-stone-900 truncate">
+                    {selectedLivingPinTitle || activeRegion.unit.label}
+                  </span>
+                  {activeRegion.unit.key === geo.originUnit.key && !selectedLivingPinTitle && (
+                    <span className="text-[11px] font-medium text-amber-800 shrink-0">
+                      ★ Quê tổ
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-stone-500 tabular-nums truncate">
+                  {activeRegion.livingMembers.length} con cháu · {activeRegion.burialMembers.length} mộ phần
+                </p>
+              </div>
+              <span className="min-h-[34px] px-3 rounded-xl bg-emerald-900 text-white text-xs font-medium inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
+                <span>Xem chi tiết</span>
+                <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+            </button>
+          )}
+
+          {/* Compact Overseas Countries Strip + Actionable Unmapped Link */}
           <div className="rounded-2xl bg-white border border-[#E7E2D8] p-3.5 sm:p-4 flex flex-col gap-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-stone-800">
                 <Globe className="w-4 h-4 text-emerald-900 shrink-0" aria-hidden="true" />
                 <span>
-                  Con cháu Hải ngoại ({geo.overseasRegions.reduce((s, r) => s + r.totalCount, 0)} thành viên · {geo.overseasRegions.length} quốc gia)
+                  Hải ngoại ({geo.overseasRegions.reduce((s, r) => s + r.totalCount, 0)} thành viên ·{' '}
+                  {geo.overseasRegions.length} quốc gia)
                 </span>
               </div>
               {geo.unmappedMembers.length > 0 && (
@@ -1263,7 +1592,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                   className="text-xs font-medium text-amber-900 hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
                   <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Cần bổ sung địa danh ({geo.unmappedMembers.length} hồ sơ) →</span>
+                  <span>Thiếu địa danh ({geo.unmappedMembers.length}) →</span>
                 </button>
               )}
             </div>
@@ -1281,7 +1610,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                       key={country.unit.key}
                       type="button"
                       onClick={() => handleSelectRegion(country.unit.key, true)}
-                      className={`min-h-[34px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                      className={`min-h-[36px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                         isSelected
                           ? 'bg-emerald-900 text-white'
                           : 'bg-[#FAF8F4] border border-[#E7E2D8] text-stone-800 hover:border-emerald-900/40'
@@ -1301,7 +1630,7 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
 
         {/* RIGHT COLUMN (Desktop full-height 4-tab Inspector / Mobile dedicated tab panel) */}
         <div
-          className={`lg:col-span-5 rounded-2xl bg-white border border-[#E7E2D8] p-4 sm:p-5 flex flex-col gap-3.5 lg:h-[756px] ${
+          className={`lg:col-span-5 rounded-2xl bg-white border border-[#E7E2D8] p-3.5 sm:p-5 flex flex-col gap-3.5 lg:h-[756px] ${
             mobileTab === 'map' ? 'hidden lg:flex' : 'flex'
           }`}
         >
@@ -1342,23 +1671,23 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Tìm tỉnh thành, tên cụ, khu nghĩa trang..."
-                className="w-full min-h-[40px] pl-9 pr-8 rounded-xl border border-[#DCD6CA] bg-[#FAF8F4] text-xs text-stone-900 focus:outline-none focus:border-emerald-900"
+                className="w-full min-h-[42px] pl-9 pr-9 rounded-xl border border-[#DCD6CA] bg-[#FAF8F4] text-xs text-stone-900 focus:outline-none focus:border-emerald-900"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
                   aria-label="Xóa từ khóa tìm kiếm"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-stone-400 hover:text-stone-700 cursor-pointer"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-stone-400 hover:text-stone-700 cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4" />
                 </button>
               )}
             </div>
           )}
 
           {/* Scrollable Body */}
-          <div className="flex-1 overflow-y-auto pr-1 min-h-[320px]">
+          <div className="flex-1 overflow-y-auto pr-0.5 min-h-[320px]">
             {/* Desktop renders based on rightTab; Mobile renders based on mobileTab */}
             <div className="hidden lg:block">
               {rightTab === 'detail' && renderRegionDetailBody()}
@@ -1376,26 +1705,41 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
         </div>
       </div>
 
-      {/* Mobile Bottom Sheet when tapping a province/country marker on the map */}
+      {/* Mobile Bottom Sheet (z-50 cleanly ABOVE AppShell z-40 mobile bottom nav!) */}
       {mobileSheetOpen && activeRegion && mobileTab === 'map' && (
         <div
-          className="lg:hidden fixed inset-0 z-40 flex flex-col justify-end bg-black/40 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Chi tiết khu vực ${activeRegion.unit.label}`}
+          className="lg:hidden fixed inset-0 z-50 flex flex-col justify-end bg-stone-950/45 backdrop-blur-[1.5px]"
           onClick={() => setMobileSheetOpen(false)}
         >
           <div
-            className="animate-slide-up bg-white rounded-t-3xl border-t border-[#DCD6CA] shadow-2xl max-h-[76vh] flex flex-col pb-safe"
+            className="animate-slide-up relative bg-white rounded-t-3xl border-t border-[#DCD6CA] shadow-2xl max-h-[82dvh] flex flex-col pb-safe"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="pt-2.5 pb-2 px-4 flex items-center justify-between border-b border-[#EFECE4] shrink-0">
-              <div className="w-10 h-1 rounded-full bg-stone-300 mx-auto absolute left-1/2 -translate-x-1/2 top-2" />
-              <span className="text-xs font-semibold text-emerald-900 pt-2">
-                Chi tiết khu vực trên bản đồ
-              </span>
+            <div className="pt-3 pb-2.5 px-4 flex items-center justify-between gap-2 border-b border-[#EFECE4] shrink-0">
+              <div className="w-10 h-1 rounded-full bg-stone-300 absolute left-1/2 -translate-x-1/2 top-2" />
+              <div className="flex items-center gap-2 pt-1.5 min-w-0">
+                <span className="text-xs font-semibold text-emerald-900 truncate">
+                  Chi tiết khu vực
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileSheetOpen(false);
+                    setMobileTab('provinces');
+                  }}
+                  className="text-[11px] font-medium text-stone-600 underline underline-offset-2 shrink-0 cursor-pointer"
+                >
+                  Đổi tỉnh khác
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setMobileSheetOpen(false)}
                 aria-label="Đóng ngăn chi tiết"
-                className="w-9 h-9 rounded-full bg-[#FAF8F4] text-stone-600 flex items-center justify-center cursor-pointer"
+                className="w-10 h-10 rounded-full bg-[#FAF8F4] text-stone-700 flex items-center justify-center cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1436,17 +1780,15 @@ export const ClanMapView: React.FC<ClanMapViewProps> = ({
           locationPicker?.mode === 'living'
             ? locationPicker.member.hometown || locationPicker.member.birthPlace || ''
             : locationPicker?.mode === 'burial'
-            ? formatCleanLocationLabel(locationPicker.member.province) || locationPicker.member.hometown || ''
+            ? formatCleanLocationLabel(locationPicker.member.province) ||
+              locationPicker.member.hometown ||
+              ''
             : locationPicker?.mode === 'cemetery_batch'
             ? locationPicker.site.regionLabel
             : ''
         }
-        initialLat={
-          locationPicker?.mode === 'cemetery_batch' ? locationPicker.site.lat : null
-        }
-        initialLng={
-          locationPicker?.mode === 'cemetery_batch' ? locationPicker.site.lng : null
-        }
+        initialLat={locationPicker?.mode === 'cemetery_batch' ? locationPicker.site.lat : null}
+        initialLng={locationPicker?.mode === 'cemetery_batch' ? locationPicker.site.lng : null}
         affectedCount={
           locationPicker?.mode === 'cemetery_batch' ? locationPicker.site.members.length : 1
         }

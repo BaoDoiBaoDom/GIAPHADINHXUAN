@@ -566,9 +566,15 @@ export function buildProfileZaloSummary(
     lines.push(`• Con (${children.length}): ${kidsPreview}`);
   }
 
-  const placeParts = [member.hometown, member.province].filter(Boolean);
+  const cleanShareProvince = (member.province || '')
+    .replace(/\s*[|—–-]\s*-?\d{1,2}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}/g, '')
+    .trim();
+  const placeParts = [member.hometown?.trim(), cleanShareProvince].filter(
+    (v, idx, arr): v is string =>
+      Boolean(v) && arr.findIndex((x) => (x || '').toLowerCase() === (v || '').toLowerCase()) === idx
+  );
   if (placeParts.length > 0) {
-    lines.push(`• Quê quán / Nơi ở: ${placeParts.join(' • ')}`);
+    lines.push(`• Quê quán / Nơi ở: ${placeParts.join(' / ')}`);
   }
   if (member.occupation) {
     lines.push(`• Nghề nghiệp: ${member.occupation}`);

@@ -2146,16 +2146,35 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </dd>
                   </div>
                 )}
-                {(member.birthPlace || member.hometown || member.province) && (
-                  <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
-                    <dt className="text-stone-500 font-normal min-w-0 break-words">Quê quán / Nơi ở</dt>
-                    <dd className="text-stone-900 font-medium text-right break-words min-w-0">
-                      {[member.birthPlace, member.hometown, formatCleanLocationLabel(member.province)]
-                        .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
-                        .join(', ')}
-                    </dd>
-                  </div>
-                )}
+                {(member.birthPlace || member.hometown || member.province) && (() => {
+                  const cleanProv = formatCleanLocationLabel(member.province);
+                  const locParts: string[] = [];
+                  for (const rawPart of [member.birthPlace, member.hometown, cleanProv]) {
+                    const trimmed = (rawPart || '').trim();
+                    if (!trimmed) continue;
+                    const lower = trimmed.toLowerCase();
+                    if (locParts.some((existing) => existing.toLowerCase() === lower)) continue;
+                    locParts.push(trimmed);
+                  }
+                  if (locParts.length === 0) return null;
+                  return (
+                    <div className="grid grid-cols-[minmax(96px,38%)_minmax(0,1fr)] sm:grid-cols-[136px_minmax(0,1fr)] items-start gap-x-3 py-2.5 text-[13px] leading-snug">
+                      <dt className="text-stone-500 font-normal min-w-0 break-words">Quê quán / Nơi ở</dt>
+                      <dd className="text-stone-900 font-medium text-right break-words min-w-0">
+                        {locParts.map((part, idx) => (
+                          <React.Fragment key={`${part}-${idx}`}>
+                            {idx > 0 && (
+                              <span className="mx-1.5 text-stone-400 font-normal" aria-hidden="true">
+                                /
+                              </span>
+                            )}
+                            <span>{part}</span>
+                          </React.Fragment>
+                        ))}
+                      </dd>
+                    </div>
+                  );
+                })()}
                 {member.occupation && (() => {
                   const occUnpacked = unpackAcademicAndOccupation(member.occupation);
                   return (

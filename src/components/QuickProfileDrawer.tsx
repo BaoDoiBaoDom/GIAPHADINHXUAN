@@ -145,12 +145,15 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
     kInfo?.safeBranchLabel?.trim() || getDisplayBranchLabel(member, info, hasDinhXuanClan);
   const lifespan = formatMemberYears(member);
   const cleanProvince = formatCleanLocationLabel(member.province);
-  const locationLabel =
-    member.hometown &&
-    cleanProvince &&
-    member.hometown.toLowerCase().includes(cleanProvince.toLowerCase())
-      ? member.hometown
-      : [member.hometown, cleanProvince].filter(Boolean).join(', ');
+  const locationParts = (() => {
+    const hometown = (member.hometown || '').trim();
+    const prov = cleanProvince.trim();
+    if (hometown && prov && hometown.toLowerCase().includes(prov.toLowerCase())) {
+      return [hometown];
+    }
+    return [hometown, prov].filter(Boolean);
+  })();
+  const locationLabel = locationParts.join(' / ');
   const hasBasicFacts = Boolean(
     member.birthDate ||
       (!member.isLiving && member.lunarMemorialDate) ||
@@ -320,7 +323,16 @@ export const QuickProfileDrawer: React.FC<QuickProfileDrawerProps> = ({
                     <span className="min-w-0 break-words">Quê quán / Nơi ở</span>
                   </dt>
                   <dd className="font-medium text-stone-800 text-right break-words min-w-0 leading-snug">
-                    {locationLabel}
+                    {locationParts.map((part, idx) => (
+                      <React.Fragment key={`${part}-${idx}`}>
+                        {idx > 0 && (
+                          <span className="mx-1.5 text-stone-400 font-normal" aria-hidden="true">
+                            /
+                          </span>
+                        )}
+                        <span>{part}</span>
+                      </React.Fragment>
+                    ))}
                   </dd>
                 </div>
               )}

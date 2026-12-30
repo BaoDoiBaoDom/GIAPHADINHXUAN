@@ -28,6 +28,7 @@ import {
   resolveWardCenterCoords,
 } from '../utils/vnAdmin2025';
 import { LIMITS } from '../utils/validation';
+import { safeFlyTo } from '../utils/leafletSafe';
 import { LivingLocationInput } from './LivingLocationInput';
 
 export type LocationPickerMode = 'living' | 'burial' | 'cemetery_batch';
@@ -275,12 +276,23 @@ export const LocationPinPickerModal: React.FC<LocationPinPickerModalProps> = ({
     });
 
     const ro = new ResizeObserver(() => {
-      map.invalidateSize({ animate: false });
+      if (el.clientWidth < 16 || el.clientHeight < 16) return;
+      try {
+        map.invalidateSize({ animate: false });
+      } catch {
+        // ignore
+      }
     });
     ro.observe(el);
 
     const timer = window.setTimeout(() => {
-      map.invalidateSize({ animate: false });
+      if (el.clientWidth >= 16 && el.clientHeight >= 16) {
+        try {
+          map.invalidateSize({ animate: false });
+        } catch {
+          // ignore
+        }
+      }
     }, 160);
 
     return () => {
@@ -424,7 +436,7 @@ export const LocationPinPickerModal: React.FC<LocationPinPickerModalProps> = ({
       setMapsLink('');
     }
 
-    mapRef.current?.flyTo([item.lat, item.lng], isLiving ? 13 : 16, { duration: 0.6 });
+    safeFlyTo(mapRef.current, item.lat, item.lng, isLiving ? 13 : 16, { duration: 0.6 });
   };
 
   const handleLivingInputChange = (nextVal: string) => {
@@ -448,7 +460,7 @@ export const LocationPinPickerModal: React.FC<LocationPinPickerModalProps> = ({
     const coords = resolveWardCenterCoords(info.wardName, info.provinceKey ?? undefined);
     if (coords) {
       const targetZoom = info.wardName ? 12 : 9;
-      mapRef.current?.flyTo([coords.lat, coords.lng], targetZoom, { duration: 0.55 });
+      safeFlyTo(mapRef.current, coords.lat, coords.lng, targetZoom, { duration: 0.55 });
       if (info.wardName) {
         setLatText(coords.lat.toFixed(4));
         setLngText(coords.lng.toFixed(4));
@@ -478,7 +490,7 @@ export const LocationPinPickerModal: React.FC<LocationPinPickerModalProps> = ({
         } else {
           setMapsLink('');
         }
-        mapRef.current?.flyTo([lat, lng], isLiving ? 14 : 17, { duration: 0.65 });
+        safeFlyTo(mapRef.current, lat, lng, isLiving ? 14 : 17, { duration: 0.65 });
       },
       (err) => {
         setLocatingGps(false);
