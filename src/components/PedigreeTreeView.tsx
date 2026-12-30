@@ -1,14 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   ArrowLeftRight,
-  ArrowUp,
-  ChevronRight,
   CircleDot,
   Crosshair,
   Download,
   GitBranch,
-  Home,
   Layers,
   Printer,
   RotateCcw,
@@ -760,6 +756,8 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
   const activeCustomCount =
     mode === 'v1'
       ? Number(prefs.theme === 'classic-gold') +
+        Number(!v1ShowSpouses) +
+        Number(hasMaternalBranchDataV1 && !v1ShowMaternalSide) +
         Number(v1ShowPaternalAU) +
         Number(v1ShowMaternalAU)
       : Number(prefs.theme === 'classic-gold') +
@@ -769,18 +767,18 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
 
   /* ==================== RENDER ==================== */
   return (
-    <div className="relative w-full min-w-0 max-w-full overflow-x-clip space-y-2.5 sm:space-y-3">
-      {/* ==================== ZONE 1 & 2: COMPACT ORGANIZED HEADER + SINGLE-ROW PRIMARY BAR ==================== */}
-      <div className="bg-white rounded-2xl border border-[#E7E2D8] shadow-xs p-2.5 sm:p-3 space-y-2">
+    <div className="relative w-full min-w-0 max-w-full overflow-x-clip space-y-2 sm:space-y-2.5">
+      {/* ==================== ZONE 1 & 2: ULTRA-SLIM UNIFIED HEADER + SINGLE-ROW PRIMARY BAR ==================== */}
+      <div className="bg-white rounded-2xl border border-[#E7E2D8] shadow-xs p-2 sm:p-2.5 space-y-1.5">
         {/* Row 1: Mode Switcher (Phả đồ toàn họ | Cây 5 đời Nội – Ngoại) */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
           <div className="flex items-center gap-2 min-w-0">
             <div className="grid grid-cols-2 sm:inline-flex items-center rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-0.5 w-full sm:w-auto">
               <button
                 type="button"
                 data-testid="tree-mode-v2-btn"
                 onClick={() => handleSwitchMode('v2')}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                   mode === 'v2'
                     ? 'bg-emerald-950 text-white shadow-xs'
                     : 'text-stone-700 hover:text-stone-950'
@@ -793,7 +791,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                 type="button"
                 data-testid="tree-mode-v1-btn"
                 onClick={() => handleSwitchMode('v1')}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                   mode === 'v1'
                     ? 'bg-emerald-950 text-white shadow-xs'
                     : 'text-stone-700 hover:text-stone-950'
@@ -808,7 +806,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
           {/* Compact desktop context hint (hidden on mobile to save screen height) */}
           <p className="hidden md:block text-xs text-stone-500 truncate">
             {mode === 'v1'
-              ? 'Sơ đồ 5 đời song hệ Nội – Ngoại quanh 1 cá nhân · Chạm thẻ để xem hồ sơ hoặc đổi trung tâm'
+              ? 'Sơ đồ 5 đời song hệ Nội – Ngoại · Chạm thẻ để xem hồ sơ hoặc đổi trung tâm'
               : relationPlan
                 ? `Đang xem Cây Quan Hệ: ${relationPlan.personA.fullName} ↔ ${relationPlan.personB.fullName}`
                 : 'Phả đồ Vector toàn dòng họ · Mở nhánh theo nhu cầu, phân tích xưng hô & in khổ lớn'}
@@ -842,7 +840,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                     : 'Tìm & tô sáng thành viên trên phả đồ...'
               }
               aria-label="Tìm thành viên trên cây gia phả"
-              className="w-full min-h-[40px] pl-9 pr-8 rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] text-xs sm:text-sm text-stone-900 placeholder:text-stone-500 focus:bg-white focus:border-emerald-800 focus:outline-none transition-colors"
+              className="w-full min-h-[36px] pl-9 pr-8 rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] text-xs sm:text-sm text-stone-900 placeholder:text-stone-500 focus:bg-white focus:border-emerald-800 focus:outline-none transition-colors"
             />
             {memberSearch && (
               <button
@@ -978,7 +976,7 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
             data-testid="tree-controls-toggle"
             onClick={() => setControlsOpen((v) => !v)}
             aria-expanded={controlsOpen}
-            className={`shrink-0 min-h-[40px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+            className={`shrink-0 min-h-[36px] px-2.5 sm:px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               controlsOpen
                 ? 'bg-emerald-950 text-white border-emerald-950'
                 : 'bg-white text-stone-800 border-[#E7E2D8] hover:bg-[#FAF8F4]'
@@ -1172,14 +1170,69 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
             </div>
 
             {mode === 'v1' ? (
-              /* ---------- V1 CLEAN SECONDARY POPOVER (SECONDARY BRANCH FILTERS + THEME + PNG EXPORT) ---------- */
+              /* ---------- V1 ORGANIZED SETTINGS POPOVER (ALL DISPLAY & BRANCH TOGGLES IN ONE CALM PLACE) ---------- */
               <div className="pt-3 space-y-3 text-xs">
-                {/* Section 1: Secondary Branch Visibility */}
+                {/* Section 1: Card Style & Core Displays (Vợ/Chồng, Bên ngoại, Branches) */}
                 <div className="space-y-2">
                   <p className="text-[11px] font-semibold text-stone-500">
-                    1. Nhánh mở rộng trên sơ đồ
+                    1. Hiển thị &amp; Nhánh trên sơ đồ
                   </p>
+
+                  {/* 2-way Card Style Switch */}
+                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#FAF8F4] border border-[#E7E2D8]">
+                    <button
+                      type="button"
+                      data-testid="v1-drawer-compact-circle"
+                      onClick={() => {
+                        v1ManualCompactRef.current = true;
+                        setV1Compact(true);
+                      }}
+                      className={`h-7 px-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                        v1Compact
+                          ? 'bg-emerald-950 text-white shadow-2xs'
+                          : 'text-stone-700 hover:bg-white'
+                      }`}
+                    >
+                      Icon tròn gọn
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="v1-drawer-compact-full"
+                      onClick={() => {
+                        v1ManualCompactRef.current = true;
+                        setV1Compact(false);
+                      }}
+                      className={`h-7 px-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                        !v1Compact
+                          ? 'bg-emerald-950 text-white shadow-2xs'
+                          : 'text-stone-700 hover:bg-white'
+                      }`}
+                    >
+                      Thẻ đầy đủ
+                    </button>
+                  </div>
+
                   <div className="divide-y divide-[#F0ECE2] rounded-xl border border-[#EAE4D8] bg-[#FCFBF8] px-2.5">
+                    <label className="flex items-center justify-between py-2 cursor-pointer">
+                      <span className="font-medium text-stone-800">Hiện Vợ / Chồng (Dâu · Rể)</span>
+                      <input
+                        type="checkbox"
+                        checked={v1ShowSpouses}
+                        onChange={(e) => setV1ShowSpouses(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-emerald-900 rounded"
+                      />
+                    </label>
+                    {hasMaternalBranchDataV1 && (
+                      <label className="flex items-center justify-between py-2 cursor-pointer">
+                        <span className="font-medium text-stone-800">Hiện Bên ngoại (Ông Bà ngoại)</span>
+                        <input
+                          type="checkbox"
+                          checked={v1ShowMaternalSide}
+                          onChange={(e) => setV1ShowMaternalSide(e.target.checked)}
+                          className="w-3.5 h-3.5 accent-emerald-900 rounded"
+                        />
+                      </label>
+                    )}
                     {siblingsCountV1 > 0 && (
                       <label className="flex items-center justify-between py-2 cursor-pointer">
                         <span className="font-medium text-stone-800">
@@ -1237,14 +1290,6 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
                         />
                       </label>
                     )}
-                    {siblingsCountV1 === 0 &&
-                      paternalAuCountV1 === 0 &&
-                      maternalAuCountV1 === 0 &&
-                      totalGrandchildrenV1 === 0 && (
-                        <p className="py-2 text-[11px] text-stone-500">
-                          Chưa có thêm nhánh phụ quanh thành viên này.
-                        </p>
-                      )}
                   </div>
                 </div>
 
@@ -1611,209 +1656,57 @@ export const PedigreeTreeView: React.FC<PedigreeTreeViewProps> = ({
         </div>
       )}
 
-      {/* ==================== MODE V1: CÂY 5 ĐỜI NỘI – NGOẠI (VECTOR SVG SẮC NÉT) ==================== */}
+      {/* ==================== MODE V1: CÂY 5 ĐỜI NỘI – NGOẠI (FULL-SPACE CANVAS — ZERO EXTRA TOOLBAR BOX!) ==================== */}
       {mode === 'v1' && (
-        <div className="space-y-2">
-          {/* CHOICE 2A: CALM SINGLE-TONE, ZERO-OVERFLOW QUICK BAR + INTEGRATED ANCESTOR TRAIL */}
-          <div className="bg-white rounded-xl border border-[#E7E2D8] px-2.5 sm:px-3 py-1.5 sm:py-2 space-y-1.5">
-            {/* Row A: Minimal Core Controls — 1 unified calm color family, fits cleanly on 375px mobile! */}
-            <div className="flex items-center justify-between gap-1.5 min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
-                {/* Mobile/Tablet 1-Tap Card Style Toggle (Icon tròn | Đầy đủ) */}
-                <div className="inline-flex lg:hidden items-center rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] p-0.5 shrink-0">
-                  <button
-                    type="button"
-                    data-testid="v1-mobile-compact-toggle"
-                    onClick={() => {
-                      v1ManualCompactRef.current = true;
-                      setV1Compact(true);
-                    }}
-                    className={`min-h-[30px] px-2 rounded-md text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                      v1Compact
-                        ? 'bg-emerald-950 text-white shadow-2xs'
-                        : 'text-stone-600'
-                    }`}
-                  >
-                    <CircleDot className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    <span>Icon tròn</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      v1ManualCompactRef.current = true;
-                      setV1Compact(false);
-                    }}
-                    className={`min-h-[30px] px-2 rounded-md text-[11.5px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                      !v1Compact
-                        ? 'bg-emerald-950 text-white shadow-2xs'
-                        : 'text-stone-600'
-                    }`}
-                  >
-                    Thẻ đầy đủ
-                  </button>
-                </div>
-
-                {/* Unified 1-Tone Core Visibility Toggles (NO competing multi-color clutter!) */}
-                <button
-                  type="button"
-                  onClick={() => setV1ShowSpouses((v) => !v)}
-                  aria-pressed={v1ShowSpouses}
-                  className={`shrink-0 min-h-[32px] px-2.5 rounded-lg border text-[11.5px] sm:text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                    v1ShowSpouses
-                      ? 'bg-emerald-950 text-white border-emerald-950'
-                      : 'bg-white text-stone-600 border-[#E2DCD0] hover:bg-[#FAF8F4]'
-                  }`}
-                >
-                  Vợ/Chồng
-                </button>
-
-                {hasMaternalBranchDataV1 && (
-                  <button
-                    type="button"
-                    onClick={() => setV1ShowMaternalSide((v) => !v)}
-                    aria-pressed={v1ShowMaternalSide}
-                    title="Bật/tắt nhánh Ông Bà Ngoại & Cậu/Dì (vẫn giữ thẻ Mẹ)"
-                    className={`shrink-0 min-h-[32px] px-2.5 rounded-lg border text-[11.5px] sm:text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                      v1ShowMaternalSide
-                        ? 'bg-emerald-950 text-white border-emerald-950'
-                        : 'bg-white text-stone-600 border-[#E2DCD0] hover:bg-[#FAF8F4]'
-                    }`}
-                  >
-                    Bên ngoại
-                  </button>
-                )}
-              </div>
-
-              {/* Right-aligned quiet desktop export & people count */}
-              <div className="hidden sm:flex items-center gap-2 shrink-0">
-                <span className="hidden md:inline text-[11px] text-stone-500 whitespace-nowrap tabular-nums">
-                  {tree5Layout.stats.totalPeople} thành viên
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void tree5CanvasRef.current?.exportPng()}
-                  title="Lưu ảnh Cây 5 đời sắc nét (PNG) để gửi Zalo"
-                  className="min-h-[32px] px-2.5 rounded-lg border border-[#E2DCD0] bg-[#FAF8F4] hover:bg-stone-200/60 text-xs font-semibold text-stone-800 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
-                  <span>Lưu ảnh 5 đời</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Row B: Integrated Navigation (← · ↑ Cha · Về gốc) + Slim Clickable Ancestor Trail */}
-            {(v1Breadcrumb.length > 0 ||
-              hasV1Parent ||
-              v1History.length > 0 ||
-              (v1HomeFocusIdRef.current && focusId !== v1HomeFocusIdRef.current)) && (
-              <div className="pt-1.5 border-t border-[#F2EFE8] flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar text-[11px]">
-                {/* Compact 1-tone navigation actions */}
-                {v1History.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleGoBackV1}
-                    title="Quay lại thành viên trước đó"
-                    aria-label="Quay lại"
-                    className="shrink-0 h-6 px-1.5 rounded-md border border-[#E2DCD0] bg-[#FAF8F4] hover:bg-stone-200/60 text-stone-700 font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <ArrowLeft className="w-3 h-3" aria-hidden="true" />
-                    <span className="hidden sm:inline">Quay lại</span>
-                  </button>
-                )}
-
-                {hasV1Parent && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const pid = tree5.father?.id ?? tree5.mother?.id;
-                      if (pid) navigateFocusV1(pid, true);
-                    }}
-                    title="Chuyển trung tâm lên thế hệ Cha/Mẹ"
-                    className="shrink-0 h-6 px-2 rounded-md border border-[#E2DCD0] bg-[#FAF8F4] hover:bg-stone-200/60 text-emerald-950 font-semibold inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap transition-colors"
-                  >
-                    <ArrowUp className="w-3 h-3" aria-hidden="true" />
-                    <span>Lên Cha</span>
-                  </button>
-                )}
-
-                {v1HomeFocusIdRef.current && focusId !== v1HomeFocusIdRef.current && (
-                  <button
-                    type="button"
-                    onClick={() => navigateFocusV1(v1HomeFocusIdRef.current, true)}
-                    title="Quay về người trung tâm ban đầu"
-                    className="shrink-0 h-6 px-2 rounded-md border border-[#E2DCD0] bg-white hover:bg-[#FAF8F4] text-stone-700 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
-                  >
-                    <Home className="w-3 h-3 text-emerald-900" aria-hidden="true" />
-                    <span>Về gốc</span>
-                  </button>
-                )}
-
-                {v1Breadcrumb.length > 0 && (
-                  <>
-                    <div className="h-3.5 w-px bg-[#E5DFD3] shrink-0 mx-0.5" aria-hidden="true" />
-                    <div className="flex items-center gap-1 text-stone-500 min-w-0">
-                      {v1Breadcrumb.map((anc) => (
-                        <React.Fragment key={anc.id}>
-                          <button
-                            type="button"
-                            onClick={() => navigateFocusV1(anc.id, true)}
-                            className="hover:text-emerald-900 hover:underline font-medium truncate max-w-[92px] sm:max-w-[145px] cursor-pointer shrink-0"
-                          >
-                            {getCompactShortName(anc.fullName)}
-                          </button>
-                          <ChevronRight
-                            className="w-3 h-3 text-stone-400 shrink-0"
-                            aria-hidden="true"
-                          />
-                        </React.Fragment>
-                      ))}
-                      <span className="font-bold text-emerald-950 truncate shrink-0">
-                        {tree5.focus.fullName}
-                      </span>
-                      {lineageMap[tree5.focus.id]?.doi && (
-                        <span className="text-stone-400 font-medium shrink-0">
-                          · Đời {lineageMap[tree5.focus.id].doi}
-                        </span>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-
-          <Tree5VectorCanvas
-            ref={tree5CanvasRef}
-            layout={tree5Layout}
-            focusMember={tree5.focus}
-            lineageMap={lineageMap}
-            theme={prefs.theme}
-            compact={v1Compact}
-            isMobile={isMobile}
-            selectedMemberId={selectedV1MemberId}
-            onSelectMember={setSelectedV1MemberId}
-            onToggleChip={handleToggleV1Chip}
-            onOpenQuickProfile={onSelectProfile}
-            onSetAsFocus={(memberId) => navigateFocusV1(memberId, true)}
-            onJumpToV2WithMember={handleJumpToV2WithMember}
-            onCompareWithMember={(memberId) => {
-              if (memberId !== focusId) {
-                userManuallySwitchedModeRef.current = true;
-                setMode('v2');
-                setCompareBarOpen(true);
-                activateRelationSubtree(focusId, memberId);
-              } else if (onOpenKinshipWith) {
-                onOpenKinshipWith(memberId);
-              }
-            }}
-            onToggleTheme={() =>
-              setPrefs((p) => ({
-                ...p,
-                theme: p.theme === 'classic-gold' ? 'light' : 'classic-gold',
-              }))
+        <Tree5VectorCanvas
+          ref={tree5CanvasRef}
+          layout={tree5Layout}
+          focusMember={tree5.focus}
+          lineageMap={lineageMap}
+          theme={prefs.theme}
+          compact={v1Compact}
+          isMobile={isMobile}
+          selectedMemberId={selectedV1MemberId}
+          onSelectMember={setSelectedV1MemberId}
+          onToggleChip={handleToggleV1Chip}
+          onOpenQuickProfile={onSelectProfile}
+          onSetAsFocus={(memberId) => navigateFocusV1(memberId, true)}
+          onJumpToV2WithMember={handleJumpToV2WithMember}
+          onToggleTheme={() =>
+            setPrefs((p) => ({
+              ...p,
+              theme: p.theme === 'classic-gold' ? 'light' : 'classic-gold',
+            }))
+          }
+          onToggleCompact={() => {
+            v1ManualCompactRef.current = true;
+            setV1Compact((v) => !v);
+          }}
+          canGoUpParent={hasV1Parent}
+          onGoUpParent={() => {
+            const pid = tree5.father?.id ?? tree5.mother?.id;
+            if (pid) navigateFocusV1(pid, true);
+          }}
+          canGoBack={v1History.length > 0}
+          onGoBack={handleGoBackV1}
+          canGoHome={Boolean(v1HomeFocusIdRef.current && focusId !== v1HomeFocusIdRef.current)}
+          onGoHome={() => {
+            if (v1HomeFocusIdRef.current) {
+              navigateFocusV1(v1HomeFocusIdRef.current, true);
             }
-          />
-        </div>
+          }}
+          breadcrumb={v1Breadcrumb.map((anc) => ({
+            id: anc.id,
+            shortName: getCompactShortName(anc.fullName),
+          }))}
+          focusDoi={
+            lineageMap[tree5.focus.id]?.isBloodDinhXuan
+              ? lineageMap[tree5.focus.id]?.doi
+              : lineageMap[tree5.focus.id]?.isMaternalDinhXuan
+                ? lineageMap[tree5.focus.id]?.maternalDoi
+                : lineageMap[tree5.focus.id]?.doi ?? null
+          }
+        />
       )}
 
       {/* ==================== MODE V2 / V3: PHẢ ĐỒ TOÀN HỌ (VECTOR SVG SẮC NÉT + MOBILE DRILL-DOWN) ==================== */}

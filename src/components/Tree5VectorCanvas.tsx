@@ -7,17 +7,21 @@ import React, {
   useState,
 } from 'react';
 import {
-  ArrowLeftRight,
+  ArrowLeft,
+  ArrowUp,
+  ChevronRight,
+  CircleDot,
   Crosshair,
   Download,
   Eye,
   GitBranch,
+  Home,
+  LayoutGrid,
   Maximize2,
   Minimize2,
   Moon,
   Sun,
   UserCheck,
-  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -32,7 +36,6 @@ import type {
   Tree5PersonSlot,
   Tree5UnitNode,
 } from '../utils/tree5Layout';
-import { MemberAvatar } from './MemberAvatar';
 
 export interface Tree5VectorCanvasHandle {
   fitToViewport: () => void;
@@ -53,8 +56,16 @@ interface Tree5VectorCanvasProps {
   onOpenQuickProfile: (memberId: string) => void;
   onSetAsFocus: (memberId: string) => void;
   onJumpToV2WithMember: (memberId: string) => void;
-  onCompareWithMember?: (memberId: string) => void;
   onToggleTheme: () => void;
+  onToggleCompact: () => void;
+  canGoUpParent?: boolean;
+  onGoUpParent?: () => void;
+  canGoBack?: boolean;
+  onGoBack?: () => void;
+  canGoHome?: boolean;
+  onGoHome?: () => void;
+  breadcrumb?: Array<{ id: string; shortName: string }>;
+  focusDoi?: number | null;
 }
 
 const MIN_ZOOM = 0.34;
@@ -195,8 +206,16 @@ export const Tree5VectorCanvas = React.forwardRef<
       onOpenQuickProfile,
       onSetAsFocus,
       onJumpToV2WithMember,
-      onCompareWithMember,
       onToggleTheme,
+      onToggleCompact,
+      canGoUpParent = false,
+      onGoUpParent,
+      canGoBack = false,
+      onGoBack,
+      canGoHome = false,
+      onGoHome,
+      breadcrumb = [],
+      focusDoi,
     },
     ref
   ) => {
@@ -682,7 +701,7 @@ export const Tree5VectorCanvas = React.forwardRef<
       return new Set(list);
     }, [layout.selectionUnitIds, selectedEntry]);
 
-    // Gently ensure tapped member + anchored floating callout fit cleanly inside viewport
+    // Gently ensure tapped member + slim 42px action pill fit cleanly inside viewport
     const handleTapMember = useCallback(
       (memberId: string) => {
         if (selectedMemberId === memberId) {
@@ -698,23 +717,19 @@ export const Tree5VectorCanvas = React.forwardRef<
         const slotScreenTop = h / 2 + (slot.y - cur.cy) * cur.zoom;
         const slotScreenBottom = h / 2 + (slot.y + slot.h - cur.cy) * cur.zoom;
         const slotScreenCx = w / 2 + (slot.x + slot.w / 2 - cur.cx) * cur.zoom;
-        const neededH = 136;
+        const neededH = 74;
 
         let nextCx = cur.cx;
         let nextCy = cur.cy;
-        // If card sits too close to top & bottom simultaneously or clipped off-screen, gently nudge into view
-        if (slotScreenTop < 26) {
+        if (slotScreenTop < 38) {
           nextCy -= (neededH - slotScreenTop) / cur.zoom;
-        } else if (slotScreenBottom > h - 26) {
+        } else if (slotScreenBottom > h - 30) {
           nextCy += (slotScreenBottom - (h - neededH)) / cur.zoom;
-        } else if (slotScreenTop < neededH && h - slotScreenBottom < neededH) {
-          // Centered vertical nudge so callout fits above cleanly
-          nextCy -= (neededH + 14 - slotScreenTop) / cur.zoom;
         }
-        if (slotScreenCx < 48) {
-          nextCx -= (72 - slotScreenCx) / cur.zoom;
-        } else if (slotScreenCx > w - 48) {
-          nextCx += (slotScreenCx - (w - 72)) / cur.zoom;
+        if (slotScreenCx < 56) {
+          nextCx -= (84 - slotScreenCx) / cur.zoom;
+        } else if (slotScreenCx > w - 56) {
+          nextCx += (slotScreenCx - (w - 84)) / cur.zoom;
         }
         if (Math.abs(nextCx - cur.cx) > 1 || Math.abs(nextCy - cur.cy) > 1) {
           setCamera({ cx: nextCx, cy: nextCy, zoom: cur.zoom });
@@ -723,22 +738,24 @@ export const Tree5VectorCanvas = React.forwardRef<
       [layout.memberToSlot, onSelectMember, selectedMemberId]
     );
 
-    // Compute exact anchored floating callout geometry right next to the tapped card (Choice 1A!)
+    // Ultra-slim anchored floating action pill right above/below the tapped member (Choice 1A!)
     const calloutBox = useMemo(() => {
       if (!selectedEntry) return null;
       const slot = selectedEntry.slot;
+      const isFocusPick = slot.member.id === focusMember.id;
       const w = viewportSize.w;
       const h = viewportSize.h;
-      const boxW = isMobile ? Math.min(286, w - 16) : 308;
-      const boxH = 114;
-      const gap = 11;
+      const boxW = Math.min(isFocusPick ? 196 : 232, w - 16);
+      const boxH = 44;
+      const gap = 10;
 
       const slotCx = w / 2 + (slot.x + slot.w / 2 - camera.cx) * camera.zoom;
       const slotTop = h / 2 + (slot.y - camera.cy) * camera.zoom;
       const slotBottom = h / 2 + (slot.y + slot.h - camera.cy) * camera.zoom;
 
-      const canPlaceAbove = slotTop >= boxH + gap + 8;
-      const canPlaceBelow = slotBottom + gap + boxH + 8 <= h;
+      const topSafe = breadcrumb.length > 0 ? 44 : 10;
+      const canPlaceAbove = slotTop >= boxH + gap + topSafe;
+      const canPlaceBelow = slotBottom + gap + boxH + 10 <= h;
 
       let placement: 'above' | 'below' = 'above';
       let top = slotTop - boxH - gap;
@@ -751,17 +768,26 @@ export const Tree5VectorCanvas = React.forwardRef<
         top = slotBottom + gap;
       } else if (slotTop > h - slotBottom) {
         placement = 'above';
-        top = Math.max(8, slotTop - boxH - gap);
+        top = Math.max(topSafe, slotTop - boxH - gap);
       } else {
         placement = 'below';
-        top = Math.min(h - boxH - 8, slotBottom + gap);
+        top = Math.min(h - boxH - 10, slotBottom + gap);
       }
 
       const left = Math.max(8, Math.min(w - boxW - 8, slotCx - boxW / 2));
       const arrowX = Math.max(18, Math.min(boxW - 18, slotCx - left));
 
       return { left, top, width: boxW, placement, arrowX };
-    }, [camera.cx, camera.cy, camera.zoom, isMobile, selectedEntry, viewportSize.h, viewportSize.w]);
+    }, [
+      breadcrumb.length,
+      camera.cx,
+      camera.cy,
+      camera.zoom,
+      focusMember.id,
+      selectedEntry,
+      viewportSize.h,
+      viewportSize.w,
+    ]);
 
     const getEdgeColor = (edge: Tree5Edge): string => {
       if (edge.isHighlight || edge.kind === 'focus_spine') return palette.edgeFocusSpine;
@@ -1809,8 +1835,8 @@ export const Tree5VectorCanvas = React.forwardRef<
             isFullscreen
               ? 'h-screen'
               : isMobile
-                ? 'h-[calc(100dvh-278px)] min-h-[370px] max-h-[560px]'
-                : 'h-[68vh] min-h-[500px] max-h-[740px]'
+                ? 'h-[calc(100dvh-286px)] min-h-[410px] max-h-[650px]'
+                : 'h-[72vh] min-h-[520px] max-h-[780px]'
           } ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
         >
           <svg
@@ -2060,11 +2086,121 @@ export const Tree5VectorCanvas = React.forwardRef<
             <g>{layout.chips.map((chip) => renderBranchChip(chip))}</g>
           </svg>
 
-          {/* RIGHT-EDGE VIEWPORT HUD */}
+          {/* TOP-LEFT FLOATING ANCESTOR TRAIL (ZERO EXTRA BOX HEIGHT!) */}
           <div
             data-hud-control="true"
-            className="absolute right-2.5 sm:right-3.5 top-2.5 sm:top-3.5 z-20 flex flex-col gap-1.5"
+            className={`absolute left-2.5 sm:left-3 top-2.5 sm:top-3 z-20 max-w-[calc(100%-56px)] flex items-center gap-1 px-2.5 py-1 rounded-xl border backdrop-blur-md shadow-xs overflow-x-auto no-scrollbar text-[11px] ${palette.hudSurface}`}
           >
+            {breadcrumb.map((anc) => (
+              <React.Fragment key={anc.id}>
+                <button
+                  type="button"
+                  onClick={() => onSetAsFocus(anc.id)}
+                  className={`font-medium hover:underline truncate max-w-[82px] sm:max-w-[130px] cursor-pointer shrink-0 ${
+                    isGold ? 'text-[#CBB897] hover:text-[#F5C76B]' : 'text-stone-500 hover:text-emerald-900'
+                  }`}
+                >
+                  {anc.shortName}
+                </button>
+                <ChevronRight
+                  className="w-3 h-3 opacity-45 shrink-0"
+                  aria-hidden="true"
+                />
+              </React.Fragment>
+            ))}
+            <span
+              className={`font-bold truncate shrink-0 ${
+                isGold ? 'text-[#F5C76B]' : 'text-emerald-950'
+              }`}
+            >
+              {isMobile ? getShortName(focusMember.fullName) : focusMember.fullName}
+            </span>
+            {focusDoi && (
+              <span className="opacity-65 font-medium shrink-0 tabular-nums">
+                · Đ{focusDoi}
+              </span>
+            )}
+          </div>
+
+          {/* RIGHT-EDGE ICON-ONLY FLOATING HUD (NAVIGATION + VIEW STYLE + UTILITY) */}
+          <div
+            data-hud-control="true"
+            className="absolute right-2.5 sm:right-3 top-2.5 sm:top-3 z-20 flex flex-col gap-1.5"
+          >
+            {/* Stack 1: Icon-only Navigation & Card Style (↑ Lên Cha · ← Quay lại · ⌂ Về gốc · ◎/▭ Kiểu thẻ) */}
+            <div
+              className={`flex flex-col rounded-xl border backdrop-blur-md shadow-sm overflow-hidden ${palette.hudSurface}`}
+            >
+              <button
+                type="button"
+                data-testid="v1-hud-compact-toggle"
+                onClick={onToggleCompact}
+                title={
+                  compact
+                    ? 'Đang ở chế độ Icon tròn — bấm để xem Thẻ đầy đủ'
+                    : 'Đang ở chế độ Thẻ đầy đủ — bấm để xem Icon tròn'
+                }
+                aria-label={compact ? 'Chuyển sang Thẻ đầy đủ' : 'Chuyển sang Icon tròn'}
+                className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
+              >
+                {compact ? (
+                  <LayoutGrid className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <CircleDot className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+
+              {canGoUpParent && onGoUpParent && (
+                <>
+                  <div className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`} />
+                  <button
+                    type="button"
+                    onClick={onGoUpParent}
+                    title="Lên đời Cha / Mẹ"
+                    aria-label="Lên đời Cha / Mẹ"
+                    className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${
+                      isGold ? 'text-[#F5C76B]' : 'text-emerald-900'
+                    } ${palette.hudButtonHover}`}
+                  >
+                    <ArrowUp className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </>
+              )}
+
+              {canGoBack && onGoBack && (
+                <>
+                  <div className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`} />
+                  <button
+                    type="button"
+                    onClick={onGoBack}
+                    title="Quay lại thành viên trước"
+                    aria-label="Quay lại thành viên trước"
+                    className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
+                  >
+                    <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </>
+              )}
+
+              {canGoHome && onGoHome && (
+                <>
+                  <div className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`} />
+                  <button
+                    type="button"
+                    onClick={onGoHome}
+                    title="Về người trung tâm gốc"
+                    aria-label="Về người trung tâm gốc"
+                    className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${
+                      isGold ? 'text-[#F5C76B]' : 'text-emerald-900'
+                    } ${palette.hudButtonHover}`}
+                  >
+                    <Home className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Stack 2: Theme, Export PNG & Viewport Camera */}
             <div
               className={`flex flex-col rounded-xl border backdrop-blur-md shadow-sm overflow-hidden ${palette.hudSurface}`}
             >
@@ -2077,7 +2213,7 @@ export const Tree5VectorCanvas = React.forwardRef<
                     : 'Chuyển sang giao diện Cổ điển vàng đồng'
                 }
                 aria-label="Đổi chủ đề Sáng / Cổ điển"
-                className={`min-w-[38px] min-h-[38px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
+                className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
               >
                 {isGold ? (
                   <Sun className="w-4 h-4 text-[#F5C76B]" aria-hidden="true" />
@@ -2092,75 +2228,66 @@ export const Tree5VectorCanvas = React.forwardRef<
                 onClick={() => void handleExportPng()}
                 title="Lưu ảnh Cây 5 đời (PNG sắc nét để gửi Zalo)"
                 aria-label="Lưu ảnh Cây 5 đời (PNG)"
-                className={`min-w-[38px] min-h-[38px] flex items-center justify-center cursor-pointer transition-colors disabled:opacity-50 ${palette.hudButtonHover}`}
+                className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors disabled:opacity-50 ${palette.hudButtonHover}`}
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
               </button>
-            </div>
 
-            <div
-              className={`flex flex-col rounded-xl border backdrop-blur-md shadow-sm overflow-hidden ${palette.hudSurface}`}
-            >
               {!isMobile && (
                 <>
+                  <div className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`} />
                   <button
                     type="button"
                     onClick={() => zoomBy(1.18)}
                     title="Phóng to"
                     aria-label="Phóng to"
-                    className={`min-w-[38px] min-h-[38px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
+                    className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
                   >
                     <ZoomIn className="w-4 h-4" aria-hidden="true" />
                   </button>
-                  <div
-                    className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`}
-                  />
+                  <div className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`} />
                   <button
                     type="button"
                     onClick={() => zoomBy(1 / 1.18)}
                     title="Thu nhỏ"
                     aria-label="Thu nhỏ"
-                    className={`min-w-[38px] min-h-[38px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
+                    className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
                   >
                     <ZoomOut className="w-4 h-4" aria-hidden="true" />
                   </button>
-                  <div
-                    className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`}
-                  />
                 </>
               )}
+
+              <div className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`} />
               <button
                 type="button"
                 onClick={() => fitToViewport(false)}
                 title="Thu gọn vừa khung hình"
                 aria-label="Thu gọn vừa khung hình"
-                className={`min-w-[38px] min-h-[38px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
+                className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
               >
                 <Maximize2 className="w-4 h-4" aria-hidden="true" />
               </button>
-              <div
-                className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`}
-              />
+              <div className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`} />
               <button
                 type="button"
                 onClick={() => centerOnFocus()}
                 title="Căn giữa người trung tâm"
                 aria-label="Căn giữa người trung tâm"
-                className={`min-w-[38px] min-h-[38px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
+                className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
               >
                 <Crosshair className="w-4 h-4" aria-hidden="true" />
               </button>
+
               {!isMobile && (
                 <>
-                  <div
-                    className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`}
-                  />
+                  <div className={`h-px ${isGold ? 'bg-[#3C2F1F]' : 'bg-[#EAE4D8]'}`} />
                   <button
                     type="button"
                     onClick={toggleFullscreen}
                     title={isFullscreen ? 'Thoát toàn màn hình' : 'Xem toàn màn hình'}
                     aria-label="Toàn màn hình"
-                    className={`min-w-[38px] min-h-[38px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
+                    className={`w-[36px] h-[36px] flex items-center justify-center cursor-pointer transition-colors ${palette.hudButtonHover}`}
                   >
                     {isFullscreen ? (
                       <Minimize2 className="w-4 h-4" aria-hidden="true" />
@@ -2178,7 +2305,7 @@ export const Tree5VectorCanvas = React.forwardRef<
             <div
               data-hud-control="true"
               role="status"
-              className={`absolute left-1/2 -translate-x-1/2 top-3 z-40 px-3.5 py-1.5 rounded-full border shadow-md backdrop-blur-md text-xs font-semibold whitespace-nowrap ${
+              className={`absolute left-1/2 -translate-x-1/2 top-12 z-40 px-3.5 py-1.5 rounded-full border shadow-md backdrop-blur-md text-xs font-semibold whitespace-nowrap ${
                 isGold
                   ? 'bg-[#261E14]/95 border-[#6E552E] text-[#F5C76B]'
                   : 'bg-emerald-950/95 border-emerald-800 text-white'
@@ -2239,7 +2366,7 @@ export const Tree5VectorCanvas = React.forwardRef<
             )}
           </div>
 
-          {/* CHOICE 1A: ANCHORED FLOATING CALLOUT POPOVER RIGHT BESIDE THE TAPPED MEMBER */}
+          {/* CHOICE 1A: ULTRA-SLIM ANCHORED FLOATING ACTION PILL (ZERO REPEATED INFO, ZERO OVERFLOW!) */}
           {selectedEntry && calloutBox && (
             <div
               data-hud-control="true"
@@ -2249,7 +2376,7 @@ export const Tree5VectorCanvas = React.forwardRef<
                 top: `${Math.round(calloutBox.top)}px`,
                 width: `${Math.round(calloutBox.width)}px`,
               }}
-              className={`absolute z-30 rounded-2xl border p-2.5 sm:p-3 shadow-xl backdrop-blur-md transition-[left,top] duration-150 ${
+              className={`absolute z-30 rounded-full border p-1 shadow-xl backdrop-blur-md transition-[left,top] duration-150 ${
                 isGold
                   ? 'bg-[#1D1711]/97 border-[#634C2C] text-[#F7F0E3]'
                   : 'bg-white/98 border-[#D7CFC0] text-stone-900'
@@ -2258,11 +2385,11 @@ export const Tree5VectorCanvas = React.forwardRef<
               {/* Directional Caret Arrow pointing directly to the tapped member */}
               <div
                 aria-hidden="true"
-                style={{ left: `${Math.round(calloutBox.arrowX - 6)}px` }}
-                className={`absolute w-3 h-3 rotate-45 ${
+                style={{ left: `${Math.round(calloutBox.arrowX - 5)}px` }}
+                className={`absolute w-2.5 h-2.5 rotate-45 ${
                   calloutBox.placement === 'above'
-                    ? '-bottom-[6.5px] border-r border-b'
-                    : '-top-[6.5px] border-l border-t'
+                    ? '-bottom-[5.5px] border-r border-b'
+                    : '-top-[5.5px] border-l border-t'
                 } ${
                   isGold
                     ? 'bg-[#1D1711] border-[#634C2C]'
@@ -2270,82 +2397,8 @@ export const Tree5VectorCanvas = React.forwardRef<
                 }`}
               />
 
-              {/* Compact Identity Row */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <MemberAvatar member={selectedEntry.slot.member} size="sm" />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={`text-[10.5px] font-bold leading-tight shrink-0 ${
-                          selectedEntry.slot.isSpouse
-                            ? isGold
-                              ? 'text-[#F5C76B]'
-                              : 'text-amber-800'
-                            : selectedEntry.slot.side === 'maternal'
-                              ? isGold
-                                ? 'text-[#EC9D63]'
-                                : 'text-amber-700'
-                              : isGold
-                                ? 'text-[#E7C271]'
-                                : 'text-emerald-800'
-                        }`}
-                      >
-                        {selectedEntry.slot.roleLabel}
-                      </span>
-                      {formatGenerationTag(
-                        selectedEntry.slot.member,
-                        lineageMap[selectedEntry.slot.member.id],
-                        selectedEntry.slot
-                      ) && (
-                        <span
-                          className={`text-[10.5px] font-medium truncate ${
-                            isGold ? 'text-[#C2B094]' : 'text-stone-500'
-                          }`}
-                        >
-                          ·{' '}
-                          {formatGenerationTag(
-                            selectedEntry.slot.member,
-                            lineageMap[selectedEntry.slot.member.id],
-                            selectedEntry.slot
-                          )}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[13px] font-bold leading-snug truncate">
-                      {selectedEntry.slot.member.fullName}
-                    </p>
-                    {formatLifeRich(selectedEntry.slot.member) && (
-                      <p
-                        className={`text-[11px] leading-tight truncate ${
-                          isGold ? 'text-[#B5A184]' : 'text-stone-500'
-                        }`}
-                      >
-                        {[
-                          formatLifeRich(selectedEntry.slot.member),
-                          cleanLocationLabel(
-                            selectedEntry.slot.member.province ||
-                              selectedEntry.slot.member.hometown
-                          ),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onSelectMember(null)}
-                  aria-label="Đóng bảng chọn"
-                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer transition-colors ${palette.hudButtonHover}`}
-                >
-                  <X className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              </div>
-
-              {/* Crisp Single-Zone Action Row (Always 100% visible right beside the tapped card!) */}
-              <div className="mt-2.5 flex items-center gap-1.5">
+              {/* Single Ultra-Clean Action Row — Fits comfortably inside pill with ZERO overflow! */}
+              <div className="relative flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -2353,7 +2406,7 @@ export const Tree5VectorCanvas = React.forwardRef<
                     onSelectMember(null);
                     onOpenQuickProfile(id);
                   }}
-                  className={`flex-1 min-h-[34px] px-2.5 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                  className={`flex-1 h-[34px] px-2.5 rounded-full text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
                     isGold
                       ? 'bg-[#F2C15A] text-[#1A130B] hover:bg-[#F7CE76]'
                       : 'bg-emerald-950 text-white hover:bg-emerald-900'
@@ -2364,22 +2417,42 @@ export const Tree5VectorCanvas = React.forwardRef<
                 </button>
 
                 {selectedEntry.slot.member.id !== focusMember.id ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const id = selectedEntry.slot.member.id;
-                      onSelectMember(null);
-                      onSetAsFocus(id);
-                    }}
-                    className={`flex-1 min-h-[34px] px-2.5 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap ${
-                      isGold
-                        ? 'bg-[#2A2116] border-[#5E4A2D] text-[#F5EDE0] hover:bg-[#382C1D]'
-                        : 'bg-[#FAF8F4] border-[#DCD4C5] text-stone-800 hover:bg-stone-100'
-                    }`}
-                  >
-                    <UserCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>Trung tâm</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = selectedEntry.slot.member.id;
+                        onSelectMember(null);
+                        onSetAsFocus(id);
+                      }}
+                      className={`flex-1 h-[34px] px-2.5 rounded-full text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap ${
+                        isGold
+                          ? 'bg-[#2A2116] border-[#5E4A2D] text-[#F5EDE0] hover:bg-[#382C1D]'
+                          : 'bg-[#FAF8F4] border-[#DCD4C5] text-stone-800 hover:bg-stone-100'
+                      }`}
+                    >
+                      <UserCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Trung tâm</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = selectedEntry.slot.member.id;
+                        onSelectMember(null);
+                        onJumpToV2WithMember(id);
+                      }}
+                      title="Mở vị trí này trên Phả đồ toàn họ"
+                      aria-label="Mở trên Phả đồ toàn họ"
+                      className={`w-[34px] h-[34px] rounded-full border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                        isGold
+                          ? 'bg-[#221B12] border-[#4A3B26] text-[#E7C271] hover:bg-[#2F2519]'
+                          : 'bg-white border-[#E2DCD0] text-stone-700 hover:bg-stone-50'
+                      }`}
+                    >
+                      <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </>
                 ) : (
                   <button
                     type="button"
@@ -2388,7 +2461,7 @@ export const Tree5VectorCanvas = React.forwardRef<
                       onSelectMember(null);
                       onJumpToV2WithMember(id);
                     }}
-                    className={`flex-1 min-h-[34px] px-2.5 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap ${
+                    className={`flex-1 h-[34px] px-2.5 rounded-full text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap ${
                       isGold
                         ? 'bg-[#2A2116] border-[#5E4A2D] text-[#F5C76B] hover:bg-[#382C1D]'
                         : 'bg-[#FAF8F4] border-[#DCD4C5] text-emerald-950 hover:bg-stone-100'
@@ -2396,47 +2469,6 @@ export const Tree5VectorCanvas = React.forwardRef<
                   >
                     <GitBranch className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Phả đồ họ</span>
-                  </button>
-                )}
-
-                {onCompareWithMember && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const id = selectedEntry.slot.member.id;
-                      onSelectMember(null);
-                      onCompareWithMember(id);
-                    }}
-                    title="Tra cứu cách xưng hô"
-                    aria-label="Tra xưng hô"
-                    className={`min-h-[34px] px-2.5 rounded-xl text-[11.5px] font-medium inline-flex items-center justify-center gap-1 border cursor-pointer transition-colors whitespace-nowrap ${
-                      isGold
-                        ? 'bg-[#221B12] border-[#4A3B26] text-[#F5EDE0] hover:bg-[#2F2519]'
-                        : 'bg-white border-[#E5DFD3] text-stone-700 hover:bg-stone-50'
-                    }`}
-                  >
-                    <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>Xưng hô</span>
-                  </button>
-                )}
-
-                {selectedEntry.slot.member.id !== focusMember.id && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const id = selectedEntry.slot.member.id;
-                      onSelectMember(null);
-                      onJumpToV2WithMember(id);
-                    }}
-                    title="Mở vị trí này trên Phả đồ toàn họ"
-                    aria-label="Mở trên Phả đồ toàn họ"
-                    className={`w-[34px] h-[34px] rounded-xl border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-                      isGold
-                        ? 'bg-[#221B12] border-[#4A3B26] text-[#E7C271] hover:bg-[#2F2519]'
-                        : 'bg-white border-[#E5DFD3] text-stone-700 hover:bg-stone-50'
-                    }`}
-                  >
-                    <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 )}
               </div>
