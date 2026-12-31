@@ -82,16 +82,25 @@ const FIRESTORE_HTTP_MEDIA_RE = /^(https?:\/\/|r2:\/\/|\/images\/).+/;
 const FIRESTORE_DATA_MEDIA_RE =
   /^data:image\/(webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/;
 
-function sanitizeFirestoreMediaUrl(
+export function sanitizeFirestoreMediaUrl(
   raw: string | undefined,
   mediaType: 'image' | 'video' | 'document' = 'image'
 ): string {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
   const normalized = normalizeMediaLinkInput(trimmed, mediaType).url.trim();
-  const safe = sanitizeImageOrMediaUrl(normalized).trim();
+  const safe = sanitizeImageOrMediaUrl(normalized, {
+    allowDataImage: mediaType === 'image',
+    allowR2: true,
+    allowLocalAsset: true,
+  }).trim();
   if (!safe) return '';
-  if (FIRESTORE_DATA_MEDIA_RE.test(safe) && safe.length >= 22 && safe.length <= 220000) {
+  if (
+    mediaType === 'image' &&
+    FIRESTORE_DATA_MEDIA_RE.test(safe) &&
+    safe.length >= 22 &&
+    safe.length <= 220000
+  ) {
     return safe;
   }
   if (FIRESTORE_HTTP_MEDIA_RE.test(safe) && safe.length <= 500) {
@@ -569,16 +578,12 @@ export async function fetchPublicTagAssignments(): Promise<TagAssignment[]> {
 export async function fetchPublicAlbums(options?: {
   includeMembers?: boolean;
   includeAll?: boolean;
+  ownMemberId?: string;
 }): Promise<Album[]> {
   const path = 'albums';
   try {
-    const q = options?.includeAll
-      ? query(collection(db, path), limit(200))
-      : options?.includeMembers
-        ? query(collection(db, path), where('visibility', 'in', ['public', 'members']), limit(200))
-        : query(collection(db, path), where('visibility', '==', 'public'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+    const byId = new Map<string, Album>();
+    const mapAlbum = (d: QueryDocumentSnapshot<DocumentData>): Album => {
       const data = d.data();
       return {
         id: String(data.id ?? d.id),
@@ -588,7 +593,35 @@ export async function fetchPublicAlbums(options?: {
         coverMediaId: data.coverMediaId ? String(data.coverMediaId) : undefined,
         visibility: parseMediaVis(data.visibility),
       };
-    });
+    };
+    const q = options?.includeAll
+      ? query(collection(db, path), limit(200))
+      : options?.includeMembers
+        ? query(collection(db, path), where('visibility', 'in', ['public', 'members']), limit(200))
+        : query(collection(db, path), where('visibility', '==', 'public'), limit(200));
+    const snap = await getDocs(q);
+    for (const d of snap.docs) {
+      const alb = mapAlbum(d);
+      byId.set(alb.id, alb);
+    }
+    if (!options?.includeAll && options?.includeMembers && options.ownMemberId) {
+      try {
+        const ownSnap = await getDocs(
+          query(
+            collection(db, path),
+            where('memberId', '==', sanitizeId(options.ownMemberId)),
+            limit(100)
+          )
+        );
+        for (const d of ownSnap.docs) {
+          const alb = mapAlbum(d);
+          byId.set(alb.id, alb);
+        }
+      } catch {
+        // Optional own private album query fallback
+      }
+    }
+    return [...byId.values()];
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -1022,13 +1055,19 @@ export async function saveMediaItemToFirestore(item: MediaItem, uid: string): Pr
     const existing = await getDoc(ref);
     const mType =
       item.mediaType === 'video' ? 'video' : item.mediaType === 'document' ? 'document' : 'image';
-    const cleanUrl = sanitizeFirestoreMediaUrl(item.url, mType) || clampString(item.url, LIMITS.photoUrlMax);
+    const cleanUrl = sanitizeFirestoreMediaUrl(item.url, mType);
+    if (!cleanUrl) {
+      throw new Error(
+        'Đường dẫn hoặc dữ liệu ảnh không hợp lệ (hoặc ảnh nén nội bộ vượt giới hạn 215 KB của Firestore).'
+      );
+    }
+    const cleanThumb = sanitizeFirestoreMediaUrl(item.thumbUrl, 'image');
     const payload: Record<string, unknown> = {
       ...(existing.exists() ? {} : { id }),
       memberId: clampString(item.memberId, LIMITS.idMax),
       albumId: clampString(item.albumId, LIMITS.idMax),
       url: cleanUrl,
-      thumbUrl: sanitizeFirestoreMediaUrl(item.thumbUrl, 'image'),
+      thumbUrl: cleanThumb || (mType === 'image' && cleanUrl.length <= 500 ? cleanUrl : ''),
       title: clampString(item.title, LIMITS.mediaTitleMax) || `Tư liệu ${id}`,
       caption: clampString(item.caption, LIMITS.mediaCaptionMax),
       photoType: clampString(item.photoType, 40),

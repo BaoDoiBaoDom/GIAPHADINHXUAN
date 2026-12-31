@@ -41,6 +41,7 @@ interface AdminTrashAuditPanelProps {
   auditLogs: AuditLogEntry[];
   retentionDays: number;
   isAdmin: boolean;
+  canManage?: boolean;
   onRestoreMember: (memberId: string) => Promise<void>;
   onPurgeMember: (memberId: string) => Promise<void>;
   onRestoreMedia: (mediaId: string) => Promise<void>;
@@ -75,6 +76,7 @@ export const AdminTrashAuditPanel: React.FC<AdminTrashAuditPanelProps> = ({
   auditLogs,
   retentionDays,
   isAdmin,
+  canManage = isAdmin,
   onRestoreMember,
   onPurgeMember,
   onRestoreMedia,
@@ -320,59 +322,67 @@ export const AdminTrashAuditPanel: React.FC<AdminTrashAuditPanelProps> = ({
                                 : `Còn ${entry.daysRemaining} ngày`}
                             </span>
 
-                            <button
-                              type="button"
-                              disabled={busyId === entry.item.id}
-                              onClick={async () => {
-                                setBusyId(entry.item.id);
-                                try {
-                                  await onRestoreMember(entry.item.id);
-                                  onNotify(`Đã khôi phục hồ sơ ${entry.item.fullName}.`);
-                                } finally {
-                                  setBusyId(null);
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
-                            >
-                              <ArchiveRestore className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Khôi phục</span>
-                            </button>
-
-                            {confirmPurgeKey === purgeKey ? (
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={busyId === entry.item.id}
-                                  onClick={async () => {
-                                    setBusyId(entry.item.id);
-                                    try {
-                                      await onPurgeMember(entry.item.id);
-                                      setConfirmPurgeKey(null);
-                                      onNotify(`Đã xóa vĩnh viễn hồ sơ ${entry.item.fullName}.`);
-                                    } finally {
-                                      setBusyId(null);
-                                    }
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-red-700 text-white text-xs font-medium hover:bg-red-800 cursor-pointer"
-                                >
-                                  Xóa hẳn
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmPurgeKey(null)}
-                                  className="px-2 py-1.5 rounded-lg border border-[#D8D1C4] text-xs text-stone-700 cursor-pointer"
-                                >
-                                  Hủy
-                                </button>
-                              </div>
-                            ) : (
+                            {canManage && (
                               <button
                                 type="button"
-                                onClick={() => setConfirmPurgeKey(purgeKey)}
-                                className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50 cursor-pointer"
+                                disabled={busyId === entry.item.id}
+                                onClick={async () => {
+                                  setBusyId(entry.item.id);
+                                  try {
+                                    await onRestoreMember(entry.item.id);
+                                    onNotify(`Đã khôi phục hồ sơ ${entry.item.fullName}.`);
+                                  } finally {
+                                    setBusyId(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
                               >
-                                Xóa vĩnh viễn
+                                <ArchiveRestore className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Khôi phục</span>
                               </button>
+                            )}
+
+                            {isAdmin ? (
+                              confirmPurgeKey === purgeKey ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={busyId === entry.item.id}
+                                    onClick={async () => {
+                                      setBusyId(entry.item.id);
+                                      try {
+                                        await onPurgeMember(entry.item.id);
+                                        setConfirmPurgeKey(null);
+                                        onNotify(`Đã xóa vĩnh viễn hồ sơ ${entry.item.fullName}.`);
+                                      } finally {
+                                        setBusyId(null);
+                                      }
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-red-700 text-white text-xs font-medium hover:bg-red-800 cursor-pointer"
+                                  >
+                                    Xóa hẳn
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmPurgeKey(null)}
+                                    className="px-2 py-1.5 rounded-lg border border-[#D8D1C4] text-xs text-stone-700 cursor-pointer"
+                                  >
+                                    Hủy
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmPurgeKey(purgeKey)}
+                                  className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50 cursor-pointer"
+                                >
+                                  Xóa vĩnh viễn
+                                </button>
+                              )
+                            ) : (
+                              <span className="px-2 py-1 rounded text-[11px] bg-stone-100 text-stone-500 border border-stone-200">
+                                Chỉ Admin xóa hẳn
+                              </span>
                             )}
                           </div>
                         </li>
@@ -415,58 +425,66 @@ export const AdminTrashAuditPanel: React.FC<AdminTrashAuditPanelProps> = ({
                                 ? 'Đã hết hạn'
                                 : `Còn ${entry.daysRemaining} ngày`}
                             </span>
-                            <button
-                              type="button"
-                              disabled={busyId === entry.item.id}
-                              onClick={async () => {
-                                setBusyId(entry.item.id);
-                                try {
-                                  await onRestoreMedia(entry.item.id);
-                                  onNotify(`Đã khôi phục tư liệu "${entry.item.title}".`);
-                                } finally {
-                                  setBusyId(null);
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
-                            >
-                              <ArchiveRestore className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Khôi phục</span>
-                            </button>
-
-                            {confirmPurgeKey === purgeKey ? (
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    setBusyId(entry.item.id);
-                                    try {
-                                      await onPurgeMedia(entry.item.id);
-                                      setConfirmPurgeKey(null);
-                                      onNotify(`Đã xóa vĩnh viễn tư liệu "${entry.item.title}".`);
-                                    } finally {
-                                      setBusyId(null);
-                                    }
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-red-700 text-white text-xs font-medium cursor-pointer"
-                                >
-                                  Xóa hẳn
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmPurgeKey(null)}
-                                  className="px-2 py-1.5 rounded-lg border border-[#D8D1C4] text-xs text-stone-700 cursor-pointer"
-                                >
-                                  Hủy
-                                </button>
-                              </div>
-                            ) : (
+                            {canManage && (
                               <button
                                 type="button"
-                                onClick={() => setConfirmPurgeKey(purgeKey)}
-                                className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50 cursor-pointer"
+                                disabled={busyId === entry.item.id}
+                                onClick={async () => {
+                                  setBusyId(entry.item.id);
+                                  try {
+                                    await onRestoreMedia(entry.item.id);
+                                    onNotify(`Đã khôi phục tư liệu "${entry.item.title}".`);
+                                  } finally {
+                                    setBusyId(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
                               >
-                                Xóa vĩnh viễn
+                                <ArchiveRestore className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Khôi phục</span>
                               </button>
+                            )}
+
+                            {isAdmin ? (
+                              confirmPurgeKey === purgeKey ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      setBusyId(entry.item.id);
+                                      try {
+                                        await onPurgeMedia(entry.item.id);
+                                        setConfirmPurgeKey(null);
+                                        onNotify(`Đã xóa vĩnh viễn tư liệu "${entry.item.title}".`);
+                                      } finally {
+                                        setBusyId(null);
+                                      }
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-red-700 text-white text-xs font-medium cursor-pointer"
+                                  >
+                                    Xóa hẳn
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmPurgeKey(null)}
+                                    className="px-2 py-1.5 rounded-lg border border-[#D8D1C4] text-xs text-stone-700 cursor-pointer"
+                                  >
+                                    Hủy
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmPurgeKey(purgeKey)}
+                                  className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50 cursor-pointer"
+                                >
+                                  Xóa vĩnh viễn
+                                </button>
+                              )
+                            ) : (
+                              <span className="px-2 py-1 rounded text-[11px] bg-stone-100 text-stone-500 border border-stone-200">
+                                Chỉ Admin xóa hẳn
+                              </span>
                             )}
                           </div>
                         </li>
@@ -577,7 +595,7 @@ export const AdminTrashAuditPanel: React.FC<AdminTrashAuditPanelProps> = ({
                             {isExpanded ? 'Ẩn thay đổi' : `Xem ${diffs.length} thay đổi`}
                           </button>
                         )}
-                        {canRollback && (
+                        {canManage && canRollback && (
                           <button
                             type="button"
                             disabled={busyId === entry.id}
@@ -826,12 +844,12 @@ export const AdminTrashAuditPanel: React.FC<AdminTrashAuditPanelProps> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <span className="text-[11px] text-stone-500">
-                    {isAdmin
+                    {canManage
                       ? 'Sẽ đồng bộ trực tiếp lên Cloud Firestore và ghi Nhật ký.'
-                      : 'Đang ở chế độ cục bộ — đăng nhập Quản trị để đồng bộ Cloud.'}
+                      : 'Cần quyền Quản lý hoặc Quản trị viên để thực hiện gộp hồ sơ.'}
                   </span>
 
-                  {confirmMerge ? (
+                  {canManage && (confirmMerge ? (
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
@@ -858,7 +876,7 @@ export const AdminTrashAuditPanel: React.FC<AdminTrashAuditPanelProps> = ({
                       <GitMerge className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Tiến hành gộp hồ sơ</span>
                     </button>
-                  )}
+                  ))}
                 </div>
               </div>
             )}

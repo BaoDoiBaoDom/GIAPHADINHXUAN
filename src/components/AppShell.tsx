@@ -408,22 +408,51 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Sidebar Footer: Admin + Live GAS Backup Link + Collapse Toggle (No Classic v4) */}
         <div className="p-2.5 border-t border-[#E7E2D8] space-y-1">
-          <button
-            type="button"
-            onClick={onOpenAdmin}
-            data-testid="sidebar-admin-btn"
-            title={sidebarCollapsed ? 'Quản trị & Phân quyền' : undefined}
-            className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13.5px] font-medium text-stone-800 hover:bg-[#F4F0E8] hover:text-stone-950 transition-colors cursor-pointer ${
-              sidebarCollapsed ? 'justify-center px-0' : 'px-3'
-            }`}
-          >
-            <Settings className="w-[18px] h-[18px] text-stone-600 shrink-0" aria-hidden="true" />
-            {!sidebarCollapsed && (
-              <span className="truncate">
-                {canManage ? 'Quản trị & Phân quyền' : 'Tài khoản & Dữ liệu'}
-              </span>
-            )}
-          </button>
+          {isSignedIn ? (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              data-testid="sidebar-admin-btn"
+              title={
+                sidebarCollapsed
+                  ? canManage
+                    ? 'Quản trị & Phân quyền'
+                    : 'Tài khoản & Xác thực'
+                  : undefined
+              }
+              className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13.5px] font-medium text-stone-800 hover:bg-[#F4F0E8] hover:text-stone-950 transition-colors cursor-pointer ${
+                sidebarCollapsed ? 'justify-center px-0' : 'px-3'
+              }`}
+            >
+              {canManage ? (
+                <Settings className="w-[18px] h-[18px] text-stone-600 shrink-0" aria-hidden="true" />
+              ) : (
+                <UserCircle2
+                  className="w-[18px] h-[18px] text-emerald-900 shrink-0"
+                  aria-hidden="true"
+                />
+              )}
+              {!sidebarCollapsed && (
+                <span className="truncate">
+                  {canManage ? 'Quản trị & Phân quyền' : 'Tài khoản & Xác thực'}
+                </span>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={handleSignInClick}
+              data-testid="sidebar-signin-btn"
+              title={sidebarCollapsed ? 'Đăng nhập Thành viên' : undefined}
+              className={`w-full min-h-[40px] flex items-center gap-3 rounded-xl text-[13.5px] font-semibold text-emerald-950 bg-emerald-950/[0.06] hover:bg-emerald-950/[0.12] transition-colors cursor-pointer ${
+                sidebarCollapsed ? 'justify-center px-0' : 'px-3'
+              }`}
+            >
+              <LogIn className="w-[18px] h-[18px] text-emerald-900 shrink-0" aria-hidden="true" />
+              {!sidebarCollapsed && <span className="truncate">Đăng nhập</span>}
+            </button>
+          )}
 
           {legacyGasUrl && (
             <a
@@ -688,17 +717,6 @@ export const AppShell: React.FC<AppShellProps> = ({
                         >
                           <Type className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
                           <span>Cỡ chữ &amp; Trợ năng hiển thị</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAccountMenuOpen(false);
-                            onOpenAdmin();
-                          }}
-                          className="w-full min-h-[36px] px-3 rounded-xl border border-[#E7E2D8] text-xs font-medium text-stone-700 hover:bg-[#FAF8F4] inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Mở Cổng Quản trị &amp; Dữ liệu</span>
                         </button>
                       </>
                     ) : (
@@ -986,17 +1004,36 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <span className="truncate">Mở trực tiếp Bản cũ (Google Apps Script)</span>
                 </a>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMoreOpen(false);
-                  onOpenAdmin();
-                }}
-                className="w-full min-h-[42px] px-3 rounded-xl bg-emerald-900 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Settings className="w-4 h-4" aria-hidden="true" />
-                <span>{canManage ? 'Quản trị & Phân quyền' : 'Tài khoản & Dữ liệu'}</span>
-              </button>
+              {isSignedIn ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    onOpenAdmin();
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-emerald-900 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {canManage ? (
+                    <Settings className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <UserCircle2 className="w-4 h-4" aria-hidden="true" />
+                  )}
+                  <span>{canManage ? 'Quản trị & Phân quyền' : 'Tài khoản & Xác thực'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    void handleSignInClick();
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-emerald-900 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" aria-hidden="true" />
+                  <span>Đăng nhập bằng SĐT hoặc Google</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -2013,6 +2013,21 @@ export interface RegisteredChatContact {
 
 export const PUBLIC_CHAT_DIRECTORY_SETTING_KEY = 'DanhBaTaiKhoanHopThu';
 
+export function sanitizePublicChatDisplayName(
+  rawName: string | undefined | null,
+  role4Tier?: UserRoleTier
+): string {
+  const cleaned = (rawName ?? '')
+    .replace(/\([^)]*@[^)]*\)/g, ' ')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length >= 2) return cleaned.slice(0, 80);
+  if (role4Tier === 'admin') return 'Quản trị viên Tộc Phả';
+  if (role4Tier === 'manager') return 'Ban Quản lý Dòng họ';
+  return 'Thành viên';
+}
+
 export function serializePublicChatDirectory(rows: UnifiedAccountRow[]): string {
   const safeEntries = rows
     .filter(
@@ -2029,7 +2044,7 @@ export function serializePublicChatDirectory(rows: UnifiedAccountRow[]): string 
       key: r.memberId ? `member:${r.memberId}` : r.uid ? `uid:${r.uid}` : `acct:${makeRoleBindingDocId(r.email)}`,
       uid: r.uid || undefined,
       linkedUids: (r.linkedUids ?? []).slice(0, 4),
-      displayName: (r.memberName || r.displayName || 'Thành viên').slice(0, 80),
+      displayName: sanitizePublicChatDisplayName(r.memberName || r.displayName, r.role4Tier),
       memberId: r.memberId || undefined,
       role4Tier: r.role4Tier,
       loginMethods: r.loginMethods ?? [],
@@ -2046,14 +2061,15 @@ export function parsePublicChatDirectory(rawJson?: string | null): RegisteredCha
     for (const item of parsed) {
       if (!item || typeof item !== 'object') continue;
       const key = typeof item.key === 'string' ? item.key.trim() : '';
-      const displayName = typeof item.displayName === 'string' ? item.displayName.trim() : '';
-      if (!key || !displayName) continue;
+      const rawDisplayName = typeof item.displayName === 'string' ? item.displayName.trim() : '';
+      if (!key || !rawDisplayName) continue;
       const role4Tier: UserRoleTier =
         item.role4Tier === 'admin' ||
         item.role4Tier === 'manager' ||
         item.role4Tier === 'verified_member'
           ? item.role4Tier
           : 'guest';
+      const displayName = sanitizePublicChatDisplayName(rawDisplayName, role4Tier);
       results.push({
         key,
         uid: typeof item.uid === 'string' ? item.uid : undefined,

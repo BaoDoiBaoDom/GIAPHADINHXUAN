@@ -14,7 +14,9 @@ import {
   renderTreeV2LayoutToArchivalSvg,
   runPerformanceBenchmarkSuite,
   searchGlobalCommandPalette,
+  stripChronicleMarkdown,
 } from './phase5Tools';
+import { buildYearlyCalendarMonths, parseDayMonth } from './mediaTools';
 
 describe('Phase 5 — New Features (Timeline, Command Palette, Archival SVG Exporter)', () => {
   it('buildClanTimeline synthesizes chronological milestones and supports kind/branch/order filters', () => {
@@ -244,3 +246,138 @@ describe('Phase 5 — Scale & Quantitative Performance Benchmarks (500 & 1,000 M
     assert.ok(elapsed < 600, `1,000-member lineage+patrilineal+timeline took ${elapsed.toFixed(1)}ms (>600ms)`);
   });
 });
+
+describe('Timeline & Annual Calendar Upgrades (Option 2A & ISO/Markdown Fixes)', () => {
+  it('parseDayMonth accurately handles ISO YYYY-MM-DD, DD/MM/YYYY, and DD/MM formats', () => {
+    assert.deepEqual(parseDayMonth('1986-05-14'), { day: 14, month: 5 });
+    assert.deepEqual(parseDayMonth('2012/08/03'), { day: 3, month: 8 });
+    assert.deepEqual(parseDayMonth('15/06/1941'), { day: 15, month: 6 });
+    assert.deepEqual(parseDayMonth('28/07'), { day: 28, month: 7 });
+    assert.equal(parseDayMonth('1986'), null);
+    assert.equal(parseDayMonth('1986-19-40'), null);
+  });
+
+  it('buildClanTimeline supports pre-1700 years, strips chronicle markdown, and sorts intra-year dates cleanly', () => {
+    const sampleMembers: Member[] = [
+      {
+        id: 'M_EARLY',
+        fullName: 'Đinh Xuân Khởi Tổ',
+        gender: 'male',
+        generation: 1,
+        branch: 'Đinh Xuân',
+        birthYear: 1650,
+        deathYear: 1715,
+        isLiving: false,
+        spouseIds: [],
+        visibility: 'public',
+      },
+      {
+        id: 'M_MAR',
+        fullName: 'Đinh Xuân Xuân',
+        gender: 'male',
+        generation: 14,
+        branch: 'Đinh Xuân',
+        birthDate: '1990-03-10',
+        birthYear: 1990,
+        isLiving: true,
+        spouseIds: [],
+        visibility: 'public',
+      },
+      {
+        id: 'M_NOV',
+        fullName: 'Đinh Xuân Đông',
+        gender: 'male',
+        generation: 14,
+        branch: 'Đinh Xuân',
+        birthDate: '25/11/1990',
+        birthYear: 1990,
+        isLiving: true,
+        spouseIds: [],
+        visibility: 'public',
+      },
+    ];
+
+    const sampleChronicles = [
+      {
+        id: 'CH_1',
+        order: 1,
+        title: 'Khởi nguồn năm 1650',
+        period: '1650 – 1715',
+        content: '[cover:media:IMG1]\n## Chương I\n**Thủy tổ** lập ấp tại [[Đinh Xuân Khởi Tổ|M_EARLY]] năm 1650.',
+        visibility: 'public' as const,
+      },
+    ];
+
+    const desc = buildClanTimeline(sampleMembers, [], sampleChronicles, { order: 'desc' });
+    const births1990 = desc.filter((e) => e.year === 1990 && e.kind === 'birth');
+    assert.equal(births1990.length, 2);
+    assert.equal(births1990[0].memberId, 'M_NOV', 'In desc order, Nov 1990 must precede Mar 1990');
+    assert.equal(births1990[0].dateLabel, '25/11/1990');
+    assert.equal(births1990[1].memberId, 'M_MAR');
+    assert.equal(births1990[1].dateLabel, '10/03/1990');
+
+    const earlyBirth = desc.find((e) => e.memberId === 'M_EARLY' && e.kind === 'birth');
+    assert.ok(earlyBirth, 'Pre-1700 year (1650) must be included');
+    assert.equal(earlyBirth!.year, 1650);
+
+    const chr = desc.find((e) => e.kind === 'chronicle');
+    assert.ok(chr);
+    assert.equal(chr!.chronicleId, 'CH_1');
+    assert.doesNotMatch(chr!.detail ?? '', /\[cover:|##|\*\*|\[\[/);
+    assert.match(stripChronicleMarkdown('**A** ![img](u) [[B|ID]]'), /^A B$/);
+  });
+
+  it('buildYearlyCalendarMonths Option 2A maps lunar memorials to upcoming Solar month in ALL mode and keeps Lunar month in lunar mode', () => {
+    const refDate = new Date(2026, 0, 1); // 01/01/2026 DL
+    const members: Member[] = [
+      {
+        id: 'DX_MEM_LUNAR',
+        fullName: 'Đinh Xuân Tiền Nhân',
+        gender: 'male',
+        generation: 1,
+        branch: 'Đinh Xuân',
+        isLiving: false,
+        deathYear: 1980,
+        lunarMemorialDate: '15/01', // Rằm tháng Giêng 2026 ÂL = 03/03/2026 DL (Solar month 3)
+        spouseIds: [],
+        visibility: 'public',
+      },
+      {
+        id: 'DX_ISO_BDAY',
+        fullName: 'Đinh Xuân Hậu Duệ',
+        gender: 'male',
+        generation: 2,
+        branch: 'Đinh Xuân',
+        fatherId: 'DX_MEM_LUNAR',
+        isLiving: true,
+        birthDate: '1995-03-20', // ISO format: 20/03 DL (Solar month 3)
+        birthYear: 1995,
+        spouseIds: [],
+        visibility: 'public',
+      },
+    ];
+
+    const allMode = buildYearlyCalendarMonths([], members, undefined, {
+      calendarFilter: 'ALL',
+      referenceDate: refDate,
+    });
+    const marchEntries = allMode.find((g) => g.month === 3)!.entries;
+    assert.equal(marchEntries.length, 2, 'Both 15/01 ÂL (03/03/2026 DL) and 20/03 DL belong to Solar Month 3');
+    assert.equal(marchEntries[0].relatedMemberId, 'DX_MEM_LUNAR');
+    assert.equal(marchEntries[0].dateLabel, '15/01 ÂL');
+    assert.equal(marchEntries[0].nextSolarDateLabel, '03/03/2026 DL');
+    assert.equal(marchEntries[0].daysUntil, 61);
+    assert.equal(marchEntries[1].relatedMemberId, 'DX_ISO_BDAY');
+    assert.equal(marchEntries[1].dateLabel, '20/03 DL');
+
+    const lunarMode = buildYearlyCalendarMonths([], members, undefined, {
+      calendarFilter: 'lunar',
+      referenceDate: refDate,
+    });
+    const lunarJan = lunarMode.find((g) => g.month === 1)!;
+    assert.equal(lunarJan.monthLabel, 'Tháng 1 Âm lịch');
+    assert.equal(lunarJan.entries.length, 1);
+    assert.equal(lunarJan.entries[0].relatedMemberId, 'DX_MEM_LUNAR');
+  });
+});
+

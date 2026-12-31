@@ -59,14 +59,71 @@ export interface ClanTimelineEntry {
   generation?: number;
   kinshipRole?: MemberKinshipRole;
   kinshipBadge?: string;
+  sortMonth?: number;
+  sortDay?: number;
+  dateLabel?: string;
+  chronicleId?: string;
+}
+
+const TIMELINE_MIN_YEAR = 1400;
+
+function getTimelineMaxYear(): number {
+  return new Date().getFullYear() + 5;
 }
 
 function extractLeadingYear(text?: string): number | null {
   if (!text) return null;
-  const match = text.match(/(1[7-9]\d{2}|20[0-3]\d)/);
+  const maxYear = getTimelineMaxYear();
+  const match = text.match(/\b(1[4-9]\d{2}|20\d{2})\b/);
   if (!match) return null;
   const yr = Number(match[1]);
-  return Number.isFinite(yr) ? yr : null;
+  return Number.isFinite(yr) && yr >= TIMELINE_MIN_YEAR && yr <= maxYear ? yr : null;
+}
+
+function parseOptionalDateParts(
+  raw?: string
+): { day: number; month: number; year?: number } | null {
+  if (!raw) return null;
+  const s = raw.trim();
+  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const day = Number(iso[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { day, month, year };
+    }
+    return null;
+  }
+  const dmy = s.match(/^(\d{1,2})\s*[/-]\s*(\d{1,2})(?:\s*[/-]\s*(\d{4}))?\b/);
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const month = Number(dmy[2]);
+    const year = dmy[3] ? Number(dmy[3]) : undefined;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { day, month, year };
+    }
+  }
+  return null;
+}
+
+export function stripChronicleMarkdown(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\[(?:cover|img):[^\]]*\]/gi, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[\[([^|\]]+)\|[^\]]+\]\]/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\|?[\s:-]+\|[\s|:-]*$/gm, ' ')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/\|/g, ' · ')
+    .replace(/(\*\*|__|~~|`)/g, '')
+    .replace(/(^|\s)\*([^*]+)\*(?=\s|[.,;!?]|$)/g, '$1$2')
+    .replace(/\s+/g, ' ')
+    .replace(/(?:\s*·\s*){2,}/g, ' · ')
+    .trim();
 }
 
 export function buildClanTimeline(
@@ -81,6 +138,7 @@ export function buildClanTimeline(
     kinshipScope?: TimelineKinshipScope;
   }
 ): ClanTimelineEntry[] {
+  const maxYear = getTimelineMaxYear();
   const activeMembers = members.filter((m) => !m.isDeleted);
   const memberById = new Map(activeMembers.map((m) => [m.id, m]));
   const lineageMap = options?.lineageMap ?? {};
@@ -95,16 +153,18 @@ export function buildClanTimeline(
   for (const ch of chronicles) {
     const yr = extractLeadingYear(ch.period) ?? extractLeadingYear(ch.title);
     if (!yr) continue;
+    const cleanText = stripChronicleMarkdown(ch.summary?.trim() || ch.content);
     const excerpt =
-      ch.content.length > 150 ? `${ch.content.slice(0, 147).trim()}...` : ch.content;
+      cleanText.length > 160 ? `${cleanText.slice(0, 157).trim()}...` : cleanText;
     entries.push({
       id: `tl-chr-${ch.id}`,
       year: yr,
       decade: `${Math.floor(yr / 10) * 10}s`,
       kind: 'chronicle',
       title: ch.title,
-      subtitle: `Biên niên sử · Giai đoạn ${ch.period}`,
-      detail: excerpt,
+      subtitle: ch.period ? `Biên niên sử · Giai đoạn ${ch.period}` : 'Biên niên sử dòng họ',
+      detail: excerpt || undefined,
+      chronicleId: ch.id,
     });
   }
 
@@ -121,7 +181,8 @@ export function buildClanTimeline(
     const birthYear = getMemberBirthYear(m);
     const deathYear = getMemberDeathYear(m);
 
-    if (birthYear !== null && birthYear >= 1700 && birthYear <= 2030) {
+    if (birthYear !== null && birthYear >= TIMELINE_MIN_YEAR && birthYear <= maxYear) {
+      const birthParts = parseOptionalDateParts(m.birthDate);
       const detailParts = [
         info?.relationNote,
         m.occupation ? `Nghề nghiệp: ${m.occupation}` : '',
@@ -145,10 +206,16 @@ export function buildClanTimeline(
         generation: lineageMap[m.id]?.effectiveDoi ?? m.generation,
         kinshipRole: role,
         kinshipBadge: info?.badgeLabel,
+        sortMonth: birthParts?.month,
+        sortDay: birthParts?.day,
+        dateLabel: birthParts
+          ? `${String(birthParts.day).padStart(2, '0')}/${String(birthParts.month).padStart(2, '0')}/${birthYear}`
+          : undefined,
       });
     }
 
-    if (!m.isLiving && deathYear !== null && deathYear >= 1700 && deathYear <= 2030) {
+    if (!m.isLiving && deathYear !== null && deathYear >= TIMELINE_MIN_YEAR && deathYear <= maxYear) {
+      const deathParts = parseOptionalDateParts(m.deathDateSolar);
       const ageStr =
         birthYear !== null && deathYear >= birthYear
           ? `Hưởng ${deathYear - birthYear >= 60 ? 'thọ' : 'dương'} ${deathYear - birthYear} tuổi`
@@ -171,7 +238,7 @@ export function buildClanTimeline(
         year: deathYear,
         decade: `${Math.floor(deathYear / 10) * 10}s`,
         kind: 'memorial',
-        title: `Lễ tưởng niệm ${m.fullName}`,
+        title: `Tưởng niệm · ${m.fullName}`,
         subtitle: subtitleParts.join(' · '),
         detail: detailParts.join(' · '),
         branch: safeBranch || undefined,
@@ -179,13 +246,18 @@ export function buildClanTimeline(
         generation: lineageMap[m.id]?.effectiveDoi ?? m.generation,
         kinshipRole: role,
         kinshipBadge: info?.badgeLabel,
+        sortMonth: deathParts?.month,
+        sortDay: deathParts?.day,
+        dateLabel: deathParts
+          ? `${String(deathParts.day).padStart(2, '0')}/${String(deathParts.month).padStart(2, '0')}/${deathYear}`
+          : undefined,
       });
     }
   }
 
   // 3. Marriages with recorded marriageYear (filtered cleanly by kinshipScope)
   for (const mr of marriages) {
-    if (!mr.marriageYear || mr.marriageYear < 1700 || mr.marriageYear > 2030) continue;
+    if (!mr.marriageYear || mr.marriageYear < TIMELINE_MIN_YEAR || mr.marriageYear > maxYear) continue;
     const h = memberById.get(mr.husbandId);
     const w = memberById.get(mr.wifeId);
     if (!h && !w) continue;
@@ -269,6 +341,12 @@ export function buildClanTimeline(
 
   return filtered.sort((a, b) => {
     if (a.year !== b.year) return order === 'asc' ? a.year - b.year : b.year - a.year;
+    const am = a.sortMonth ?? 0;
+    const bm = b.sortMonth ?? 0;
+    if (am !== bm) return order === 'asc' ? am - bm : bm - am;
+    const ad = a.sortDay ?? 0;
+    const bd = b.sortDay ?? 0;
+    if (ad !== bd) return order === 'asc' ? ad - bd : bd - ad;
     if (kindWeight[a.kind] !== kindWeight[b.kind]) {
       return kindWeight[a.kind] - kindWeight[b.kind];
     }

@@ -23,6 +23,7 @@ import {
   Shrink,
   Sun,
   UserCheck,
+  Users,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -32,7 +33,12 @@ import type {
   HourglassLayoutResult,
   HourglassNode,
 } from '../utils/hourglassTree';
-import { toCircledNumber } from '../utils/genealogy';
+import {
+  getActiveMembers,
+  getHalfSiblingTag,
+  getSiblings,
+  toCircledNumber,
+} from '../utils/genealogy';
 import { exportTree5ToPng } from '../utils/tree5ExportPng';
 import {
   TREE_V2_CFG,
@@ -92,8 +98,27 @@ function getShortName(fullName: string): string {
 }
 
 function getInitials(fullName: string): string {
-  const parts = fullName.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return 'ĐX';
+  const cleaned = fullName
+    .replace(/[()[\]{}<>.,;:'"?!–—-]/g, ' ')
+    .trim();
+  if (!cleaned) return '?';
+  const normalized = cleaned
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/\s+/g, ' ');
+  if (
+    normalized === 'khong ro' ||
+    normalized === 'chua ro' ||
+    normalized === 'vo danh' ||
+    normalized === 'khong biet' ||
+    normalized === 'unknown'
+  ) {
+    return '?';
+  }
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[parts.length - 2][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
 }
@@ -134,9 +159,11 @@ interface Palette {
   cardBg: string;
   cardDeceasedBg: string;
   cardMaternalBg: string;
+  cardInLawBg: string;
   cardFocusBg: string;
   cardBorder: string;
   cardMaternalBorder: string;
+  cardInLawBorder: string;
   cardFocusBorder: string;
   cardSelectedBorder: string;
   spouseBg: string;
@@ -146,11 +173,14 @@ interface Palette {
   textSpouse: string;
   textPaternalRole: string;
   textMaternalRole: string;
+  textInLawRole: string;
   avatarBg: string;
   edgePaternal: string;
   edgeMaternal: string;
+  edgeInLaw: string;
   edgeHighlight: string;
   edgeMaternalHighlight: string;
+  edgeInLawHighlight: string;
   heartFill: string;
   heartRing: string;
   badgeExpandBg: string;
@@ -170,9 +200,11 @@ function getPalette(theme: TreeV2Theme): Palette {
       cardBg: '#1D1813',
       cardDeceasedBg: '#17130F',
       cardMaternalBg: '#221712',
+      cardInLawBg: '#24141A',
       cardFocusBg: '#2D2212',
       cardBorder: '#574631',
       cardMaternalBorder: '#8A5638',
+      cardInLawBorder: '#8A485E',
       cardFocusBorder: '#F2C15A',
       cardSelectedBorder: '#FACC15',
       spouseBg: '#261F17',
@@ -182,11 +214,14 @@ function getPalette(theme: TreeV2Theme): Palette {
       textSpouse: '#E7CFA1',
       textPaternalRole: '#86EFAC',
       textMaternalRole: '#FDBA74',
+      textInLawRole: '#FDA4AF',
       avatarBg: '#2B2218',
       edgePaternal: '#5A4A35',
       edgeMaternal: '#8F5D3A',
+      edgeInLaw: '#944F66',
       edgeHighlight: '#F5C76B',
       edgeMaternalHighlight: '#FB923C',
+      edgeInLawHighlight: '#FDA4AF',
       heartFill: '#F472B6',
       heartRing: '#2A1E15',
       badgeExpandBg: '#C88D2B',
@@ -204,9 +239,11 @@ function getPalette(theme: TreeV2Theme): Palette {
     cardBg: '#FFFFFF',
     cardDeceasedBg: '#FAF8F4',
     cardMaternalBg: '#FFFBF7',
+    cardInLawBg: '#FFF5F7',
     cardFocusBg: '#064E3B',
     cardBorder: '#DDD5C7',
     cardMaternalBorder: '#E9C6A8',
+    cardInLawBorder: '#F3B4C5',
     cardFocusBorder: '#064E3B',
     cardSelectedBorder: '#D97706',
     spouseBg: '#FCF7EE',
@@ -216,11 +253,14 @@ function getPalette(theme: TreeV2Theme): Palette {
     textSpouse: '#7C4F1D',
     textPaternalRole: '#047857',
     textMaternalRole: '#B45309',
+    textInLawRole: '#BE123C',
     avatarBg: '#F4F1EA',
     edgePaternal: '#C7BDAE',
     edgeMaternal: '#DDA476',
+    edgeInLaw: '#E092A8',
     edgeHighlight: '#047857',
     edgeMaternalHighlight: '#C2410C',
+    edgeInLawHighlight: '#BE123C',
     heartFill: '#E11D48',
     heartRing: '#FFF1F2',
     badgeExpandBg: '#D97706',
@@ -365,7 +405,7 @@ export const HourglassVectorCanvas = React.forwardRef<
     setCamera({
       zoom,
       x: width / 2 - cx * zoom,
-      y: height / 2 - cy * zoom + (isMobile ? 8 : 6),
+      y: height / 2 - cy * zoom + (isMobile ? 16 : 14),
     });
   }, [viewport, layout.bounds, isMobile, compact]);
 
@@ -377,8 +417,11 @@ export const HourglassVectorCanvas = React.forwardRef<
         return;
       }
       const zoom = targetZoom ?? Math.max(0.75, Math.min(1.05, cameraRef.current.zoom));
-      const cx = fn.primaryX + fn.primaryW / 2;
-      const cy = fn.primaryY + fn.primaryH / 2;
+      const cx =
+        fn.isCoreCoupleRow && fn.heartMidX != null
+          ? fn.heartMidX
+          : fn.primaryX + fn.primaryW / 2;
+      const cy = fn.isCoreCoupleRow ? fn.y + fn.boxH / 2 : fn.primaryY + fn.primaryH / 2;
       setCamera({
         zoom,
         x: viewport.width / 2 - cx * zoom,
@@ -399,8 +442,13 @@ export const HourglassVectorCanvas = React.forwardRef<
       const target = layout.nodeMap[anchor.nodeId];
       if (target) {
         const z = cameraRef.current.zoom;
-        const wx = target.primaryX + target.primaryW / 2;
-        const wy = target.primaryY + target.primaryH / 2;
+        const wx =
+          target.isCoreCoupleRow && target.heartMidX != null
+            ? target.heartMidX
+            : target.primaryX + target.primaryW / 2;
+        const wy = target.isCoreCoupleRow
+          ? target.y + target.boxH / 2
+          : target.primaryY + target.primaryH / 2;
         const nextCamX = anchor.screenX - wx * z;
         const nextCamY = anchor.screenY - wy * z;
 
@@ -487,8 +535,11 @@ export const HourglassVectorCanvas = React.forwardRef<
         return;
       }
       const cam = cameraRef.current;
-      const wx = n.primaryX + n.primaryW / 2;
-      const wy = n.primaryY + n.primaryH / 2;
+      const wx =
+        n.isCoreCoupleRow && n.heartMidX != null
+          ? n.heartMidX
+          : n.primaryX + n.primaryW / 2;
+      const wy = n.isCoreCoupleRow ? n.y + n.boxH / 2 : n.primaryY + n.primaryH / 2;
       pendingAnchorRef.current = {
         nodeId,
         screenX: wx * cam.zoom + cam.x,
@@ -746,23 +797,81 @@ export const HourglassVectorCanvas = React.forwardRef<
     if (!selectedMemberId) setCalloutAnchor(null);
   }, [selectedMemberId]);
 
+  const activeMembers = useMemo(() => getActiveMembers(members), [members]);
+
   const selectedMember = selectedMemberId ? memberLookup[selectedMemberId] ?? null : null;
   const selectedNode = selectedUnitId ? layout.nodeMap[selectedUnitId] ?? null : null;
 
+  // For Tier <= -2 ancestors (Ông Bà / Cụ / Kỵ / Tổ ông), show passive full + half sibling list inside 1-tap callout
+  const selectedAncestorSiblings = useMemo(() => {
+    if (!selectedMember || !selectedNode || selectedNode.tier > -2) {
+      return {
+        items: [] as Array<{ member: Member; halfTag: 'Khác mẹ' | 'Khác cha' | null }>,
+        fullCount: 0,
+        halfCount: 0,
+      };
+    }
+    const raw = getSiblings(selectedMember, activeMembers);
+    let fullCount = 0;
+    let halfCount = 0;
+    const items = raw.map((sib) => {
+      const halfTag = getHalfSiblingTag(selectedMember, sib);
+      if (halfTag) halfCount += 1;
+      else fullCount += 1;
+      return { member: sib, halfTag };
+    });
+    return { items, fullCount, halfCount };
+  }, [selectedMember, selectedNode, activeMembers]);
+
   const calloutScreenPos = useMemo(() => {
     if (!selectedMember || !calloutAnchor) return null;
+    const hasSibList = selectedAncestorSiblings.items.length > 0;
+    const calloutW = Math.min(hasSibList ? 304 : 276, Math.max(248, viewport.width - 24));
+    const estH = hasSibList ? 268 : 132;
     const cx = (calloutAnchor.x + calloutAnchor.w / 2) * camera.zoom + camera.x;
     const topY = calloutAnchor.y * camera.zoom + camera.y;
     const botY = (calloutAnchor.y + calloutAnchor.h) * camera.zoom + camera.y;
-    const placeBelow = topY < 138;
-    const left = Math.max(12, Math.min(viewport.width - 248, cx - 118));
+    const placeBelow = topY < estH + 20;
+    const left = Math.max(12, Math.min(viewport.width - calloutW - 12, cx - calloutW / 2));
     const top = placeBelow
-      ? Math.min(viewport.height - 132, botY + 12)
-      : Math.max(52, topY - 112);
-    return { left, top };
-  }, [selectedMember, calloutAnchor, camera, viewport]);
+      ? Math.max(52, Math.min(viewport.height - estH - 12, botY + 12))
+      : Math.max(52, topY - estH + 6);
+    return { left, top, width: calloutW };
+  }, [selectedMember, calloutAnchor, camera, viewport, selectedAncestorSiblings.items.length]);
 
   const isFarZoom = camera.zoom < 0.46;
+
+  // Helper: subtle passive "+N ACE" micro-badge on Tier <= -2 ancestors (zero extra nodes, zero wire crossings)
+  const renderAncestorSibBadge = (x: number, y: number, count: number) => {
+    if (count <= 0) return null;
+    const label = `+${count} ACE`;
+    const pillW = count >= 10 ? 37 : 33;
+    const pillH = 12.5;
+    return (
+      <g pointerEvents="none">
+        <rect
+          x={x}
+          y={y}
+          width={pillW}
+          height={pillH}
+          rx={pillH / 2}
+          fill={isGold ? '#292014' : '#FEF3C7'}
+          stroke={isGold ? '#8B6F3E' : '#D97706'}
+          strokeWidth={0.85}
+        />
+        <text
+          x={x + pillW / 2}
+          y={y + 8.8}
+          textAnchor="middle"
+          fontSize="7.1"
+          fontWeight="700"
+          fill={isGold ? '#F5C76B' : '#92400E'}
+        >
+          {label}
+        </text>
+      </g>
+    );
+  };
 
   // Helper: render independent (+N / −) toggle button for a spouse branch
   const renderSpouseBranchToggle = (
@@ -868,7 +977,10 @@ export const HourglassVectorCanvas = React.forwardRef<
       node.totalDownCount > node.hiddenDownCount
         ? node.totalDownCount
         : node.hiddenDownCount;
-    const tx = node.x + node.boxW / 2;
+    const tx =
+      node.isCoreCoupleRow && node.heartMidX != null
+        ? node.heartMidX
+        : node.x + node.boxW / 2;
     const ty = node.y + node.boxH + (compact ? 13 : 11);
     const pillW = isCollapsed ? (count >= 100 ? 36 : 30) : 18;
     const pillH = 18;
@@ -933,18 +1045,31 @@ export const HourglassVectorCanvas = React.forwardRef<
     );
   };
 
-  // Helper: render semantic upward expand/collapse pills on Ancestors (↑ Nội / − Nội, ↑ Ngoại / − Ngoại, ↑ +1 đời / − Thu trên)
-  // and Focus (− Đời trên)
+  // Helper: render semantic upward expand/collapse pills on Unified Ancestor Clusters
+  // (supporting twin stems: ↑ Nội / − Nội & ↑ Ngoại / − Ngoại / ↑ +1 đời) and Focus (− Đời trên)
   const renderAncestorUpToggle = (node: HourglassNode) => {
     const cx = node.primaryX + node.primaryW / 2;
+    const boxCenterX = node.x + node.boxW / 2;
 
-    // 1. Focus node: show clean "− Đời trên" pill when parents are currently expanded
+    // 1. Focus node: show clean "− Đời trên" pill above Focus's own head (clear of Nhà vợ chip)
     if (node.role === 'focus') {
       if (!node.canExpandUp || !node.isExpandedUp || !onToggleParentsUp) return null;
       const pillW = 58;
-      const pillH = 16;
-      const btnX = cx + (compact ? 34 : 44);
-      const btnY = node.y - 13;
+      const pillH = 17;
+      const focusHeadX =
+        node.isCoreCoupleRow && node.coupleSlots?.[0]
+          ? node.coupleSlots[0].topAnchorX
+          : cx;
+      const focusAxisX =
+        node.isCoreCoupleRow && node.heartMidX != null ? node.heartMidX : cx;
+      const btnX = layout.stats.hasInLawBranchData
+        ? node.isCoreCoupleRow
+          ? Math.min(focusHeadX, focusAxisX - (compact ? 38 : 40))
+          : cx - (compact ? 36 : 46)
+        : node.isCoreCoupleRow
+          ? focusHeadX
+          : cx + (compact ? 34 : 44);
+      const btnY = node.y - 14;
       return (
         <g
           key={`hg-focus-up-col-${node.id}`}
@@ -979,9 +1104,9 @@ export const HourglassVectorCanvas = React.forwardRef<
           />
           <text
             x={btnX}
-            y={btnY + 2.8}
+            y={btnY + 2.9}
             textAnchor="middle"
-            fontSize="8"
+            fontSize="8.2"
             fontWeight="700"
             fill={palette.badgeCollapseText}
           >
@@ -991,161 +1116,277 @@ export const HourglassVectorCanvas = React.forwardRef<
       );
     }
 
-    if (node.role !== 'ancestor' || !node.canExpandUp) return null;
-    // If Mẹ has Maternal Side collapsed, master +Bên ngoại chip already controls her
-    if (node.tier === -1 && node.side === 'maternal' && !node.isExpandedUp) {
-      const hasMasterChip = layout.chips.some((c) => c.kind === 'maternal_side');
-      if (hasMasterChip) return null;
-    }
+    if (node.role !== 'ancestor') return null;
 
-    const isExpanded = node.isExpandedUp;
-    const isMaternal = node.side === 'maternal';
-    const isTierParents = node.tier === -1;
+    const hasMasterMaternalChip = layout.chips.some((c) => c.kind === 'maternal_side');
+    const showPrimaryUp = Boolean(node.canExpandUp);
+    const showSpouseUp = Boolean(
+      node.spouseCanExpandUp &&
+        node.spouseMemberIdForUp &&
+        !(
+          node.tier === -1 &&
+          node.side !== 'inlaw' &&
+          !node.spouseIsExpandedUp &&
+          hasMasterMaternalChip
+        )
+    );
 
-    if (isExpanded) {
-      // Semantic collapse pill placed cleanly on the outer side of the incoming Bezier stem
-      // so paired spouses (Cha/Mẹ or Ông/Bà) NEVER collide with each other or block the curve!
-      const collapseLabel = isTierParents
-        ? isMaternal
-          ? '− Ngoại'
-          : '− Nội'
-        : '− Thu trên';
-      const pillW = isTierParents ? (isMaternal ? 48 : 42) : 54;
-      const pillH = 16;
-      const placeRight = isTierParents ? isMaternal : node.member.gender === 'female';
-      const offsetX = compact ? pillW / 2 + 6 : pillW / 2 + 12;
-      const btnX = placeRight ? cx + offsetX : cx - offsetX;
-      const btnY = node.y - 13;
+    if (!showPrimaryUp && !showSpouseUp) return null;
+
+    const hasTwinPills = showPrimaryUp && showSpouseUp;
+    const halfSpread = compact ? 34 : 44;
+
+    const renderSingleUpPill = (opts: {
+      keySuffix: string;
+      memberId: string;
+      memberName: string;
+      isExpanded: boolean;
+      branchSide: 'paternal' | 'maternal' | 'inlaw' | 'center';
+      isRightBranch: boolean;
+      pillCenterX: number;
+      stemTargetX: number;
+    }) => {
+      const {
+        keySuffix,
+        memberId,
+        memberName,
+        isExpanded,
+        branchSide,
+        isRightBranch,
+        pillCenterX,
+        stemTargetX,
+      } = opts;
+      const isMat = branchSide === 'maternal';
+      const isIl = branchSide === 'inlaw';
+      const isTierParents = node.tier === -1 && node.side !== 'inlaw';
+
+      if (isExpanded) {
+        const collapseLabel =
+          isTierParents || hasTwinPills
+            ? isRightBranch
+              ? '− Ngoại'
+              : '− Nội'
+            : '− Thu trên';
+        const pillW = isTierParents || hasTwinPills ? (isRightBranch ? 50 : 44) : 56;
+        const pillH = 16;
+        const btnY = node.y - 14;
+
+        return (
+          <g
+            key={`hg-up-col-${node.id}-${keySuffix}`}
+            data-node-hit="true"
+            data-ancestor-collapse={memberId}
+            className="cursor-pointer"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (dragRef.current.moved) return;
+              captureAnchorForNode(node.id, true);
+              onToggleAncestorUp(memberId);
+            }}
+          >
+            <title>Thu gọn đời trên của {memberName}</title>
+            <rect
+              x={pillCenterX - pillW / 2 - 4}
+              y={btnY - pillH / 2 - 4}
+              width={pillW + 8}
+              height={pillH + 8}
+              rx={(pillH + 8) / 2}
+              fill="transparent"
+            />
+            <rect
+              x={pillCenterX - pillW / 2}
+              y={btnY - pillH / 2}
+              width={pillW}
+              height={pillH}
+              rx={pillH / 2}
+              fill={palette.badgeCollapseBg}
+              stroke={palette.badgeCollapseBorder}
+              strokeWidth={1}
+            />
+            <text
+              x={pillCenterX}
+              y={btnY + 2.8}
+              textAnchor="middle"
+              fontSize="8"
+              fontWeight="700"
+              fill={palette.badgeCollapseText}
+            >
+              {collapseLabel}
+            </text>
+          </g>
+        );
+      }
+
+      const expandLabel =
+        isTierParents || hasTwinPills
+          ? isRightBranch
+            ? '↑ Ngoại'
+            : '↑ Nội'
+          : '↑ +1 đời';
+      const pillW = isTierParents || hasTwinPills ? (isRightBranch ? 54 : 48) : 58;
+      const pillH = 19;
+      const pillY = node.y - 26;
+      const fillBg = isIl
+        ? isGold
+          ? '#3E1C28'
+          : '#BE123C'
+        : isMat
+          ? isGold
+            ? '#452614'
+            : '#B45309'
+          : isGold
+            ? '#35291A'
+            : '#064E3B';
+      const strokeClr = isIl
+        ? isGold
+          ? '#FDA4AF'
+          : '#BE123C'
+        : isMat
+          ? isGold
+            ? '#FB923C'
+            : '#B45309'
+          : isGold
+            ? '#F2C15A'
+            : '#064E3B';
+      const textClr = isIl
+        ? isGold
+          ? '#FDA4AF'
+          : '#FFFFFF'
+        : isMat
+          ? isGold
+            ? '#FDBA74'
+            : '#FFFFFF'
+          : isGold
+            ? '#F5C76B'
+            : '#FFFFFF';
+      const stemClr = isIl
+        ? palette.edgeInLaw
+        : isMat
+          ? palette.edgeMaternal
+          : palette.edgePaternal;
 
       return (
         <g
-          key={`hg-up-col-${node.id}`}
+          key={`hg-up-exp-${node.id}-${keySuffix}`}
           data-node-hit="true"
-          data-ancestor-collapse={node.id}
+          data-ancestor-expand={memberId}
           className="cursor-pointer"
           onClick={(e) => {
             e.stopPropagation();
             if (dragRef.current.moved) return;
             captureAnchorForNode(node.id, true);
-            onToggleAncestorUp(node.id);
+            onToggleAncestorUp(memberId);
           }}
         >
-          <title>Thu gọn đời trên của {node.member.fullName}</title>
+          <title>Mở thêm 1 đời phía trên ({memberName})</title>
+          <line
+            x1={pillCenterX}
+            y1={pillY + pillH}
+            x2={stemTargetX}
+            y2={node.y + (compact ? 2 : 0)}
+            stroke={stemClr}
+            strokeWidth={1.3}
+            strokeDasharray="3 2"
+            pointerEvents="none"
+          />
           <rect
-            x={btnX - pillW / 2 - 4}
-            y={btnY - pillH / 2 - 4}
+            x={pillCenterX - pillW / 2 - 4}
+            y={pillY - 4}
             width={pillW + 8}
             height={pillH + 8}
             rx={(pillH + 8) / 2}
             fill="transparent"
           />
           <rect
-            x={btnX - pillW / 2}
-            y={btnY - pillH / 2}
+            x={pillCenterX - pillW / 2}
+            y={pillY}
             width={pillW}
             height={pillH}
             rx={pillH / 2}
-            fill={palette.badgeCollapseBg}
-            stroke={palette.badgeCollapseBorder}
-            strokeWidth={1}
+            fill={fillBg}
+            stroke={strokeClr}
+            strokeWidth={1.1}
           />
           <text
-            x={btnX}
-            y={btnY + 2.8}
+            x={pillCenterX}
+            y={pillY + 12.8}
             textAnchor="middle"
-            fontSize="8"
+            fontSize="8.8"
             fontWeight="700"
-            fill={palette.badgeCollapseText}
+            fill={textClr}
           >
-            {collapseLabel}
+            {expandLabel}
           </text>
         </g>
       );
+    };
+
+    const bioSpouseObj = node.spouseMemberIdForUp
+      ? memberLookup[node.spouseMemberIdForUp] ??
+        node.spouseEntries.find((s) => s.spouse.id === node.spouseMemberIdForUp)?.spouse ??
+        null
+      : null;
+
+    const coreSlots = node.isCoreCoupleRow ? node.coupleSlots : undefined;
+    const primarySlot = coreSlots?.[0];
+    const bioSlot =
+      coreSlots && node.spouseMemberIdForUp
+        ? coreSlots.find((s) => s.member.id === node.spouseMemberIdForUp) ?? coreSlots[1]
+        : undefined;
+
+    const primaryStemX = primarySlot
+      ? primarySlot.topAnchorX
+      : hasTwinPills
+        ? compact
+          ? node.x + Math.max(22, node.boxW * 0.34)
+          : node.x + node.boxW * 0.28
+        : boxCenterX;
+    const spouseStemX = bioSlot
+      ? bioSlot.topAnchorX
+      : hasTwinPills
+        ? compact
+          ? node.x + Math.min(node.boxW - 22, node.boxW * 0.66)
+          : node.x + node.boxW * 0.72
+        : boxCenterX;
+
+    // Ensure twin upward pills (↑ Nội / ↑ Ngoại or − Nội / − Ngoại) sit directly above each partner's head
+    // while enforcing a crisp minimum separation in Compact mode so adjacent pills never touch.
+    let primaryPillX = primarySlot ? primaryStemX : hasTwinPills ? boxCenterX - halfSpread : boxCenterX;
+    let spousePillX = bioSlot ? spouseStemX : hasTwinPills ? boxCenterX + halfSpread : boxCenterX;
+    if (hasTwinPills) {
+      const minSep = compact ? 66 : 74;
+      if (spousePillX - primaryPillX < minSep) {
+        const mid = (primaryStemX + spouseStemX) / 2;
+        primaryPillX = mid - minSep / 2;
+        spousePillX = mid + minSep / 2;
+      }
     }
 
-    // Collapsed ancestor with parents in DB -> clear semantic expand pill ("↑ Nội", "↑ Ngoại", or "↑ +1 đời")
-    const expandLabel = isTierParents
-      ? isMaternal
-        ? '↑ Ngoại'
-        : '↑ Nội'
-      : '↑ +1 đời';
-    const pillW = isTierParents ? (isMaternal ? 54 : 48) : 58;
-    const pillH = 19;
-    const pillY = node.y - 26;
-    const fillBg = isMaternal
-      ? isGold
-        ? '#452614'
-        : '#B45309'
-      : isGold
-        ? '#35291A'
-        : '#064E3B';
-    const strokeClr = isMaternal
-      ? isGold
-        ? '#FB923C'
-        : '#B45309'
-      : isGold
-        ? '#F2C15A'
-        : '#064E3B';
-    const textClr = isMaternal
-      ? isGold
-        ? '#FDBA74'
-        : '#FFFFFF'
-      : isGold
-        ? '#F5C76B'
-        : '#FFFFFF';
-
     return (
-      <g
-        key={`hg-up-exp-${node.id}`}
-        data-node-hit="true"
-        data-ancestor-expand={node.id}
-        className="cursor-pointer"
-        onClick={(e) => {
-          e.stopPropagation();
-          if (dragRef.current.moved) return;
-          captureAnchorForNode(node.id, true);
-          onToggleAncestorUp(node.id);
-        }}
-      >
-        <title>Mở thêm 1 đời phía trên ({node.member.fullName})</title>
-        <line
-          x1={cx}
-          y1={pillY + pillH}
-          x2={cx}
-          y2={node.y + (compact ? 2 : 0)}
-          stroke={isMaternal ? palette.edgeMaternal : palette.edgePaternal}
-          strokeWidth={1.3}
-          strokeDasharray="3 2"
-          pointerEvents="none"
-        />
-        <rect
-          x={cx - pillW / 2 - 4}
-          y={pillY - 4}
-          width={pillW + 8}
-          height={pillH + 8}
-          rx={(pillH + 8) / 2}
-          fill="transparent"
-        />
-        <rect
-          x={cx - pillW / 2}
-          y={pillY}
-          width={pillW}
-          height={pillH}
-          rx={pillH / 2}
-          fill={fillBg}
-          stroke={strokeClr}
-          strokeWidth={1.1}
-        />
-        <text
-          x={cx}
-          y={pillY + 12.8}
-          textAnchor="middle"
-          fontSize="8.8"
-          fontWeight="700"
-          fill={textClr}
-        >
-          {expandLabel}
-        </text>
+      <g key={`hg-anc-up-grp-${node.id}`}>
+        {showPrimaryUp &&
+          renderSingleUpPill({
+            keySuffix: 'primary',
+            memberId: node.member.id,
+            memberName: node.member.fullName,
+            isExpanded: node.isExpandedUp,
+            branchSide: node.upLeftSide ?? node.side,
+            isRightBranch: false,
+            pillCenterX: primaryPillX,
+            stemTargetX: primaryStemX,
+          })}
+        {showSpouseUp &&
+          node.spouseMemberIdForUp &&
+          renderSingleUpPill({
+            keySuffix: 'spouse',
+            memberId: node.spouseMemberIdForUp,
+            memberName: bioSpouseObj?.fullName ?? 'Bên ngoại',
+            isExpanded: Boolean(node.spouseIsExpandedUp),
+            branchSide: node.upRightSide ?? 'maternal',
+            isRightBranch: true,
+            pillCenterX: spousePillX,
+            stemTargetX: spouseStemX,
+          })}
       </g>
     );
   };
@@ -1193,6 +1434,32 @@ export const HourglassVectorCanvas = React.forwardRef<
             </feMerge>
           </filter>
           {layout.nodes.map((node) => {
+            if (node.isCoreCoupleRow && node.coupleSlots && node.coupleSlots.length > 0) {
+              const coreAvR = compact ? 19 : 16;
+              return (
+                <React.Fragment key={`hg-clip-core-${node.id}`}>
+                  {!compact && (
+                    <clipPath id={`hg-core-card-clip-${node.id}`}>
+                      <rect
+                        x={node.x}
+                        y={node.y}
+                        width={node.boxW}
+                        height={node.boxH}
+                        rx={11}
+                      />
+                    </clipPath>
+                  )}
+                  {node.coupleSlots.map((slot) => (
+                    <clipPath
+                      key={`hg-core-av-${node.id}-${slot.member.id}`}
+                      id={`hg-core-av-${node.id}-${slot.member.id}`}
+                    >
+                      <circle cx={slot.avatarCx} cy={slot.avatarCy} r={coreAvR} />
+                    </clipPath>
+                  ))}
+                </React.Fragment>
+              );
+            }
             const pCx = compact ? node.primaryX + node.primaryW / 2 : node.primaryX + 25;
             const pCy = compact ? node.primaryY + 23 : node.primaryY + node.primaryH / 2;
             const pR = compact ? 19 : 17;
@@ -1256,7 +1523,7 @@ export const HourglassVectorCanvas = React.forwardRef<
         </defs>
 
         <g transform={`translate(${camera.x.toFixed(1)}, ${camera.y.toFixed(1)}) scale(${camera.zoom.toFixed(4)})`}>
-          {/* 1. SECTION LABELS ("Bên nội" / "Bên ngoại") */}
+          {/* 1. SECTION LABELS ("Bên nội" / "Bên ngoại" / "Bên nhà vợ") */}
           {layout.sectionLabels.map((lbl) => (
             <text
               key={lbl.id}
@@ -1266,8 +1533,14 @@ export const HourglassVectorCanvas = React.forwardRef<
               fontSize="10.5"
               fontWeight="700"
               letterSpacing="0.06em"
-              fill={lbl.side === 'maternal' ? palette.textMaternalRole : palette.textPaternalRole}
-              opacity={0.9}
+              fill={
+                lbl.side === 'inlaw'
+                  ? palette.textInLawRole
+                  : lbl.side === 'maternal'
+                    ? palette.textMaternalRole
+                    : palette.textPaternalRole
+              }
+              opacity={0.92}
               pointerEvents="none"
             >
               {lbl.text.toUpperCase()}
@@ -1279,13 +1552,17 @@ export const HourglassVectorCanvas = React.forwardRef<
             const isHighlighted = selectionHighlight.active && selectionHighlight.edgeIds.has(edge.id);
             const isDimmed = selectionHighlight.active && !isHighlighted;
             const strokeColor =
-              edge.side === 'maternal'
+              edge.side === 'inlaw'
                 ? isHighlighted
-                  ? palette.edgeMaternalHighlight
-                  : palette.edgeMaternal
-                : isHighlighted
-                  ? palette.edgeHighlight
-                  : palette.edgePaternal;
+                  ? palette.edgeInLawHighlight
+                  : palette.edgeInLaw
+                : edge.side === 'maternal'
+                  ? isHighlighted
+                    ? palette.edgeMaternalHighlight
+                    : palette.edgeMaternal
+                  : isHighlighted
+                    ? palette.edgeHighlight
+                    : palette.edgePaternal;
             return (
               <path
                 key={edge.id}
@@ -1295,11 +1572,7 @@ export const HourglassVectorCanvas = React.forwardRef<
                 strokeWidth={isHighlighted ? 2.6 : 1.55}
                 strokeLinecap="round"
                 strokeDasharray={
-                  edge.kind === 'half_sibling'
-                    ? '5 3.5'
-                    : edge.kind === 'collateral'
-                      ? undefined
-                      : undefined
+                  edge.kind === 'half_sibling' ? '5 3.5' : undefined
                 }
                 opacity={isDimmed ? 0.28 : 0.95}
                 pointerEvents="none"
@@ -1369,49 +1642,73 @@ export const HourglassVectorCanvas = React.forwardRef<
             );
           })}
 
-          {/* 4. INTERACTIVE BRANCH CHIPS (+N Cô/Bác, +N Cậu/Dì, +Bên ngoại, +N ACE, ↑ Đời trên) */}
+          {/* 4. INTERACTIVE BRANCH CHIPS (+N Cô/Bác, +N Cậu/Dì, +Bên ngoại, +N ACE, +N ACE vợ/chồng, ↑ Đời trên, ↑ Nhà vợ) */}
           {layout.chips.map((chip) => {
             const isMaternal = chip.side === 'maternal';
-            const isVerticalTopChip = chip.kind === 'parents_up';
-            const chipBg = isVerticalTopChip
-              ? isGold
-                ? '#35291A'
-                : '#064E3B'
-              : chip.expanded
-                ? palette.badgeCollapseBg
-                : isMaternal
-                  ? isGold
-                    ? '#3A2314'
-                    : '#FFF7ED'
-                  : isGold
-                    ? '#1A2B22'
-                    : '#ECFDF5';
-            const chipStroke = isVerticalTopChip
-              ? isGold
-                ? '#F2C15A'
-                : '#064E3B'
-              : chip.expanded
-                ? palette.badgeCollapseBorder
-                : isMaternal
-                  ? isGold
-                    ? '#D97706'
-                    : '#EA580C'
-                  : isGold
-                    ? '#34D399'
-                    : '#059669';
-            const chipText = isVerticalTopChip
-              ? isGold
-                ? '#F5C76B'
-                : '#FFFFFF'
-              : chip.expanded
-                ? palette.badgeCollapseText
-                : isMaternal
-                  ? isGold
-                    ? '#FDBA74'
-                    : '#C2410C'
-                  : isGold
-                    ? '#6EE7B7'
-                    : '#065F46';
+            const isInLawChip =
+              chip.kind === 'inlaw_side' || chip.kind === 'inlaw_siblings';
+            const isVerticalTopChip =
+              chip.kind === 'parents_up' || chip.kind === 'inlaw_side';
+            const chipBg =
+              chip.kind === 'parents_up'
+                ? isGold
+                  ? '#35291A'
+                  : '#064E3B'
+                : isInLawChip
+                  ? chip.expanded
+                    ? palette.badgeCollapseBg
+                    : isGold
+                      ? '#3A1A25'
+                      : '#FFF1F2'
+                  : chip.expanded
+                    ? palette.badgeCollapseBg
+                    : isMaternal
+                      ? isGold
+                        ? '#3A2314'
+                        : '#FFF7ED'
+                      : isGold
+                        ? '#1A2B22'
+                        : '#ECFDF5';
+            const chipStroke =
+              chip.kind === 'parents_up'
+                ? isGold
+                  ? '#F2C15A'
+                  : '#064E3B'
+                : isInLawChip
+                  ? chip.expanded
+                    ? palette.badgeCollapseBorder
+                    : isGold
+                      ? '#FDA4AF'
+                      : '#E11D48'
+                  : chip.expanded
+                    ? palette.badgeCollapseBorder
+                    : isMaternal
+                      ? isGold
+                        ? '#D97706'
+                        : '#EA580C'
+                      : isGold
+                        ? '#34D399'
+                        : '#059669';
+            const chipText =
+              chip.kind === 'parents_up'
+                ? isGold
+                  ? '#F5C76B'
+                  : '#FFFFFF'
+                : isInLawChip
+                  ? chip.expanded
+                    ? palette.badgeCollapseText
+                    : isGold
+                      ? '#FDA4AF'
+                      : '#BE123C'
+                  : chip.expanded
+                    ? palette.badgeCollapseText
+                    : isMaternal
+                      ? isGold
+                        ? '#FDBA74'
+                        : '#C2410C'
+                      : isGold
+                        ? '#6EE7B7'
+                        : '#065F46';
             const chipMidY = chip.y + chip.h / 2;
             const connectorX = isVerticalTopChip
               ? chip.x + chip.w / 2
@@ -1479,6 +1776,7 @@ export const HourglassVectorCanvas = React.forwardRef<
             );
             const isDeceased = !m.isLiving;
             const isMaternal = node.side === 'maternal';
+            const isInLaw = node.side === 'inlaw';
             const isDimmed =
               selectionHighlight.active && !selectionHighlight.nodeIds.has(node.id);
             const nodeOpacity = isDimmed ? 0.34 : 1;
@@ -1487,12 +1785,376 @@ export const HourglassVectorCanvas = React.forwardRef<
               ? isGold
                 ? '#F5C76B'
                 : '#065F46'
-              : isMaternal
-                ? palette.textMaternalRole
-                : palette.textPaternalRole;
+              : isInLaw
+                ? palette.textInLawRole
+                : isMaternal
+                  ? palette.textMaternalRole
+                  : palette.textPaternalRole;
 
             /* ==================== MODE A: COMPACT ICON TRÒN ==================== */
             if (compact) {
+              // A0: V4 EQUAL-WEIGHT TOUCHING CORE COUPLE (Focus, Cha♥Mẹ, Ông♥Bà, Bố♥Mẹ vợ/chồng) — ZERO BAR, KISSING HEART
+              if (node.isCoreCoupleRow && node.coupleSlots && node.coupleSlots.length >= 2) {
+                const slots = node.coupleSlots;
+                const isPair = slots.length === 2;
+                const heartX = node.heartMidX ?? node.x + node.boxW / 2;
+                const heartY = node.heartMidY ?? node.y + 23;
+                const heartDivorced = Boolean(node.heartIsDivorced);
+                const divorcedClr = isGold ? '#7A6C58' : '#94A3B8';
+
+                return (
+                  <g key={node.id} opacity={nodeOpacity}>
+                    {renderAncestorUpToggle(node)}
+
+                    {/* Subtle Clean Label Backdrop Below Equal Circles */}
+                    <rect
+                      x={node.x + 2}
+                      y={node.y + 45}
+                      width={node.boxW - 4}
+                      height={node.boxH - 46}
+                      rx={8.5}
+                      fill={
+                        isFocus
+                          ? isGold
+                            ? '#342615'
+                            : '#064E3B'
+                          : isInLaw
+                            ? palette.cardInLawBg
+                            : isGold
+                              ? '#1B1611'
+                              : '#FFFFFF'
+                      }
+                      fillOpacity={isFocus ? 0.96 : 0.92}
+                      stroke={
+                        isSelected || isSpouseSelected
+                          ? palette.cardSelectedBorder
+                          : isFocus
+                            ? isGold
+                              ? '#F2C15A'
+                              : '#064E3B'
+                            : isInLaw
+                              ? palette.cardInLawBorder
+                              : palette.cardBorder
+                      }
+                      strokeWidth={isFocus || isSelected || isSpouseSelected ? 1.25 : 0.75}
+                      strokeOpacity={isFocus ? 0.95 : 0.55}
+                      pointerEvents="none"
+                    />
+
+                    {/* Equal-Size r=20 Partner Circles Touching Side-by-Side */}
+                    {slots.map((slot) => {
+                      const sm = slot.member;
+                      const slotSel = selectedMemberId === sm.id;
+                      const slotDeceased = !sm.isLiving;
+                      const slotRing = slotSel
+                        ? palette.cardSelectedBorder
+                        : slot.isDivorced
+                          ? divorcedClr
+                          : isFocus && slot.isPrimary
+                            ? isGold
+                              ? '#F5C76B'
+                              : '#064E3B'
+                            : isInLaw
+                              ? isGold
+                                ? '#E899A8'
+                                : '#BE123C'
+                              : isMaternal
+                                ? isGold
+                                  ? '#E08E5A'
+                                  : '#D97706'
+                                : sm.gender === 'female'
+                                  ? isGold
+                                    ? '#D48C9A'
+                                    : '#E11D48'
+                                  : isGold
+                                    ? '#C4A26B'
+                                    : '#047857';
+
+                      return (
+                        <g
+                          key={`hg-core-c-slot-${node.id}-${sm.id}`}
+                          data-node-hit="true"
+                          className="cursor-pointer"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (dragRef.current.moved) return;
+                            handleTapMember(sm.id, {
+                              x: slot.slotX,
+                              y: slot.slotY,
+                              w: slot.slotW,
+                              h: slot.slotH,
+                            });
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            if (!isMobile && sm.id !== focusMember.id) {
+                              onSetAsFocus(sm.id);
+                            } else {
+                              onOpenQuickProfile(sm.id);
+                            }
+                          }}
+                        >
+                          <title>
+                            {sm.fullName} ({slot.roleLabel})
+                          </title>
+                          {isFocus && slot.displayIndex <= 1 && (
+                            <circle
+                              cx={slot.avatarCx}
+                              cy={slot.avatarCy}
+                              r={23.2}
+                              fill="none"
+                              stroke={isGold ? '#F5C76B' : '#065F46'}
+                              strokeWidth={1.35}
+                              strokeOpacity={slot.isPrimary ? 0.65 : 0.4}
+                              pointerEvents="none"
+                            />
+                          )}
+                          <circle
+                            cx={slot.avatarCx}
+                            cy={slot.avatarCy}
+                            r={20}
+                            fill={slot.isPrimary ? palette.avatarBg : palette.spouseBg}
+                            stroke={slotRing}
+                            strokeWidth={slotSel || (isFocus && slot.isPrimary) ? 2.2 : 1.8}
+                            strokeDasharray={slot.isDivorced ? '3 2' : undefined}
+                            opacity={slot.isDivorced ? 0.78 : 1}
+                          />
+                          {sm.photoUrl ? (
+                            <image
+                              href={sm.photoUrl}
+                              x={slot.avatarCx - 19}
+                              y={slot.avatarCy - 19}
+                              width={38}
+                              height={38}
+                              preserveAspectRatio="xMidYMid slice"
+                              clipPath={`url(#hg-core-av-${node.id}-${sm.id})`}
+                              opacity={slot.isDivorced ? 0.65 : slotDeceased ? 0.82 : 1}
+                            />
+                          ) : (
+                            <text
+                              x={slot.avatarCx}
+                              y={slot.avatarCy + 3.8}
+                              textAnchor="middle"
+                              fontSize="9.8"
+                              fontWeight="700"
+                              fill={slot.isPrimary ? palette.textPrimary : palette.textSpouse}
+                            >
+                              {getInitials(sm.fullName)}
+                            </text>
+                          )}
+                          {slot.isPrimary && slot.doi != null && (
+                            <g pointerEvents="none">
+                              <rect
+                                x={slot.avatarCx - 25}
+                                y={slot.avatarCy - 21}
+                                width={21}
+                                height={12}
+                                rx={6}
+                                fill={isGold ? '#2B2218' : '#FFFFFF'}
+                                stroke={palette.cardBorder}
+                                strokeWidth={0.95}
+                              />
+                              <text
+                                x={slot.avatarCx - 14.5}
+                                y={slot.avatarCy - 12.2}
+                                textAnchor="middle"
+                                fontSize="7.5"
+                                fontWeight="700"
+                                fill={isGold ? '#F2C15A' : '#44403C'}
+                              >
+                                Đ{slot.doi}
+                              </text>
+                            </g>
+                          )}
+                          {node.tier <= -2 && (slot.siblingsCount ?? 0) > 0 && (() => {
+                            const sibCnt = slot.siblingsCount!;
+                            const pillW = sibCnt >= 10 ? 37 : 33;
+                            const isLastSlot = slot.displayIndex === slots.length - 1;
+                            const bx = slot.isPrimary
+                              ? slot.avatarCx - pillW - 3
+                              : isLastSlot
+                                ? slot.avatarCx + 3
+                                : slot.avatarCx - pillW / 2;
+                            const by =
+                              !slot.isPrimary && !isLastSlot
+                                ? slot.avatarCy - 21
+                                : slot.avatarCy + 8.5;
+                            return renderAncestorSibBadge(bx, by, sibCnt);
+                          })()}
+                        </g>
+                      );
+                    })}
+
+                    {/* Kissing Heart Emblem Directly Bridging Seam 0–1 (ZERO Horizontal Bar) */}
+                    <g pointerEvents="none">
+                      <circle cx={heartX} cy={heartY} r={8.6} fill={palette.bg} />
+                      <circle
+                        cx={heartX}
+                        cy={heartY}
+                        r={7.1}
+                        fill={heartDivorced ? palette.cardBg : palette.heartRing}
+                        stroke={heartDivorced ? divorcedClr : palette.heartFill}
+                        strokeWidth={1.1}
+                      />
+                      {heartDivorced ? (
+                        <g>
+                          <circle
+                            cx={heartX}
+                            cy={heartY}
+                            r={3.3}
+                            fill="none"
+                            stroke={divorcedClr}
+                            strokeWidth={1.1}
+                          />
+                          <line
+                            x1={heartX - 2.3}
+                            y1={heartY + 2.3}
+                            x2={heartX + 2.3}
+                            y2={heartY - 2.3}
+                            stroke={divorcedClr}
+                            strokeWidth={1.1}
+                          />
+                        </g>
+                      ) : (
+                        <path
+                          d={HEART_UNIT_PATH}
+                          transform={`translate(${heartX}, ${heartY + 0.4}) scale(3.55)`}
+                          fill={palette.heartFill}
+                        />
+                      )}
+                    </g>
+
+                    {/* Captions Below Circles (Side-by-Side Non-Colliding Columns) */}
+                    {isPair ? (
+                      <>
+                        {/* Left Partner Caption (Right-Aligned Toward Heart Axis) */}
+                        <text
+                          x={heartX - 5}
+                          y={node.y + 57.5}
+                          textAnchor="end"
+                          fontSize="9.1"
+                          fontWeight="700"
+                          fill={isFocus && !isGold ? '#FFFFFF' : palette.textPrimary}
+                          pointerEvents="none"
+                        >
+                          {truncateText(getShortName(slots[0].member.fullName), 12)}
+                        </text>
+                        <text
+                          x={heartX - 5}
+                          y={node.y + 69.5}
+                          textAnchor="end"
+                          fontSize="7.6"
+                          fontWeight="600"
+                          fill={isFocus && !isGold ? '#FDE68A' : roleColor}
+                          pointerEvents="none"
+                        >
+                          {truncateText(slots[0].roleLabel, 12)}
+                        </text>
+                        {/* Subtle Vertical Hairline Between Pair Captions */}
+                        <line
+                          x1={heartX}
+                          y1={node.y + 50}
+                          x2={heartX}
+                          y2={node.y + 73}
+                          stroke={isFocus && !isGold ? '#34D399' : palette.cardBorder}
+                          strokeWidth={0.75}
+                          strokeOpacity={0.45}
+                          pointerEvents="none"
+                        />
+                        {/* Right Partner Caption (Left-Aligned Away From Heart Axis) */}
+                        <text
+                          x={heartX + 5}
+                          y={node.y + 57.5}
+                          textAnchor="start"
+                          fontSize="9.1"
+                          fontWeight="700"
+                          fill={
+                            isFocus && !isGold
+                              ? '#ECFDF5'
+                              : slots[1].isDivorced
+                                ? palette.textSecondary
+                                : palette.textPrimary
+                          }
+                          pointerEvents="none"
+                        >
+                          {truncateText(
+                            `${slots[1].isDivorced ? '⊘ ' : ''}${getShortName(slots[1].member.fullName)}`,
+                            12
+                          )}
+                        </text>
+                        <text
+                          x={heartX + 5}
+                          y={node.y + 69.5}
+                          textAnchor="start"
+                          fontSize="7.6"
+                          fontWeight="600"
+                          fill={
+                            isFocus && !isGold
+                              ? '#A7F3D0'
+                              : isInLaw
+                                ? palette.textInLawRole
+                                : slots[1].isBioSpouse && node.role === 'ancestor'
+                                  ? palette.textMaternalRole
+                                  : palette.textSpouse
+                          }
+                          pointerEvents="none"
+                        >
+                          {truncateText(slots[1].roleLabel, 12)}
+                        </text>
+                      </>
+                    ) : (
+                      slots.map((slot) => (
+                        <g key={`hg-core-cap-${node.id}-${slot.member.id}`} pointerEvents="none">
+                          <text
+                            x={slot.slotX + slot.slotW / 2}
+                            y={node.y + 57.5}
+                            textAnchor="middle"
+                            fontSize="8.3"
+                            fontWeight="700"
+                            fill={
+                              isFocus && !isGold
+                                ? '#FFFFFF'
+                                : slot.isDivorced
+                                  ? palette.textSecondary
+                                  : palette.textPrimary
+                            }
+                          >
+                            {truncateText(getShortName(slot.member.fullName), 10)}
+                          </text>
+                          <text
+                            x={slot.slotX + slot.slotW / 2}
+                            y={node.y + 70.5}
+                            textAnchor="middle"
+                            fontSize="7.2"
+                            fontWeight="600"
+                            fill={
+                              isFocus && !isGold
+                                ? slot.isPrimary
+                                  ? '#FDE68A'
+                                  : '#A7F3D0'
+                                : slot.isPrimary
+                                  ? roleColor
+                                  : slot.isBioSpouse
+                                    ? palette.textMaternalRole
+                                    : palette.textSpouse
+                            }
+                          >
+                            {truncateText(slot.roleLabel, 10)}
+                          </text>
+                        </g>
+                      ))
+                    )}
+
+                    {/* Downstream Toggles (Each Wife's Branch Toggle Directly Under Her Own Circle!) */}
+                    {node.isMultiSpouseCluster && node.spouseBranches.length > 0
+                      ? node.spouseBranches.map((br) =>
+                          renderSpouseBranchToggle(node, br, br.toggleX, node.y + node.boxH - 2)
+                        )
+                      : renderDownToggle(node)}
+                  </g>
+                );
+              }
+
               const cx = node.primaryX + node.primaryW / 2;
               const cy = node.primaryY + 23;
               const ringColor =
@@ -1500,17 +2162,21 @@ export const HourglassVectorCanvas = React.forwardRef<
                   ? isGold
                     ? '#F5C76B'
                     : '#064E3B'
-                  : isMaternal
+                  : isInLaw
                     ? isGold
-                      ? '#E08E5A'
-                      : '#D97706'
-                    : m.gender === 'female'
+                      ? '#E899A8'
+                      : '#BE123C'
+                    : isMaternal
                       ? isGold
-                        ? '#D48C9A'
-                        : '#E11D48'
-                      : isGold
-                        ? '#A6895B'
-                        : '#047857';
+                        ? '#E08E5A'
+                        : '#D97706'
+                      : m.gender === 'female'
+                        ? isGold
+                          ? '#D48C9A'
+                          : '#E11D48'
+                        : isGold
+                          ? '#A6895B'
+                          : '#047857';
 
               // A1: SLEEK BOTTOM-RIGHT COMPANION SPOUSE CHAIN (2+ WIVES/HUSBANDS) IN ICON TRÒN MODE
               if (showSpouses && node.isMultiSpouseCluster) {
@@ -1903,6 +2569,13 @@ export const HourglassVectorCanvas = React.forwardRef<
                       </g>
                     )}
 
+                    {/* Passive +N ACE Indicator Badge on Single-Person Ancestors Tier <= -2 */}
+                    {node.role === 'ancestor' &&
+                      node.tier <= -2 &&
+                      !hasSpouse &&
+                      (node.ancestorSiblingsCount ?? 0) > 0 &&
+                      renderAncestorSibBadge(cx + 5, cy + 8.5, node.ancestorSiblingsCount!)}
+
                     {/* Name & Role */}
                     <rect
                       x={node.x + 2}
@@ -2036,27 +2709,338 @@ export const HourglassVectorCanvas = React.forwardRef<
 
             /* ==================== MODE B: CLASSIC UNIFIED FUSED ARCHIVAL CARDS ==================== */
             const isFusedCouple = Boolean(
-              showSpouses && node.spouse && node.compactCoupleStacked
+              (showSpouses || Boolean(node.bioSpouseId)) && node.spouse && node.compactCoupleStacked
             );
             const cardFill = isFocus
               ? palette.cardFocusBg
-              : isMaternal
-                ? palette.cardMaternalBg
-                : isDeceased
-                  ? palette.cardDeceasedBg
-                  : palette.cardBg;
+              : isInLaw
+                ? palette.cardInLawBg
+                : isMaternal
+                  ? palette.cardMaternalBg
+                  : isDeceased
+                    ? palette.cardDeceasedBg
+                    : palette.cardBg;
             const cardStroke =
               isSelected || isSpouseSelected
                 ? palette.cardSelectedBorder
                 : isFocus
                   ? palette.cardFocusBorder
-                  : isMaternal
-                    ? palette.cardMaternalBorder
-                    : palette.cardBorder;
+                  : isInLaw
+                    ? palette.cardInLawBorder
+                    : isMaternal
+                      ? palette.cardMaternalBorder
+                      : palette.cardBorder;
             const isLightFocus = isFocus && !isGold;
             const titleColor = isLightFocus ? '#FFFFFF' : palette.textPrimary;
             const subColor = isLightFocus ? '#A7F3D0' : palette.textSecondary;
             const kickerColor = isLightFocus ? '#FDE68A' : roleColor;
+
+            // B0: V4 EQUAL-WEIGHT SEAMLESSLY JOINED CORE COUPLE CARD (Focus, Cha♥Mẹ, Ông♥Bà, Bố♥Mẹ vợ/chồng) — ZERO BAR, HEART ON SEAM
+            if (node.isCoreCoupleRow && node.coupleSlots && node.coupleSlots.length >= 2) {
+              const slots = node.coupleSlots;
+              const heartX = node.heartMidX ?? node.x + node.boxW / 2;
+              const heartY = node.heartMidY ?? node.y + node.boxH / 2;
+              const heartDivorced = Boolean(node.heartIsDivorced);
+              const divorcedClr = isGold ? '#7A6C58' : '#94A3B8';
+
+              return (
+                <g key={node.id} opacity={nodeOpacity}>
+                  {renderAncestorUpToggle(node)}
+
+                  {isFocus && (
+                    <rect
+                      x={node.x - 4.5}
+                      y={node.y - 4.5}
+                      width={node.boxW + 9}
+                      height={node.boxH + 9}
+                      rx={14.5}
+                      fill="none"
+                      stroke={isGold ? '#F5C76B' : '#065F46'}
+                      strokeWidth={1.6}
+                      strokeOpacity={0.55}
+                      filter={isGold ? 'url(#hg-gold-glow)' : undefined}
+                      pointerEvents="none"
+                    />
+                  )}
+
+                  {/* Seamlessly Joined Equal-Weight Halves Inside Single Rounded Frame */}
+                  <g clipPath={`url(#hg-core-card-clip-${node.id})`}>
+                    {slots.map((slot, idx) => {
+                      const sm = slot.member;
+                      const slotSel = selectedMemberId === sm.id;
+                      const slotDeceased = !sm.isLiving;
+                      const slotBg = slot.isPrimary
+                        ? cardFill
+                        : slotSel
+                          ? isGold
+                            ? '#352A1B'
+                            : '#ECFDF5'
+                          : isFocus
+                            ? isGold
+                              ? '#251C10'
+                              : '#085E47'
+                            : isInLaw
+                              ? palette.cardInLawBg
+                              : palette.spouseBg;
+                      const slotTitleClr = isLightFocus
+                        ? '#FFFFFF'
+                        : slot.isDivorced
+                          ? palette.textSecondary
+                          : palette.textPrimary;
+                      const slotSubClr = isLightFocus ? '#A7F3D0' : palette.textSecondary;
+                      const slotKickerClr = isLightFocus
+                        ? slot.isPrimary
+                          ? '#FDE68A'
+                          : '#D1FAE5'
+                        : slot.isPrimary
+                          ? roleColor
+                          : isInLaw
+                            ? palette.textInLawRole
+                            : slot.isBioSpouse && node.role === 'ancestor'
+                              ? palette.textMaternalRole
+                              : palette.textSpouse;
+                      const slotLife = formatLifeShort(sm);
+                      const slotKicker = [
+                        slot.roleLabel,
+                        slot.doi != null ? `Đ${slot.doi}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+                      const textStartX = slot.avatarCx + 22;
+                      const maxNameChars = Math.max(12, Math.floor((slot.slotX + slot.slotW - textStartX - 6) / 6.1));
+
+                      return (
+                        <g
+                          key={`hg-core-f-slot-${node.id}-${sm.id}`}
+                          data-node-hit="true"
+                          className="cursor-pointer"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (dragRef.current.moved) return;
+                            handleTapMember(sm.id, {
+                              x: slot.slotX,
+                              y: slot.slotY,
+                              w: slot.slotW,
+                              h: slot.slotH,
+                            });
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            if (!isMobile && sm.id !== focusMember.id) {
+                              onSetAsFocus(sm.id);
+                            } else {
+                              onOpenQuickProfile(sm.id);
+                            }
+                          }}
+                        >
+                          <rect
+                            x={slot.slotX}
+                            y={slot.slotY}
+                            width={slot.slotW}
+                            height={slot.slotH}
+                            fill={slotBg}
+                          />
+                          {idx >= 1 && (
+                            <line
+                              x1={slot.slotX}
+                              y1={slot.slotY + 5}
+                              x2={slot.slotX}
+                              y2={slot.slotY + slot.slotH - 5}
+                              stroke={
+                                slot.isDivorced
+                                  ? divorcedClr
+                                  : isLightFocus
+                                    ? '#34D399'
+                                    : isInLaw
+                                      ? palette.cardInLawBorder
+                                      : palette.spouseBorder
+                              }
+                              strokeWidth={1}
+                              strokeOpacity={0.58}
+                              strokeDasharray={idx >= 2 || slot.isDivorced ? '3 2.5' : undefined}
+                              pointerEvents="none"
+                            />
+                          )}
+                          {isFarZoom ? (
+                            <text
+                              x={slot.slotX + slot.slotW / 2}
+                              y={slot.slotY + slot.slotH / 2 + 4}
+                              textAnchor="middle"
+                              fontSize="11.5"
+                              fontWeight="700"
+                              fill={slotTitleClr}
+                            >
+                              {truncateText(getShortName(sm.fullName), 13)}
+                            </text>
+                          ) : (
+                            <>
+                              <circle
+                                cx={slot.avatarCx}
+                                cy={slot.avatarCy}
+                                r={16.5}
+                                fill={palette.avatarBg}
+                                stroke={
+                                  slotSel
+                                    ? palette.cardSelectedBorder
+                                    : slot.isDivorced
+                                      ? divorcedClr
+                                      : isFocus
+                                        ? isGold
+                                          ? '#F5C76B'
+                                          : '#FCD34D'
+                                        : isInLaw
+                                          ? isGold
+                                            ? '#E899A8'
+                                            : '#E11D48'
+                                          : isMaternal
+                                            ? isGold
+                                              ? '#D97706'
+                                              : '#EA580C'
+                                            : sm.gender === 'female'
+                                              ? isGold
+                                                ? '#C57F8D'
+                                                : '#FDA4AF'
+                                              : isGold
+                                                ? '#8C7552'
+                                                : '#6EE7B7'
+                                }
+                                strokeWidth={slotSel ? 1.8 : 1.45}
+                                strokeDasharray={slot.isDivorced ? '2.5 2' : undefined}
+                              />
+                              {sm.photoUrl ? (
+                                <image
+                                  href={sm.photoUrl}
+                                  x={slot.avatarCx - 16}
+                                  y={slot.avatarCy - 16}
+                                  width={32}
+                                  height={32}
+                                  preserveAspectRatio="xMidYMid slice"
+                                  clipPath={`url(#hg-core-av-${node.id}-${sm.id})`}
+                                  opacity={slot.isDivorced ? 0.65 : slotDeceased ? 0.82 : 1}
+                                />
+                              ) : (
+                                <text
+                                  x={slot.avatarCx}
+                                  y={slot.avatarCy + 3.8}
+                                  textAnchor="middle"
+                                  fontSize="9.8"
+                                  fontWeight="700"
+                                  fill={isGold ? '#F2D9A6' : '#334155'}
+                                >
+                                  {getInitials(sm.fullName)}
+                                </text>
+                              )}
+                              <text
+                                x={textStartX}
+                                y={slot.slotY + 18.5}
+                                fontSize="8.4"
+                                fontWeight="700"
+                                fill={slotKickerClr}
+                              >
+                                {truncateText(
+                                  slotKicker,
+                                  node.tier <= -2 && (slot.siblingsCount ?? 0) > 0 ? 11 : 18
+                                )}
+                              </text>
+                              {node.tier <= -2 &&
+                                (slot.siblingsCount ?? 0) > 0 &&
+                                renderAncestorSibBadge(
+                                  slot.slotX +
+                                    slot.slotW -
+                                    (slot.siblingsCount! >= 10 ? 37 : 33) -
+                                    5,
+                                  slot.slotY + 6,
+                                  slot.siblingsCount!
+                                )}
+                              <text
+                                x={textStartX}
+                                y={slot.slotY + 34.5}
+                                fontSize="10.8"
+                                fontWeight="700"
+                                fill={slotTitleClr}
+                              >
+                                {truncateText(
+                                  `${slot.isDivorced ? '⊘ ' : ''}${sm.fullName}`,
+                                  maxNameChars
+                                )}
+                              </text>
+                              <text
+                                x={textStartX}
+                                y={slot.slotY + 49}
+                                fontSize="8.4"
+                                fontWeight="500"
+                                fill={slotSubClr}
+                              >
+                                {truncateText(slotLife || sm.id, 18)}
+                              </text>
+                            </>
+                          )}
+                        </g>
+                      );
+                    })}
+                  </g>
+
+                  {/* Single Crisp Outer Border Over Joined Core Couple Card */}
+                  <rect
+                    x={node.x}
+                    y={node.y}
+                    width={node.boxW}
+                    height={node.boxH}
+                    rx={11}
+                    fill="none"
+                    stroke={cardStroke}
+                    strokeWidth={isFocus || isSelected || isSpouseSelected ? 2 : 1.25}
+                    pointerEvents="none"
+                  />
+
+                  {/* Kissing Heart Emblem Centered on Seam 0–1 (ZERO Horizontal Bar) */}
+                  <g pointerEvents="none">
+                    <circle
+                      cx={heartX}
+                      cy={heartY}
+                      r={8.4}
+                      fill={heartDivorced ? palette.cardBg : palette.heartRing}
+                      stroke={heartDivorced ? divorcedClr : palette.heartFill}
+                      strokeWidth={1.15}
+                    />
+                    {heartDivorced ? (
+                      <g>
+                        <circle
+                          cx={heartX}
+                          cy={heartY}
+                          r={3.8}
+                          fill="none"
+                          stroke={divorcedClr}
+                          strokeWidth={1.15}
+                        />
+                        <line
+                          x1={heartX - 2.6}
+                          y1={heartY + 2.6}
+                          x2={heartX + 2.6}
+                          y2={heartY - 2.6}
+                          stroke={divorcedClr}
+                          strokeWidth={1.15}
+                        />
+                      </g>
+                    ) : (
+                      <path
+                        d={HEART_UNIT_PATH}
+                        transform={`translate(${heartX}, ${heartY + 0.5}) scale(4.0)`}
+                        fill={palette.heartFill}
+                      />
+                    )}
+                  </g>
+
+                  {/* Downstream Toggles (Each Wife's Branch Toggle Directly Under Her Own Column!) */}
+                  {node.isMultiSpouseCluster && node.spouseBranches.length > 0
+                    ? node.spouseBranches.map((br) =>
+                        renderSpouseBranchToggle(node, br, br.toggleX, node.y + node.boxH)
+                      )
+                    : renderDownToggle(node)}
+                </g>
+              );
+            }
+
             const avatarCx = node.primaryX + 25;
             const avatarCy = node.primaryY + node.primaryH / 2;
             const lifeStr = formatLifeShort(m);
@@ -2193,8 +3177,26 @@ export const HourglassVectorCanvas = React.forwardRef<
                         fontWeight="700"
                         fill={kickerColor}
                       >
-                        {truncateText(kickerText, 22)}
+                        {truncateText(
+                          kickerText,
+                          node.role === 'ancestor' &&
+                            node.tier <= -2 &&
+                            (node.ancestorSiblingsCount ?? 0) > 0
+                            ? 13
+                            : 22
+                        )}
                       </text>
+                      {node.role === 'ancestor' &&
+                        node.tier <= -2 &&
+                        (node.ancestorSiblingsCount ?? 0) > 0 &&
+                        renderAncestorSibBadge(
+                          node.primaryX +
+                            node.primaryW -
+                            (node.ancestorSiblingsCount! >= 10 ? 37 : 33) -
+                            6,
+                          node.primaryY + 6,
+                          node.ancestorSiblingsCount!
+                        )}
                       <text
                         x={node.primaryX + 50}
                         y={node.primaryY + 33}
@@ -2234,11 +3236,22 @@ export const HourglassVectorCanvas = React.forwardRef<
                           const stripY = node.spouseY + spIdx * stripH;
                           const stripSelected = selectedMemberId === sp.id;
                           const isLastStrip = spIdx === visibleStrips.length - 1;
+                          const isBioMotherInMulti = Boolean(
+                            isMulti && node.role === 'ancestor' && node.bioSpouseId === sp.id
+                          );
+                          const singleRolePrefix =
+                            node.role === 'ancestor' && node.bioSpouseRoleLabel && node.bioSpouseId === sp.id
+                              ? `${node.bioSpouseRoleLabel}: `
+                              : `${sp.gender === 'female' ? 'Vợ' : 'Chồng'}: `;
                           const labelText = isMulti
                             ? `${toCircledNumber(entry.displayIndex)} ${sp.fullName}${
-                                entry.isDivorced ? ' (Ly hôn)' : ''
+                                isBioMotherInMulti && node.bioSpouseRoleLabel
+                                  ? ` (${node.bioSpouseRoleLabel})`
+                                  : entry.isDivorced
+                                    ? ' (Ly hôn)'
+                                    : ''
                               }${isLastStrip && overflowCount > 0 ? ` (+${overflowCount})` : ''}`
-                            : `${entry.isDivorced ? '⊘ ' : `${sp.gender === 'female' ? 'Vợ' : 'Chồng'}: `}${sp.fullName}${
+                            : `${entry.isDivorced ? '⊘ ' : singleRolePrefix}${sp.fullName}${
                                 isLastStrip && overflowCount > 0 ? ` (+${overflowCount})` : ''
                               }`;
 
@@ -2596,93 +3609,227 @@ export const HourglassVectorCanvas = React.forwardRef<
       )}
 
       {/* ==================== 1-TAP FLOATING MEMBER ACTION CALLOUT ==================== */}
-      {selectedMember && calloutScreenPos && (
-        <div
-          data-hud-control="true"
-          style={{ left: calloutScreenPos.left, top: calloutScreenPos.top }}
-          className={`absolute z-30 w-[236px] rounded-2xl border p-2.5 shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-120 ${palette.hudSurface}`}
-        >
-          <div className="min-w-0 mb-2">
-            <p className="text-xs font-bold truncate leading-snug">
-              {selectedMember.fullName}
-            </p>
-            <p className="text-[11px] opacity-75 truncate leading-snug mt-0.5">
-              {[
-                selectedNode && selectedNode.member.id === selectedMember.id
-                  ? selectedNode.roleLabel
-                  : selectedMember.gender === 'female'
-                    ? 'Vợ / Dâu'
-                    : 'Chồng / Rể',
-                lineageMap[selectedMember.id]?.doi
-                  ? `Đời ${lineageMap[selectedMember.id].doi}`
-                  : '',
-                formatLifeRich(selectedMember),
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
-            {selectedNode &&
-              selectedNode.member.id === selectedMember.id &&
-              selectedNode.parentSpouseName && (
-                <p className="text-[10.5px] font-medium text-amber-600 dark:text-amber-400 truncate mt-0.5">
-                  Con bà/ông: {selectedNode.parentSpouseName}
-                </p>
-              )}
-          </div>
+      {selectedMember && calloutScreenPos && (() => {
+        // Quick switcher between primary member & spouses inside the same unified cluster node
+        const clusterMembers: Array<{ id: string; shortName: string; tag?: string }> = [];
+        if (selectedNode?.isCoreCoupleRow && selectedNode.coupleSlots) {
+          for (const slot of selectedNode.coupleSlots) {
+            clusterMembers.push({
+              id: slot.member.id,
+              shortName: getShortName(slot.member.fullName),
+              tag: slot.roleLabel,
+            });
+          }
+        } else if (selectedNode && selectedNode.spouseEntries.length > 0) {
+          clusterMembers.push({
+            id: selectedNode.member.id,
+            shortName: getShortName(selectedNode.member.fullName),
+          });
+          for (const entry of selectedNode.spouseEntries.slice(0, 4)) {
+            clusterMembers.push({
+              id: entry.spouse.id,
+              shortName: getShortName(entry.spouse.fullName),
+              tag:
+                selectedNode.bioSpouseId === entry.spouse.id && selectedNode.bioSpouseRoleLabel
+                  ? selectedNode.bioSpouseRoleLabel
+                  : undefined,
+            });
+          }
+        }
+        const switchOptions = clusterMembers.filter((c) => c.id !== selectedMember.id);
+        const coreSlotRole = selectedNode?.isCoreCoupleRow
+          ? selectedNode.coupleSlots?.find((s) => s.member.id === selectedMember.id)?.roleLabel
+          : undefined;
 
-          <div className="grid grid-cols-3 gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                const id = selectedMember.id;
-                onSelectMember(null);
-                onOpenQuickProfile(id);
-              }}
-              className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                isGold
-                  ? 'bg-[#F2C15A] text-[#1A140C] hover:bg-[#F5CE7A]'
-                  : 'bg-emerald-950 text-white hover:bg-emerald-900'
-              }`}
-            >
-              <Eye className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>Hồ sơ</span>
-            </button>
-            <button
-              type="button"
-              disabled={selectedMember.id === focusMember.id}
-              onClick={() => {
-                const id = selectedMember.id;
-                onSelectMember(null);
-                onSetAsFocus(id);
-              }}
-              className={`h-7 px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors disabled:opacity-40 ${
-                isGold
-                  ? 'border-[#574631] hover:bg-[#2C2319]'
-                  : 'border-[#E3DDD1] bg-white hover:bg-[#FAF8F4]'
-              }`}
-            >
-              <UserCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>Gốc</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const id = selectedMember.id;
-                onSelectMember(null);
-                onJumpToV2WithMember(id);
-              }}
-              className={`h-7 px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                isGold
-                  ? 'border-[#574631] hover:bg-[#2C2319]'
-                  : 'border-[#E3DDD1] bg-white hover:bg-[#FAF8F4]'
-              }`}
-            >
-              <GitBranch className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>Phả đồ</span>
-            </button>
+        return (
+          <div
+            data-hud-control="true"
+            data-testid="hourglass-member-callout"
+            style={{
+              left: calloutScreenPos.left,
+              top: calloutScreenPos.top,
+              width: calloutScreenPos.width,
+            }}
+            className={`absolute z-30 rounded-2xl border p-3 shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-120 ${palette.hudSurface}`}
+          >
+            <div className="min-w-0 mb-2">
+              <p className="text-xs font-bold truncate leading-snug">
+                {selectedMember.fullName}
+              </p>
+              <p className="text-[11px] opacity-75 truncate leading-snug mt-0.5">
+                {[
+                  coreSlotRole
+                    ? coreSlotRole
+                    : selectedNode && selectedNode.member.id === selectedMember.id
+                      ? selectedNode.roleLabel
+                      : selectedNode?.bioSpouseId === selectedMember.id && selectedNode.bioSpouseRoleLabel
+                        ? selectedNode.bioSpouseRoleLabel
+                        : selectedMember.gender === 'female'
+                          ? 'Vợ / Dâu'
+                          : 'Chồng / Rể',
+                  lineageMap[selectedMember.id]?.doi
+                    ? `Đời ${lineageMap[selectedMember.id].doi}`
+                    : '',
+                  formatLifeRich(selectedMember),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+              {selectedNode &&
+                selectedNode.member.id === selectedMember.id &&
+                selectedNode.parentSpouseName && (
+                  <p className="text-[10.5px] font-medium text-amber-600 dark:text-amber-400 truncate mt-0.5">
+                    Con bà/ông: {selectedNode.parentSpouseName}
+                  </p>
+                )}
+              {switchOptions.length > 0 && (
+                <div className="flex items-center gap-1 mt-1.5 overflow-x-auto no-scrollbar">
+                  {switchOptions.map((opt) => (
+                    <button
+                      key={`hg-sw-${opt.id}`}
+                      type="button"
+                      onClick={() => onSelectMember(opt.id)}
+                      className={`shrink-0 h-5 px-2 rounded-full border text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                        isGold
+                          ? 'bg-[#2B2217] border-[#5D492C] text-[#F2C15A] hover:bg-[#382C1E]'
+                          : 'bg-[#FAF7F2] border-[#DED6C8] text-stone-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      <span>{opt.shortName}</span>
+                      {opt.tag && <span className="opacity-70">· {opt.tag}</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {selectedAncestorSiblings.items.length > 0 && (
+                <div
+                  data-testid="hourglass-ancestor-siblings-list"
+                  className={`mt-2 pt-2 border-t ${
+                    isGold ? 'border-[#3E3122]' : 'border-[#EAE3D6]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5 mb-1">
+                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold">
+                      <Users className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
+                      <span>Anh chị em ({selectedAncestorSiblings.items.length})</span>
+                    </span>
+                    {selectedAncestorSiblings.halfCount > 0 ? (
+                      <span className="text-[9.5px] opacity-70 truncate">
+                        {selectedAncestorSiblings.fullCount} cùng mẹ · {selectedAncestorSiblings.halfCount} khác mẹ
+                      </span>
+                    ) : (
+                      <span className="text-[9.5px] opacity-65 truncate">Bấm Gốc để mở nhánh</span>
+                    )}
+                  </div>
+                  <div className="max-h-[108px] overflow-y-auto space-y-1 pr-0.5">
+                    {selectedAncestorSiblings.items.map(({ member: sib, halfTag }) => (
+                      <div
+                        key={`hg-anc-sib-${sib.id}`}
+                        className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg text-[10.5px] transition-colors ${
+                          isGold
+                            ? 'bg-[#261E15]/80 hover:bg-[#33271A]'
+                            : 'bg-[#FAF8F4] hover:bg-[#F2EDE3]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectMember(null);
+                            onOpenQuickProfile(sib.id);
+                          }}
+                          className="min-w-0 flex-1 text-left cursor-pointer truncate"
+                          title={`Xem hồ sơ ${sib.fullName}`}
+                        >
+                          <span className="font-semibold">{sib.fullName}</span>
+                          {sib.birthYear && (
+                            <span className="opacity-65 ml-1">({sib.birthYear})</span>
+                          )}
+                          {halfTag && (
+                            <span
+                              className={`ml-1 text-[9px] font-semibold ${
+                                isGold ? 'text-amber-400' : 'text-amber-700'
+                              }`}
+                            >
+                              · {halfTag}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectMember(null);
+                            onSetAsFocus(sib.id);
+                          }}
+                          title={`Đặt ${sib.fullName} làm trung tâm Cây 5 đời`}
+                          className={`shrink-0 px-1.5 py-0.5 rounded text-[9.5px] font-semibold cursor-pointer transition-colors ${
+                            isGold
+                              ? 'text-[#F2C15A] hover:bg-[#463623]'
+                              : 'text-emerald-900 hover:bg-emerald-100/80'
+                          }`}
+                        >
+                          Gốc
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const id = selectedMember.id;
+                  onSelectMember(null);
+                  onOpenQuickProfile(id);
+                }}
+                className={`flex-1 min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  isGold
+                    ? 'bg-[#F2C15A] text-[#1A140C] hover:bg-[#F5CE7A]'
+                    : 'bg-emerald-950 text-white hover:bg-emerald-900'
+                }`}
+              >
+                <Eye className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Hồ sơ</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedMember.id === focusMember.id}
+                onClick={() => {
+                  const id = selectedMember.id;
+                  onSelectMember(null);
+                  onSetAsFocus(id);
+                }}
+                className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-40 ${
+                  isGold
+                    ? 'border-[#574631] hover:bg-[#2C2319]'
+                    : 'border-[#E3DDD1] bg-white hover:bg-[#FAF8F4]'
+                }`}
+              >
+                <UserCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Gốc</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = selectedMember.id;
+                  onSelectMember(null);
+                  onJumpToV2WithMember(id);
+                }}
+                className={`flex-1 min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  isGold
+                    ? 'border-[#574631] hover:bg-[#2C2319]'
+                    : 'border-[#E3DDD1] bg-white hover:bg-[#FAF8F4]'
+                }`}
+              >
+                <GitBranch className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Phả đồ</span>
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 });

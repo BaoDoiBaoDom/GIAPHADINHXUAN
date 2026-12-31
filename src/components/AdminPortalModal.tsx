@@ -13,7 +13,6 @@ import {
   Image as ImageIcon,
   Link2,
   Lock,
-  LogIn,
   LogOut,
   MapPin,
   Plus,
@@ -109,6 +108,7 @@ export type AdminModalTab =
   | 'tags'
   | 'trash_audit'
   | 'health'
+  | 'system'
   | 'migrate'
   | 'deploy';
 
@@ -251,7 +251,12 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   onImportGedcom,
   onReviewEditRequest,
 }) => {
-  const [tab, setTab] = useState<AdminModalTab>(initialTab);
+  const normalizeTab = (t: AdminModalTab): AdminModalTab =>
+    t === 'migrate' || t === 'deploy' ? 'system' : t;
+  const [tab, setTab] = useState<AdminModalTab>(() => normalizeTab(initialTab));
+  const [systemSubView, setSystemSubView] = useState<'config' | 'migrate' | 'deploy'>(() =>
+    initialTab === 'migrate' ? 'migrate' : initialTab === 'deploy' ? 'deploy' : 'config'
+  );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
@@ -260,6 +265,23 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   useEffect(() => {
     setOwnPhoneDraft(ownPhone);
   }, [ownPhone]);
+
+  // Admin-only System Config (CauHinh) drafts
+  const [clanTitleDraft, setClanTitleDraft] = useState(
+    settings.find((s) => s.key === 'TenDongHo')?.value ?? 'Dòng họ Đinh Xuân'
+  );
+  const [taglineDraft, setTaglineDraft] = useState(
+    settings.find((s) => s.key === 'KhauHieu')?.value ??
+      'Cây có gốc, nước có nguồn — Lưu truyền thế thứ muôn đời'
+  );
+  const [trashDaysDraft, setTrashDaysDraft] = useState(
+    settings.find((s) => s.key === 'SoNgayLuuThungRac')?.value ?? '30'
+  );
+  const [defaultTreeModeDraft, setDefaultTreeModeDraft] = useState<'v1' | 'v2'>(
+    settings.find((s) => s.key === 'DefaultTreeMode')?.value === 'v1' ? 'v1' : 'v2'
+  );
+  const [savingSystemCfg, setSavingSystemCfg] = useState(false);
+
   const savedLegacyGasUrl = useMemo(
     () =>
       sanitizeLegacyGasUrl(
@@ -1309,6 +1331,61 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     }
   };
 
+  // Strict security gate: Guests NEVER render AdminPortalModal; non-managers only see Standalone Member Editor
+  if (!user) return null;
+  const isStandaloneMemberEditor = initialTab === 'member' || !canManage;
+  if (!canManage && initialTab !== 'member') return null;
+
+  const activeAdminTab: AdminModalTab = isStandaloneMemberEditor
+    ? 'member'
+    : tab === 'system' && !isAdmin
+      ? 'account'
+      : tab;
+
+  const handleSaveSystemConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    setSavingSystemCfg(true);
+    try {
+      const days = Math.min(365, Math.max(7, Number(trashDaysDraft) || 30));
+      await onSaveSetting({
+        key: 'TenDongHo',
+        value: clanTitleDraft.trim() || 'Dòng họ Đinh Xuân',
+        visibility: 'public',
+      });
+      await onSaveSetting({
+        key: 'KhauHieu',
+        value: taglineDraft.trim(),
+        visibility: 'public',
+      });
+      await onSaveSetting({
+        key: 'SoNgayLuuThungRac',
+        value: String(days),
+        visibility: 'public',
+      });
+      await onSaveSetting({
+        key: 'DefaultTreeMode',
+        value: defaultTreeModeDraft,
+        visibility: 'public',
+      });
+      setStatusMessage('Đã lưu cấu hình chung hệ thống (TenDongHo, KhauHieu, Thùng rác, Phả đồ mặc định).');
+    } finally {
+      setSavingSystemCfg(false);
+    }
+  };
+
+  const adminTabs = [
+    { id: 'account' as const, label: 'Phân quyền & Duyệt', icon: ShieldCheck },
+    { id: 'tags' as const, label: 'Thẻ & Chi nhánh', icon: TagIcon },
+    {
+      id: 'trash_audit' as const,
+      label: trashCount > 0 ? `Thùng rác & Nhật ký (${trashCount})` : 'Thùng rác & Nhật ký',
+      icon: History,
+    },
+    { id: 'health' as const, label: 'Kiểm tra & Sao lưu', icon: Activity },
+    ...(isAdmin ? [{ id: 'system' as const, label: 'Hệ thống', icon: Globe }] : []),
+  ];
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/55 backdrop-blur-xs p-3 sm:p-6"
@@ -1319,70 +1396,88 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl bg-[#F9F7F2] border border-[#E6E1D6] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-6 py-4 bg-white border-b border-[#E6E1D6]">
-          <div>
+          <div className="min-w-0">
             <h2
               id="admin-modal-title"
-              className="font-serif text-xl sm:text-2xl font-semibold text-stone-900"
+              className="font-serif text-xl sm:text-2xl font-semibold text-stone-900 truncate"
             >
-              Quản trị &amp; Đồng bộ Dữ liệu (v5.3)
+              {isStandaloneMemberEditor
+                ? editingMember
+                  ? `Chỉnh sửa Hồ sơ: ${editingMember.fullName}`
+                  : 'Thêm Hồ sơ Thành viên mới'
+                : 'Cổng Quản trị & Đồng bộ Dữ liệu (v5.5)'}
             </h2>
             <p className="text-xs text-stone-500">
-              Phân quyền 4 cấp · Vùng chỉnh sửa 5 đời · Đồng bộ Firestore chuẩn Schema v4.2/v5.3 · Tách riêng vùng PII bảo mật
+              {isStandaloneMemberEditor
+                ? canManage
+                  ? 'Cập nhật thông tin phả hệ, quan hệ gia đình và hồ sơ liên hệ bảo mật chuẩn Schema v4.2'
+                  : 'Chỉnh sửa thông tin thành viên trong phạm vi gia đình 5 đời được phép'
+                : isAdmin
+                  ? 'Quản trị viên (Admin) · Toàn quyền phân quyền 4 cấp, biên tập gia phả, sao lưu & cấu hình hệ thống'
+                  : 'Quản lý (Manager) · Biên tập gia phả, duyệt xác thực, quản lý thẻ, thùng rác & kiểm tra dữ liệu'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Đóng cửa sổ Quản trị"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Tab Bar */}
-        <div className="px-4 sm:px-6 py-2.5 bg-white border-b border-[#E6E1D6] flex items-center gap-1.5 overflow-x-auto">
-          {(
-            [
-              { id: 'account', label: 'Tài khoản', icon: ShieldCheck },
-              {
-                id: 'member',
-                label: editingMember ? 'Sửa hồ sơ' : 'Thành viên',
-                icon: UserPlus,
-              },
-              { id: 'tags', label: 'Thẻ & Chi', icon: TagIcon },
-              {
-                id: 'trash_audit',
-                label: trashCount > 0 ? `Rác & Nhật ký (${trashCount})` : 'Rác & Nhật ký',
-                icon: History,
-              },
-              { id: 'health', label: 'Sức khỏe & Xuất', icon: Activity },
-              { id: 'migrate', label: 'Nạp v4.2', icon: FileJson },
-              { id: 'deploy', label: '2 link PWA', icon: Globe },
-            ] as const
-          ).map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
-            return (
+          <div className="flex items-center gap-2 shrink-0">
+            {!isStandaloneMemberEditor && canManage && activeAdminTab !== 'member' && (
               <button
-                key={t.id}
                 type="button"
                 onClick={() => {
-                  setTab(t.id);
+                  setTab('member');
                   setStatusMessage(null);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-emerald-900 text-white'
-                    : 'bg-[#EFECE4] text-stone-700 hover:bg-stone-200'
-                }`}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
               >
-                <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{t.label}</span>
+                <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Thêm thành viên</span>
               </button>
-            );
-          })}
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Đóng cửa sổ"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
+
+        {/* Tab Bar (Strictly for Admin Portal mode, never shown in Standalone Member Editor) */}
+        {!isStandaloneMemberEditor && canManage && (
+          <div className="px-4 sm:px-6 py-2.5 bg-white border-b border-[#E6E1D6] flex items-center gap-1.5 overflow-x-auto">
+            {adminTabs.map((t) => {
+              const Icon = t.icon;
+              const active = activeAdminTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setTab(t.id);
+                    setStatusMessage(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-emerald-900 text-white'
+                      : 'bg-[#EFECE4] text-stone-700 hover:bg-stone-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+            {activeAdminTab === 'member' && (
+              <button
+                type="button"
+                onClick={() => setTab('account')}
+                className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-xs font-medium text-stone-700 hover:bg-stone-100 cursor-pointer whitespace-nowrap"
+              >
+                ← Quay lại Quản trị
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
@@ -1395,63 +1490,42 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
             </div>
           )}
 
-          {/* TAB 1: ACCOUNT, 3-TIER RBAC VERIFICATION & EDIT REQUESTS */}
-          {tab === 'account' && (
+          {/* TAB 1: ACCOUNT, 4-TIER RBAC & APPROVAL QUEUES */}
+          {activeAdminTab === 'account' && canManage && (
             <div className="space-y-6">
               <section className="bg-white border border-[#E6E1D6] rounded-xl p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="font-serif text-lg font-semibold text-stone-900">
-                        {user ? user.displayName || user.email : 'Đăng nhập Ban Liên lạc & Thành viên'}
+                        {user.displayName || user.email || 'Tài khoản Ban Liên lạc'}
                       </h3>
                       <span
                         data-testid="role-tier-badge"
                         className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
                           effectiveRoleTier === 'admin'
                             ? 'bg-emerald-50 border-emerald-900/25 text-emerald-950'
-                            : effectiveRoleTier === 'manager'
-                              ? 'bg-sky-50 border-sky-900/25 text-sky-950'
-                              : effectiveRoleTier === 'verified_member'
-                                ? 'bg-amber-50 border-amber-900/25 text-amber-950'
-                                : 'bg-stone-100 border-stone-300 text-stone-700'
+                            : 'bg-sky-50 border-sky-900/25 text-sky-950'
                         }`}
                       >
                         {formatRoleTierLabel(effectiveRoleTier)}
                       </span>
                     </div>
                     <p className="text-xs text-stone-600">
-                      {user
-                        ? effectiveRoleTier === 'admin'
-                          ? `Tài khoản Quản trị viên (${user.email}) · Toàn quyền phân quyền 4 cấp, biên tập gia phả, duyệt xác thực, mở xem PII & đồng bộ Firestore.`
-                          : effectiveRoleTier === 'manager'
-                            ? `Tài khoản Quản lý (${user.email}) · Được chỉnh sửa toàn diện hồ sơ, sự kiện, tư liệu, hỗ trợ Admin phê duyệt xác thực & quản lý nhật ký.`
-                            : effectiveRoleTier === 'verified_member'
-                              ? `Tài khoản Người dùng xác thực (${user.email}) · Đã liên kết chính chủ hồ sơ ${verifiedMemberId}, được tự cập nhật Trang Hồ sơ cá nhân, quản lý giao diện và xem tư liệu nội bộ.`
-                              : `Đang đăng nhập (${user.email}) · Bạn có thể gửi yêu cầu xác thực chính chủ hồ sơ bên dưới để mở khóa Trang Hồ sơ cá nhân.`
-                        : 'Mô hình phân quyền 4 cấp kế thừa bản GAS: Khách (Guest) → Người dùng (User) → Quản lý (Manager) → Quản trị viên (Admin).'}
+                      {effectiveRoleTier === 'admin'
+                        ? `Tài khoản Quản trị viên (${user.email}) · Toàn quyền phân quyền 4 cấp, biên tập gia phả, duyệt xác thực, xóa vĩnh viễn, xuất PII & cấu hình hệ thống.`
+                        : `Tài khoản Quản lý (${user.email}) · Được chỉnh sửa hồ sơ toàn họ, quản lý sự kiện/tư liệu, thẻ chi nhánh, khôi phục thùng rác và duyệt xác thực thành viên.`}
                     </p>
                   </div>
 
-                  {user ? (
-                    <button
-                      type="button"
-                      onClick={onSignOut}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
-                    >
-                      <LogOut className="w-4 h-4" />
-                      <span>Đăng xuất</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={onSignIn}
-                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-900 text-white text-sm font-medium hover:bg-emerald-800 cursor-pointer"
-                    >
-                      <LogIn className="w-4 h-4" />
-                      <span>Đăng nhập bằng Google</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>Đăng xuất</span>
+                  </button>
                 </div>
 
                 {user && onUpdateOwnPhone && (
@@ -1499,7 +1573,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   </div>
                 )}
 
-                {user && canManage && (
+                {user && isAdmin && (
                   <div className="pt-4 border-t border-[#EFECE4] flex flex-wrap items-center justify-between gap-3">
                     <p className="text-xs text-stone-600">
                       {cloudSynced
@@ -1514,7 +1588,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                         try {
                           await onSeedCloud();
                           setStatusMessage(
-                            'Đã đồng bộ trọn bộ dữ liệu v5.1 lên Cloud Firestore thành công.'
+                            'Đã đồng bộ trọn bộ dữ liệu lên Cloud Firestore thành công.'
                           );
                         } finally {
                           setBusy(false);
@@ -1610,8 +1684,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                 </section>
               )}
 
-              {/* Unified Identified Accounts & 4-Tier GAS RBAC Directory */}
-              {onSaveRoleBinding && onDeleteRoleBinding && (
+              {/* Unified Identified Accounts & 4-Tier GAS RBAC Directory (strictly canManage) */}
+              {canManage && onSaveRoleBinding && onDeleteRoleBinding && (
                 <AdminAccountsPanel
                   isAdmin={isAdmin}
                   canManage={canManage}
@@ -1796,7 +1870,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
           )}
 
           {/* TAB 2: SMART GROUPED MEMBER & ISOLATED PII EDITOR */}
-          {tab === 'member' && (() => {
+          {activeAdminTab === 'member' && (() => {
             const identityExtraCount = [
               birthOrder.trim(),
               courtesyName.trim(),
@@ -3298,8 +3372,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
             );
           })()}
 
-          {/* TAB 2B: 2-AXIS TAGS & BRANCHES MANAGER */}
-          {tab === 'tags' && (
+          {/* TAB 2: 2-AXIS TAGS & BRANCHES MANAGER */}
+          {activeAdminTab === 'tags' && canManage && (
             <AdminTagsPanel
               tags={tags}
               tagAssignments={tagAssignments}
@@ -3314,8 +3388,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
             />
           )}
 
-          {/* TAB 2C: 30-DAY TRASH, AUDIT LOG ROLLBACK & DUPLICATE MERGE */}
-          {tab === 'trash_audit' && (
+          {/* TAB 3: 30-DAY TRASH, AUDIT LOG ROLLBACK & DUPLICATE MERGE */}
+          {activeAdminTab === 'trash_audit' && canManage && (
             <AdminTrashAuditPanel
               allMembers={members}
               allMedia={media}
@@ -3325,7 +3399,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
               events={events}
               auditLogs={auditLogs}
               retentionDays={retentionDays}
-              isAdmin={canManage}
+              isAdmin={isAdmin}
+              canManage={canManage}
               onRestoreMember={onRestoreMember}
               onPurgeMember={onPurgeMember}
               onRestoreMedia={onRestoreMedia}
@@ -3336,8 +3411,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
             />
           )}
 
-          {/* TAB 2D: 7-POINT HEALTH CHECK, BACKUP v4.2, CSV/GEDCOM & SYSTEM SETTINGS */}
-          {tab === 'health' && (
+          {/* TAB 4: 7-POINT HEALTH CHECK, LOCATION HYGIENE & BACKUP/CSV/GEDCOM */}
+          {activeAdminTab === 'health' && canManage && (
             <div className="space-y-5">
               <AdminHealthBackupPanel
                 members={activeMembers}
@@ -3351,7 +3426,9 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                 settings={settings}
                 privatePiiMap={privatePiiMap}
                 lineageMap={lineageMap}
-                isAdmin={canManage}
+                isAdmin={isAdmin}
+                canManage={canManage}
+                showSystemConfig={false}
                 onSaveSetting={onSaveSetting}
                 onImportGedcom={onImportGedcom}
                 onNotify={(msg) => setStatusMessage(msg)}
@@ -3362,23 +3439,141 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                 onUpdateMember={(updated) => onSaveMember(updated)}
                 onNotify={(msg) => setStatusMessage(msg)}
               />
-              {canManage && storageConfig && (
-                <R2StorageConfigPanel
-                  storageConfig={storageConfig}
-                  onSaveSetting={(key, value) =>
-                    onSaveSetting({ key, value, visibility: 'public' })
-                  }
-                  onSavedFeedback={(msg) => setStatusMessage(msg)}
-                />
-              )}
             </div>
           )}
 
-          {/* TAB 3: FULL 15-SHEET SCHEMA v4.2 MIGRATION */}
-          {tab === 'migrate' && (
+          {/* TAB 5: SYSTEM ADMINISTRATION (ADMIN TIER 4 ONLY) */}
+          {activeAdminTab === 'system' && isAdmin && (
             <div className="space-y-5">
-              {/* Step 1: Copy Apps Script Full Exporter */}
-              <section className="bg-white border border-[#E6E1D6] rounded-xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center gap-2 bg-white border border-[#E6E1D6] rounded-xl p-2">
+                {(
+                  [
+                    { id: 'config' as const, label: 'Cấu hình & Lưu trữ R2', icon: SlidersHorizontal },
+                    { id: 'migrate' as const, label: 'Nạp dữ liệu v4.2 (GAS/JSON)', icon: FileJson },
+                    { id: 'deploy' as const, label: 'Cầu nối GAS & 2 link PWA', icon: Globe },
+                  ] as const
+                ).map((sub) => {
+                  const Icon = sub.icon;
+                  const active = systemSubView === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setSystemSubView(sub.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-emerald-900 text-white'
+                          : 'text-stone-700 hover:bg-[#FAF8F4]'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{sub.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {systemSubView === 'config' && (
+                <div className="space-y-5">
+                  <form
+                    onSubmit={handleSaveSystemConfig}
+                    className="bg-white border border-[#E6E1D6] rounded-xl p-5 space-y-4"
+                  >
+                    <div className="flex items-center gap-2">
+                      <SlidersHorizontal className="w-4 h-4 text-emerald-900" aria-hidden="true" />
+                      <h3 className="font-serif text-lg font-semibold text-stone-900">
+                        Cấu hình Chung Hệ thống (Bảng CauHinh)
+                      </h3>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                      <div className="space-y-1">
+                        <label htmlFor="sys-cfg-clan" className="block text-xs font-medium text-stone-700">
+                          Tên dòng họ (TenDongHo)
+                        </label>
+                        <input
+                          id="sys-cfg-clan"
+                          type="text"
+                          value={clanTitleDraft}
+                          onChange={(e) => setClanTitleDraft(e.target.value)}
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="sys-cfg-tagline" className="block text-xs font-medium text-stone-700">
+                          Khẩu hiệu / Gia huấn (KhauHieu)
+                        </label>
+                        <input
+                          id="sys-cfg-tagline"
+                          type="text"
+                          value={taglineDraft}
+                          onChange={(e) => setTaglineDraft(e.target.value)}
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="sys-cfg-trashdays" className="block text-xs font-medium text-stone-700">
+                          Lưu Thùng rác (ngày)
+                        </label>
+                        <input
+                          id="sys-cfg-trashdays"
+                          type="number"
+                          min={7}
+                          max={365}
+                          value={trashDaysDraft}
+                          onChange={(e) => setTrashDaysDraft(e.target.value)}
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm tabular-nums"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="sys-cfg-tree" className="block text-xs font-medium text-stone-700">
+                          Phả đồ mở mặc định (DefaultTreeMode)
+                        </label>
+                        <select
+                          id="sys-cfg-tree"
+                          value={defaultTreeModeDraft}
+                          onChange={(e) =>
+                            setDefaultTreeModeDraft(e.target.value === 'v1' ? 'v1' : 'v2')
+                          }
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                        >
+                          <option value="v2">Phả đồ toàn họ (Vector)</option>
+                          <option value="v1">Cây 5 đời (Nội – Ngoại)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 text-xs text-stone-500">
+                      <span>
+                        SchemaVersion: <strong className="font-mono text-stone-800">4.2</strong> · Tổng khóa cấu hình: {Math.max(settings.length, 1)}
+                      </span>
+                      <button
+                        type="submit"
+                        disabled={savingSystemCfg}
+                        className="px-4 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                      >
+                        {savingSystemCfg ? 'Đang lưu...' : 'Lưu cấu hình'}
+                      </button>
+                    </div>
+                  </form>
+
+                  {storageConfig && (
+                    <R2StorageConfigPanel
+                      storageConfig={storageConfig}
+                      onSaveSetting={(key, value) =>
+                        onSaveSetting({ key, value, visibility: 'public' })
+                      }
+                      onSavedFeedback={(msg) => setStatusMessage(msg)}
+                    />
+                  )}
+                </div>
+              )}
+
+              {/* SUB-VIEW 2: FULL 15-SHEET SCHEMA v4.2 MIGRATION */}
+              {systemSubView === 'migrate' && (
+                <div className="space-y-5">
+                  {/* Step 1: Copy Apps Script Full Exporter */}
+                  <section className="bg-white border border-[#E6E1D6] rounded-xl p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="font-serif text-lg font-semibold text-stone-900">
@@ -3597,17 +3792,17 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   </div>
                 )}
               </section>
-            </div>
-          )}
+                </div>
+              )}
 
-          {/* TAB 4: PRESERVE DUAL CLOUDFLARE PAGES DOMAINS & LEGACY GAS BRIDGE */}
-          {tab === 'deploy' && (
-            <div className="space-y-5">
-              {/* Legacy Google Apps Script Fallback Bridge */}
-              <div
-                data-testid="legacy-gas-url-section"
-                className="bg-white border border-emerald-900/20 rounded-xl p-5 sm:p-6 space-y-4 text-sm text-stone-700 leading-relaxed"
-              >
+              {/* SUB-VIEW 3: PRESERVE DUAL CLOUDFLARE PAGES DOMAINS & LEGACY GAS BRIDGE */}
+              {systemSubView === 'deploy' && (
+                <div className="space-y-5">
+                  {/* Legacy Google Apps Script Fallback Bridge */}
+                  <div
+                    data-testid="legacy-gas-url-section"
+                    className="bg-white border border-emerald-900/20 rounded-xl p-5 sm:p-6 space-y-4 text-sm text-stone-700 leading-relaxed"
+                  >
                 <div className="space-y-1">
                   <h3 className="font-serif text-xl font-semibold text-stone-900">
                     Cầu nối dự phòng về Bản cũ Google Apps Script (GAS)
@@ -3769,6 +3964,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   </li>
                 </ol>
               </div>
+                </div>
+              )}
             </div>
           )}
         </div>

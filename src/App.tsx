@@ -1,12 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { SEED_CHRONICLES, SEED_EVENTS, SEED_MEMBERS } from './data/seedData';
 import {
   SEED_ALBUMS,
   SEED_MARRIAGES,
   SEED_MEDIA,
-  SEED_PRIVATE_PII,
-  SEED_ROLE_BINDINGS,
   SEED_TAGS,
   SEED_TAG_ASSIGNMENTS,
 } from './data/seedV42';
@@ -55,6 +53,7 @@ import {
   computeIsolatedMemberIds,
   computeLineageAndTagsMap,
 } from './utils/lineage';
+import { detectMediaSource } from './utils/phase3Tools';
 import {
   createAuditEntry,
   planMemberPurge,
@@ -178,6 +177,7 @@ import { EventsModal, type EventsModalTab } from './components/EventsModal';
 import { ChronicleModal, type TimelineHubView } from './components/ChronicleModal';
 import { MediaGalleryModal } from './components/MediaGalleryModal';
 import { AdminPortalModal, type AdminModalTab } from './components/AdminPortalModal';
+import { UserAccountModal } from './components/UserAccountModal';
 import {
   AccessibilityModal,
   DEFAULT_A11Y_CONFIG,
@@ -202,13 +202,17 @@ import {
   deleteFundTransactionFromFirestore,
   deleteInboxThreadFromFirestore,
   deleteScholarshipAwardFromFirestore,
+  fetchGuestInboxThreadByCode,
   fetchPublicFundTransactions,
   fetchPublicScholarshipAwards,
+  generateGuestTicketId,
+  isGuestTicketId,
   moderateClanMessageInFirestore,
   postClanMessageToFirestore,
   saveFundTransactionToFirestore,
   saveScholarshipAwardToFirestore,
   subscribeClanMessages,
+  subscribeGuestInboxThreads,
   subscribeInboxThreads,
   subscribeUserPresence,
   updateInboxThreadInFirestore,
@@ -253,6 +257,11 @@ import {
   type RelativeCreationRole,
 } from './utils/relationshipEngine';
 import { sanitizeId } from './utils/validation';
+import {
+  loadSavedFocusMemberId,
+  resolveActiveFocusMemberId,
+  saveFocusMemberId,
+} from './utils/focusResolver';
 
 const STORAGE_MEMBERS_KEY = 'dx_tocpha_members_v42';
 const STORAGE_MARRIAGES_KEY = 'dx_tocpha_marriages_v42';
@@ -323,15 +332,9 @@ export default function App() {
       },
     ])
   );
-  const [privatePiiMap, setPrivatePiiMap] = useState<Record<string, MemberPrivatePii>>(
-    SEED_PRIVATE_PII
-  );
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
-    loadLocal<AuditLogEntry[]>(STORAGE_AUDIT_KEY, [])
-  );
-  const [roleBindings, setRoleBindings] = useState<RoleBindingRecord[]>(() =>
-    loadLocal<RoleBindingRecord[]>(STORAGE_ROLE_BINDINGS_KEY, SEED_ROLE_BINDINGS)
-  );
+  const [privatePiiMap, setPrivatePiiMap] = useState<Record<string, MemberPrivatePii>>({});
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [roleBindings, setRoleBindings] = useState<RoleBindingRecord[]>([]);
   const [userAccounts, setUserAccounts] = useState<UserAccountRecord[]>([]);
   const [adminRecords, setAdminRecords] = useState<AdminRegistryRecord[]>([]);
   const [managerRecords, setManagerRecords] = useState<ManagerRegistryRecord[]>([]);
@@ -357,6 +360,9 @@ export default function App() {
   const [inboxThreads, setInboxThreads] = useState<InboxThread[]>(() =>
     loadLocal<InboxThread[]>(STORAGE_INBOX_THREADS_KEY, SEED_INBOX_THREADS)
   );
+  const [guestTicketIds, setGuestTicketIds] = useState<string[]>(() =>
+    loadLocal<string[]>('dinhxuan_guest_inbox_tickets_v1', []).filter(isGuestTicketId).slice(0, 5)
+  );
   const [fundTransactions, setFundTransactions] = useState<ClanFundTransaction[]>(() =>
     loadLocal<ClanFundTransaction[]>(STORAGE_FUND_TX_KEY, SEED_FUND_TRANSACTIONS)
   );
@@ -364,10 +370,25 @@ export default function App() {
     loadLocal<ScholarshipAward[]>(STORAGE_SCHOLARSHIPS_KEY, SEED_SCHOLARSHIP_AWARDS)
   );
 
-  const [selectedProfileId, setSelectedProfileId] = useState<string>('DX-03-001');
-  const [treeFocusId, setTreeFocusId] = useState<string>('DX-03-001');
-  const [kinshipAId, setKinshipAId] = useState<string>('DX-05-001');
-  const [kinshipBId, setKinshipBId] = useState<string>('DX-03-001');
+  const [initialSavedFocusId] = useState<string | null>(() => loadSavedFocusMemberId());
+  const hasManualFocusRef = useRef<boolean>(Boolean(initialSavedFocusId));
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(() => initialSavedFocusId ?? '');
+  const [treeFocusId, setTreeFocusId] = useState<string>(() => initialSavedFocusId ?? '');
+  const [kinshipAId, setKinshipAId] = useState<string>(() => initialSavedFocusId ?? '');
+  const [kinshipBId, setKinshipBId] = useState<string>('');
+
+  const syncObservedFocus = useCallback(
+    (memberId: string, options?: { syncProfile?: boolean }) => {
+      if (!memberId) return;
+      hasManualFocusRef.current = true;
+      setTreeFocusId(memberId);
+      if (options?.syncProfile !== false) {
+        setSelectedProfileId(memberId);
+      }
+      saveFocusMemberId(memberId);
+    },
+    []
+  );
 
   const [filter, setFilter] = useState<MemberFilter>({
     search: '',
@@ -410,6 +431,7 @@ export default function App() {
     tab: AdminModalTab;
     editingMember: Member | null;
   }>({ open: false, tab: 'account', editingMember: null });
+  const [showUserAccountModal, setShowUserAccountModal] = useState(false);
 
   // Global Ctrl+K / Cmd+K quick lookup shortcut
   useEffect(() => {
@@ -614,8 +636,6 @@ export default function App() {
       localStorage.setItem(STORAGE_EVENTS_KEY, JSON.stringify(events));
       localStorage.setItem(STORAGE_CHRONICLES_KEY, JSON.stringify(chronicles));
       localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
-      localStorage.setItem(STORAGE_AUDIT_KEY, JSON.stringify(auditLogs.slice(0, 120)));
-      localStorage.setItem(STORAGE_ROLE_BINDINGS_KEY, JSON.stringify(roleBindings));
       localStorage.setItem(STORAGE_VIEWS_KEY, JSON.stringify(profileViews));
       localStorage.setItem(STORAGE_ALERTS_SEEN_KEY, JSON.stringify(seenAlertIds.slice(-200)));
       localStorage.setItem(STORAGE_SIDEBAR_KEY, JSON.stringify(sidebarCollapsed));
@@ -771,6 +791,17 @@ export default function App() {
         setManagerRecords([]);
         setVerificationRequests([]);
         setEditRequests([]);
+        setAuditLogs([]);
+        setRoleBindings([]);
+        setPrivatePiiMap({});
+        setAdminModalState({ open: false, tab: 'account', editingMember: null });
+        setShowUserAccountModal(false);
+        try {
+          localStorage.removeItem(STORAGE_AUDIT_KEY);
+          localStorage.removeItem(STORAGE_ROLE_BINDINGS_KEY);
+        } catch {
+          // ignore storage errors
+        }
         return;
       }
       try {
@@ -781,7 +812,7 @@ export default function App() {
           nextUser.email ? fetchMyRoleBindingByEmail(nextUser.email) : Promise.resolve(null),
           authPhone ? fetchMyRoleBindingByPhone(authPhone) : Promise.resolve(null),
         ]);
-        const cachedBindings = loadLocal<RoleBindingRecord[]>(STORAGE_ROLE_BINDINGS_KEY, []);
+        const cachedBindings: RoleBindingRecord[] = [];
         const localPhoneBinding = authPhone
           ? cachedBindings.find(
               (rb) => rb.status === 'active' && phonesMatch(rb.phone, authPhone)
@@ -838,7 +869,11 @@ export default function App() {
 
         // Fetch media & albums according to 4-tier RBAC scope (includes internal/own media for signed-in users)
         const [scopedAlbums, scopedMedia] = await Promise.all([
-          fetchPublicAlbums({ includeAll: canManageFlag, includeMembers: true }).catch(() => null),
+          fetchPublicAlbums({
+            includeAll: canManageFlag,
+            includeMembers: true,
+            ownMemberId: resolvedVerifiedId,
+          }).catch(() => null),
           fetchPublicMedia({
             includeAll: canManageFlag,
             includeMembers: true,
@@ -870,14 +905,38 @@ export default function App() {
     return unsubscribe;
   }, []);
 
+  // Persist guest's saved 2-way BQT ticket IDs on this device (max 5 for quota hygiene)
+  useEffect(() => {
+    try {
+      localStorage.setItem('dinhxuan_guest_inbox_tickets_v1', JSON.stringify(guestTicketIds.slice(0, 5)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [guestTicketIds]);
+
   // v5.4 Real-time subscriptions for Community Chat & Private Inbox (graceful fallback if rules pending)
   useEffect(() => {
     const unsubMessages = subscribeClanMessages(
       canManage,
       (cloudMsgs) => {
-        if (cloudMsgs.length > 0) {
-          setClanMessages(cloudMsgs);
-        }
+        setClanMessages((prev) => {
+          const cloudIds = new Set(cloudMsgs.map((m) => m.id));
+          // Preserve guest's own pending messages from this session until BQT approves them
+          const localPendingGuestMsgs = canManage
+            ? []
+            : prev.filter(
+                (m) =>
+                  m.status === 'pending' &&
+                  m.senderType === 'guest' &&
+                  !cloudIds.has(m.id)
+              );
+          if (cloudMsgs.length === 0 && localPendingGuestMsgs.length === 0) {
+            return prev.length > 0 ? prev : SEED_CLAN_MESSAGES;
+          }
+          return [...localPendingGuestMsgs, ...cloudMsgs].sort((a, b) =>
+            (b.createdAt || '').localeCompare(a.createdAt || '')
+          );
+        });
       },
       () => {
         // Keep local cache silently if offline or Firestore rules not yet updated
@@ -887,7 +946,22 @@ export default function App() {
   }, [canManage]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      if (guestTicketIds.length === 0) {
+        setInboxThreads([]);
+        return;
+      }
+      const unsubGuest = subscribeGuestInboxThreads(
+        guestTicketIds,
+        (cloudGuestThreads) => {
+          setInboxThreads(cloudGuestThreads);
+        },
+        () => {
+          // Keep current state silently on transient network blip
+        }
+      );
+      return () => unsubGuest();
+    }
     const unsubInbox = subscribeInboxThreads(
       user,
       canManage,
@@ -908,7 +982,7 @@ export default function App() {
       }
     );
     return () => unsubInbox();
-  }, [user, canManage]);
+  }, [user, canManage, guestTicketIds]);
 
   // Real-time User Presence: subscribe for signed-in accounts + quota-friendly 3-min heartbeat
   useEffect(() => {
@@ -970,32 +1044,57 @@ export default function App() {
     [effectiveVerifiedMemberId, activeMembers, marriages]
   );
 
-  // Auto-sync selected IDs whenever dataset changes (prevents stale seed IDs after GAS import)
+  // Auto-sync focus & profile IDs whenever dataset or verified identity resolves (never traps user on a hardcoded default)
   useEffect(() => {
     if (activeMembers.length === 0) return;
     const idSet = new Set(activeMembers.map((m) => m.id));
-    const fallbackFirst = activeMembers[0].id;
-    const fallbackSecond = activeMembers[1]?.id ?? fallbackFirst;
-    if (!idSet.has(selectedProfileId)) {
-      setSelectedProfileId(
-        effectiveVerifiedMemberId && idSet.has(effectiveVerifiedMemberId)
-          ? effectiveVerifiedMemberId
-          : fallbackFirst
-      );
+    const savedId = loadSavedFocusMemberId();
+    const resolvedFocus = resolveActiveFocusMemberId({
+      activeMembers,
+      currentFocusId: treeFocusId,
+      hasManualFocus: hasManualFocusRef.current,
+      savedFocusId: savedId,
+      verifiedMemberId: effectiveVerifiedMemberId,
+      selectedProfileId,
+    });
+
+    if (resolvedFocus && resolvedFocus !== treeFocusId) {
+      setTreeFocusId(resolvedFocus);
     }
-    if (!idSet.has(treeFocusId)) {
-      setTreeFocusId(fallbackFirst);
+
+    const hasVerifiedInDataset = Boolean(
+      effectiveVerifiedMemberId && idSet.has(effectiveVerifiedMemberId)
+    );
+    const shouldAdoptProfile =
+      !idSet.has(selectedProfileId) ||
+      (!hasManualFocusRef.current &&
+        !savedId &&
+        hasVerifiedInDataset &&
+        selectedProfileId !== effectiveVerifiedMemberId);
+    if (shouldAdoptProfile && resolvedFocus && resolvedFocus !== selectedProfileId) {
+      setSelectedProfileId(resolvedFocus);
     }
-    if (!idSet.has(kinshipAId)) {
-      setKinshipAId(
-        effectiveVerifiedMemberId && idSet.has(effectiveVerifiedMemberId)
-          ? effectiveVerifiedMemberId
-          : fallbackFirst
-      );
+
+    const preferredKinshipA =
+      effectiveVerifiedMemberId && hasVerifiedInDataset
+        ? effectiveVerifiedMemberId
+        : resolvedFocus || activeMembers[0].id;
+    const shouldUpdateKinshipA =
+      !idSet.has(kinshipAId) ||
+      (!hasManualFocusRef.current &&
+        !savedId &&
+        hasVerifiedInDataset &&
+        kinshipAId !== effectiveVerifiedMemberId);
+    const effectiveKinshipA = shouldUpdateKinshipA ? preferredKinshipA : kinshipAId;
+    if (shouldUpdateKinshipA && preferredKinshipA !== kinshipAId) {
+      setKinshipAId(preferredKinshipA);
     }
-    if (!idSet.has(kinshipBId)) {
-      const alt = activeMembers.find((m) => m.id !== kinshipAId)?.id ?? fallbackSecond;
-      setKinshipBId(alt);
+
+    if (!idSet.has(kinshipBId) || kinshipBId === effectiveKinshipA) {
+      const alt = activeMembers.find((m) => m.id !== effectiveKinshipA)?.id ?? effectiveKinshipA;
+      if (alt && alt !== kinshipBId) {
+        setKinshipBId(alt);
+      }
     }
   }, [activeMembers, effectiveVerifiedMemberId, selectedProfileId, treeFocusId, kinshipAId, kinshipBId]);
 
@@ -1167,8 +1266,8 @@ export default function App() {
     [settings]
   );
 
-  // Per-account persistent read receipts for Hộp thư (fixes stale unread dot on own outgoing messages)
-  const inboxReadIdentityKey = currentUserIdentity?.canonicalKey || user?.uid || null;
+  // Per-account (and guest-local) persistent read receipts for Hộp thư
+  const inboxReadIdentityKey = currentUserIdentity?.canonicalKey || user?.uid || 'guest_local';
   const [inboxReadMap, setInboxReadMap] = useState<ThreadReadStateMap>(() =>
     loadInboxReadMap(inboxReadIdentityKey)
   );
@@ -1678,15 +1777,19 @@ export default function App() {
     [user, isAdmin, recordAudit, reportCloudError]
   );
 
-  // Navigation helpers
+  // Navigation helpers (preserve active observed member across Profile, Quick Drawer, Phả đồ & Cây 5 đời)
   const openQuickProfile = (memberId: string) => {
     setQuickProfileId(memberId);
+    setSelectedProfileId(memberId);
+    if (activeTab !== 'tree') {
+      syncObservedFocus(memberId, { syncProfile: false });
+    }
     setProfileViews((prev) => ({ ...prev, [memberId]: (prev[memberId] ?? 0) + 1 }));
   };
 
   const openProfile = (memberId: string) => {
     setQuickProfileId(null);
-    setSelectedProfileId(memberId);
+    syncObservedFocus(memberId);
     setProfileViews((prev) => ({ ...prev, [memberId]: (prev[memberId] ?? 0) + 1 }));
     setActiveTab('profile');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1694,7 +1797,7 @@ export default function App() {
 
   const openTree = (memberId: string) => {
     setQuickProfileId(null);
-    setTreeFocusId(memberId);
+    syncObservedFocus(memberId);
     setActiveTab('tree');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1928,6 +2031,14 @@ export default function App() {
           Boolean(normalizedMember.motherId && fiveGenScopeIds.has(normalizedMember.motherId)) ||
           normalizedMember.spouseIds.some((sid) => fiveGenScopeIds.has(sid))));
 
+    if (!user || !canCloudWriteMember) {
+      const err = new Error(
+        'Tài khoản chưa đăng nhập hoặc không đủ quyền chỉnh sửa hồ sơ ngoài phạm vi 5 đời.'
+      );
+      reportCloudError('Không đủ quyền lưu hồ sơ', err);
+      throw err;
+    }
+
     setMembers(nextMembers);
     if (effectivePiiToWrite) {
       setPrivatePiiMap((prev) => ({ ...prev, [normalizedMember.id]: effectivePiiToWrite }));
@@ -1938,7 +2049,7 @@ export default function App() {
         return effectiveNewMarriage ? [...filtered, effectiveNewMarriage] : filtered;
       });
     }
-    setSelectedProfileId(normalizedMember.id);
+    syncObservedFocus(normalizedMember.id);
 
     if (user && canCloudWriteMember) {
       try {
@@ -1984,31 +2095,30 @@ export default function App() {
     });
   };
 
-  // Soft-delete member -> moves to 30-day Trash instead of immediate hard delete
+  // Soft-delete member -> moves to 30-day Trash (Manager / Admin only per 1A)
   const handleDeleteMember = async (memberId: string) => {
+    if (!user || !canManage) return;
     const existing = members.find((m) => m.id === memberId);
     if (!existing) return;
-    const canCloudDelete = canEditMemberRecord({
-      roleTier,
-      verifiedMemberId: effectiveVerifiedMemberId,
-      targetMemberId: memberId,
-      fiveGenScopeIds,
-    });
     const trashed: Member = {
       ...existing,
       isDeleted: true,
       deletedAt: new Date().toISOString(),
-      deletedBy: user?.email ?? 'Quản trị cục bộ',
+      deletedBy: user.email ?? 'Quản trị viên',
       version: (existing.version ?? 1) + 1,
     };
     setMembers((prev) => prev.map((m) => (m.id === memberId ? trashed : m)));
-    if (selectedProfileId === memberId) {
-      const remaining = activeMembers.find((m) => m.id !== memberId);
-      if (remaining) setSelectedProfileId(remaining.id);
+    if (selectedProfileId === memberId || treeFocusId === memberId) {
+      const remaining =
+        (effectiveVerifiedMemberId &&
+        effectiveVerifiedMemberId !== memberId
+          ? activeMembers.find((m) => m.id === effectiveVerifiedMemberId)
+          : undefined) ?? activeMembers.find((m) => m.id !== memberId);
+      if (remaining) {
+        syncObservedFocus(remaining.id);
+      }
     }
-    if (user && canCloudDelete) {
-      await saveMemberToFirestore(trashed, user.uid, undefined, { forceOverwrite: true });
-    }
+    await saveMemberToFirestore(trashed, user.uid, undefined, { forceOverwrite: true });
     await recordAudit({
       action: 'XOA_MEM',
       table: 'ThanhVien',
@@ -2070,6 +2180,7 @@ export default function App() {
   };
 
   const handleRestoreMember = async (memberId: string) => {
+    if (!user || !canManage) return;
     const existing = members.find((m) => m.id === memberId);
     if (!existing) return;
     const restored: Member = {
@@ -2080,9 +2191,7 @@ export default function App() {
       version: (existing.version ?? 1) + 1,
     };
     setMembers((prev) => prev.map((m) => (m.id === memberId ? restored : m)));
-    if (user && canManage) {
-      await saveMemberToFirestore(restored, user.uid);
-    }
+    await saveMemberToFirestore(restored, user.uid);
     await recordAudit({
       action: 'KHOI_PHUC',
       table: 'ThanhVien',
@@ -2095,6 +2204,7 @@ export default function App() {
   };
 
   const handlePurgeMember = async (memberId: string) => {
+    if (!user || !isAdmin) return;
     const existing = members.find((m) => m.id === memberId);
     const prevMembers = members;
     const prevMarriages = marriages;
@@ -2190,6 +2300,9 @@ export default function App() {
     entry: AuditLogEntry,
     force = false
   ): Promise<{ ok: boolean; conflict?: boolean; message: string }> => {
+    if (!user || !canManage) {
+      return { ok: false, message: 'Cần quyền Quản lý hoặc Quản trị viên để hoàn tác.' };
+    }
     const plan = planMemberRollback(entry, members, { force });
     if (!plan.ok || !plan.restoredMember) {
       return {
@@ -2228,6 +2341,7 @@ export default function App() {
   };
 
   const handleExecuteMerge = async (plan: MergePlanResult) => {
+    if (!user || !canManage) return;
     if (!plan.ok || !plan.mergedPrimary || !plan.softDeletedDuplicate) return;
     const primary = plan.mergedPrimary;
     const duplicate = plan.softDeletedDuplicate;
@@ -2267,8 +2381,8 @@ export default function App() {
       setAlbums((prev) => prev.map((a) => updMap.get(a.id) ?? a));
     }
 
-    if (selectedProfileId === duplicate.id) {
-      setSelectedProfileId(primary.id);
+    if (selectedProfileId === duplicate.id || treeFocusId === duplicate.id) {
+      syncObservedFocus(primary.id);
     }
 
     if (user && canManage) {
@@ -2295,6 +2409,7 @@ export default function App() {
   };
 
   const handleImportGedcom = async (parsed: { members: Member[]; marriages: Marriage[] }) => {
+    if (!user || !canManage) return;
     setMembers((prev) => {
       const map = new Map(prev.map((m) => [m.id, m]));
       for (const item of parsed.members) map.set(item.id, item);
@@ -2327,6 +2442,7 @@ export default function App() {
     bundle: FullMigrationReport,
     mode: 'merge' | 'replace'
   ) => {
+    if (!user || !isAdmin) return;
     const mergeById = <T extends { id: string }>(prev: T[], next: T[]) => {
       if (mode === 'replace') return next;
       const map = new Map(prev.map((x) => [x.id, x]));
@@ -2385,8 +2501,19 @@ export default function App() {
     }
 
     if (bundle.members.length > 0 && mode === 'replace') {
-      setSelectedProfileId(bundle.members[0].id);
-      setTreeFocusId(bundle.members[0].id);
+      const nextActive = getActiveMembers(bundle.members);
+      const nextFocus = resolveActiveFocusMemberId({
+        activeMembers: nextActive,
+        currentFocusId: treeFocusId,
+        hasManualFocus: hasManualFocusRef.current,
+        savedFocusId: loadSavedFocusMemberId(),
+        verifiedMemberId: effectiveVerifiedMemberId,
+        selectedProfileId,
+      });
+      if (nextFocus) {
+        setSelectedProfileId(nextFocus);
+        setTreeFocusId(nextFocus);
+      }
     }
 
     if (user && canManage) {
@@ -2422,7 +2549,7 @@ export default function App() {
   };
 
   const handleSeedCloud = async () => {
-    if (!user || !canManage) return;
+    if (!user || !isAdmin) return;
     await batchImportFullBundleToFirestore(
       {
         schemaVersion: '4.2',
@@ -2449,6 +2576,8 @@ export default function App() {
   };
 
   const handleSaveAlbum = async (album: Album) => {
+    const isOwnAlbum = Boolean(effectiveVerifiedMemberId && album.memberId === effectiveVerifiedMemberId);
+    if (!user || !(canManage || isOwnAlbum)) return;
     const isUpdate = albums.some((a) => a.id === album.id);
     setAlbums((prev) => {
       const idx = prev.findIndex((a) => a.id === album.id);
@@ -2459,7 +2588,6 @@ export default function App() {
       }
       return [...prev, album];
     });
-    const isOwnAlbum = Boolean(effectiveVerifiedMemberId && album.memberId === effectiveVerifiedMemberId);
     if (user && (canManage || isOwnAlbum)) {
       try {
         await saveAlbumToFirestore(album, user.uid);
@@ -2482,6 +2610,10 @@ export default function App() {
 
   const handleDeleteAlbum = async (albumId: string) => {
     const existing = albums.find((a) => a.id === albumId);
+    const isOwnAlbumCheck = Boolean(
+      effectiveVerifiedMemberId && existing?.memberId === effectiveVerifiedMemberId
+    );
+    if (!user || !(canManage || isOwnAlbumCheck)) return;
     setAlbums((prev) => prev.filter((a) => a.id !== albumId));
 
     // Safely detach photos from the deleted album so no media is ever lost or orphaned
@@ -2531,6 +2663,11 @@ export default function App() {
   };
 
   const handleSaveMedia = async (item: MediaItem) => {
+    const isSelfOwner = Boolean(effectiveVerifiedMemberId && item.memberId === effectiveVerifiedMemberId);
+    if (!user || !(canManage || isSelfOwner)) {
+      throw new Error('Bạn chỉ có thể lưu tư liệu vào kho ảnh thuộc hồ sơ của chính mình.');
+    }
+    const prevSnapshot = media;
     setMedia((prev) => {
       const idx = prev.findIndex((x) => x.id === item.id);
       if (idx >= 0) {
@@ -2540,9 +2677,13 @@ export default function App() {
       }
       return [...prev, item];
     });
-    const isSelfOwner = Boolean(effectiveVerifiedMemberId && item.memberId === effectiveVerifiedMemberId);
-    if (user && (canManage || isSelfOwner)) {
+    try {
       await saveMediaItemToFirestore(item, user.uid);
+      await bumpLocalAndCloudManifest(['media']);
+    } catch (err) {
+      setMedia(prevSnapshot);
+      reportCloudError('Lưu tư liệu lên Firestore thất bại', err);
+      throw err;
     }
   };
 
@@ -2550,18 +2691,25 @@ export default function App() {
   const handleDeleteMedia = async (mediaId: string) => {
     const existing = media.find((x) => x.id === mediaId);
     if (!existing) return;
+    const isSelfOwner = Boolean(
+      effectiveVerifiedMemberId && existing.memberId === effectiveVerifiedMemberId
+    );
+    if (!user || !(canManage || isSelfOwner)) return;
+    const prevSnapshot = media;
     const trashed: MediaItem = {
       ...existing,
       isDeleted: true,
       deletedAt: new Date().toISOString(),
-      deletedBy: user?.email ?? 'Quản trị cục bộ',
+      deletedBy: user.email ?? 'Quản trị viên',
     };
     setMedia((prev) => prev.map((x) => (x.id === mediaId ? trashed : x)));
-    const isSelfOwner = Boolean(
-      effectiveVerifiedMemberId && existing.memberId === effectiveVerifiedMemberId
-    );
-    if (user && (canManage || isSelfOwner)) {
+    try {
       await saveMediaItemToFirestore(trashed, user.uid);
+      await bumpLocalAndCloudManifest(['media']);
+    } catch (err) {
+      setMedia(prevSnapshot);
+      reportCloudError('Chuyển tư liệu vào Thùng rác thất bại', err);
+      throw err;
     }
     await recordAudit({
       action: 'XOA_MEM',
@@ -2573,8 +2721,10 @@ export default function App() {
   };
 
   const handleRestoreMedia = async (mediaId: string) => {
+    if (!user || !canManage) return;
     const existing = media.find((x) => x.id === mediaId);
     if (!existing) return;
+    const prevSnapshot = media;
     const restored: MediaItem = {
       ...existing,
       isDeleted: false,
@@ -2582,8 +2732,13 @@ export default function App() {
       deletedBy: undefined,
     };
     setMedia((prev) => prev.map((x) => (x.id === mediaId ? restored : x)));
-    if (user && canManage) {
+    try {
       await saveMediaItemToFirestore(restored, user.uid);
+      await bumpLocalAndCloudManifest(['media']);
+    } catch (err) {
+      setMedia(prevSnapshot);
+      reportCloudError('Khôi phục tư liệu từ Thùng rác thất bại', err);
+      throw err;
     }
     await recordAudit({
       action: 'KHOI_PHUC',
@@ -2595,10 +2750,17 @@ export default function App() {
   };
 
   const handlePurgeMedia = async (mediaId: string) => {
+    if (!user || !isAdmin) return;
     const existing = media.find((x) => x.id === mediaId);
+    const prevSnapshot = media;
     setMedia((prev) => prev.filter((x) => x.id !== mediaId));
-    if (user && canManage) {
+    try {
       await deleteMediaItemFromFirestore(mediaId);
+      await bumpLocalAndCloudManifest(['media']);
+    } catch (err) {
+      setMedia(prevSnapshot);
+      reportCloudError('Xóa vĩnh viễn tư liệu khỏi Firestore thất bại', err);
+      throw err;
     }
     if (existing) {
       await recordAudit({
@@ -2642,20 +2804,23 @@ export default function App() {
     alsoAddToGallery = false
   ) => {
     await handleSetMemberPhoto(memberId, target === 'avatar' ? 'avatar' : 'familyCover', url);
-    if (alsoAddToGallery) {
+    const canAlsoSaveToGallery =
+      canManage || Boolean(effectiveVerifiedMemberId && memberId === effectiveVerifiedMemberId);
+    if (alsoAddToGallery && canAlsoSaveToGallery) {
       const targetMember = members.find((m) => m.id === memberId);
+      const inferredSource = detectMediaSource(url, 'image', mediaStorageConfig.r2PublicBaseUrl);
       const mediaItem: MediaItem = {
         id: sanitizeId(`MED_${Date.now().toString(36).toUpperCase()}`),
         memberId,
         url,
-        thumbUrl: url,
+        thumbUrl: url.startsWith('data:image/') ? '' : url,
         title:
           target === 'avatar'
             ? `Ảnh đại diện — ${targetMember?.fullName ?? memberId}`
             : `Ảnh bìa gia đình — ${targetMember?.fullName ?? memberId}`,
         photoType: target === 'avatar' ? 'DaiDien' : 'GiaDinh',
         mediaType: 'image',
-        source: url.startsWith('data:image/') ? 'url' : 'url',
+        source: inferredSource,
         order: media.length + 1,
         taggedMemberIds: [memberId],
         visibility: target === 'avatar' ? 'private' : 'members',
@@ -2665,6 +2830,7 @@ export default function App() {
   };
 
   const handleDeduplicateAlbums = async () => {
+    if (!user || !canManage) return { removedAlbums: 0, remappedMedia: 0 };
     const plan = planAlbumDeduplication(albums, media);
     if (plan.removedAlbumIds.length === 0) {
       return { removedAlbums: 0, remappedMedia: 0 };
@@ -2700,6 +2866,7 @@ export default function App() {
   };
 
   const handleDeduplicateMedia = async () => {
+    if (!user || !canManage) return { removedDuplicates: 0, mergedGroups: 0 };
     const plan = planMediaDeduplication(
       media,
       activeMembers,
@@ -2740,6 +2907,7 @@ export default function App() {
   };
 
   const handlePrivatizeAvatars = async () => {
+    if (!user || !canManage) return { privatizedMedia: 0, privatizedAlbums: 0 };
     const plan = planPrivatizeAvatarMedia(media, activeMembers, albums);
     if (plan.changedItems.length === 0 && plan.avatarAlbumsToPrivatize.length === 0) {
       return { privatizedMedia: 0, privatizedAlbums: 0 };
@@ -2778,7 +2946,7 @@ export default function App() {
   };
 
   const handleBatchUpdateMedia = async (updatedItems: MediaItem[]) => {
-    if (updatedItems.length === 0) return;
+    if (!user || !canManage || updatedItems.length === 0) return;
     const byId = new Map(updatedItems.map((it) => [it.id, it]));
     setMedia((prev) => prev.map((it) => byId.get(it.id) ?? it));
     if (user && canManage) {
@@ -2802,7 +2970,7 @@ export default function App() {
   };
 
   const handleBatchDeleteMedia = async (mediaIds: string[]) => {
-    if (mediaIds.length === 0) return;
+    if (!user || !canManage || mediaIds.length === 0) return;
     const idSet = new Set(mediaIds);
     const nowIso = new Date().toISOString();
     const actorLabel = user?.email ?? 'Quản trị cục bộ';
@@ -2850,6 +3018,19 @@ export default function App() {
     const prevMembers = members;
     const prevMarriages = marriages;
 
+    const canCloudWriteRelation =
+      canManage ||
+      (roleTier === 'verified_member' &&
+        (plan.updatedMembers.length === 0 ||
+          plan.updatedMembers.some((m) => fiveGenScopeIds.has(m.id))));
+
+    if (!user || !canCloudWriteRelation) {
+      return {
+        ok: false,
+        message: 'Tài khoản chưa đăng nhập hoặc ngoài phạm vi gia đình 5 đời được phép chỉnh sửa.',
+      };
+    }
+
     const updatedMemberMap = new Map(plan.updatedMembers.map((m) => [m.id, m]));
     const upsertedMarriageMap = new Map(plan.upsertedMarriages.map((mr) => [mr.id, mr]));
     const removedMarriageSet = new Set(plan.removedMarriageIds);
@@ -2867,12 +3048,6 @@ export default function App() {
         return [...kept, ...newlyAdded];
       });
     }
-
-    const canCloudWriteRelation =
-      canManage ||
-      (roleTier === 'verified_member' &&
-        (plan.updatedMembers.length === 0 ||
-          plan.updatedMembers.some((m) => fiveGenScopeIds.has(m.id))));
 
     if (user && canCloudWriteRelation) {
       try {
@@ -2982,6 +3157,7 @@ export default function App() {
   };
 
   const handleSaveChapter = async (chapter: ChronicleChapter) => {
+    if (!user || !canManage) return;
     setChronicles((prev) => {
       const idx = prev.findIndex((c) => c.id === chapter.id);
       if (idx >= 0) {
@@ -2991,19 +3167,17 @@ export default function App() {
       }
       return [...prev, chapter].sort((a, b) => a.order - b.order);
     });
-    if (user && canManage) {
-      await saveChronicleToFirestore(chapter, user.uid);
-    }
+    await saveChronicleToFirestore(chapter, user.uid);
   };
 
   const handleDeleteChapter = async (chapterId: string) => {
+    if (!user || !canManage) return;
     setChronicles((prev) => prev.filter((c) => c.id !== chapterId));
-    if (user && canManage) {
-      await deleteChronicleFromFirestore(chapterId);
-    }
+    await deleteChronicleFromFirestore(chapterId);
   };
 
   const handleSaveTag = async (tag: ClanTag) => {
+    if (!user || !canManage) return;
     setTags((prev) => {
       const idx = prev.findIndex((t) => t.id === tag.id);
       if (idx >= 0) {
@@ -3013,30 +3187,28 @@ export default function App() {
       }
       return [...prev, tag].sort((a, b) => a.order - b.order);
     });
-    if (user && canManage) {
-      await saveTagToFirestore(tag, user.uid);
-    }
+    await saveTagToFirestore(tag, user.uid);
   };
 
   const handleDeleteTag = async (tagId: string) => {
+    if (!user || !canManage) return;
     const removedAssignmentIds = tagAssignments
       .filter((a) => a.tagId === tagId)
       .map((a) => a.id);
     setTags((prev) => prev.filter((t) => t.id !== tagId));
     setTagAssignments((prev) => prev.filter((a) => a.tagId !== tagId));
-    if (user && canManage) {
-      try {
-        await deleteTagFromFirestore(tagId);
-        if (removedAssignmentIds.length > 0) {
-          await deleteDocsByIdsFromFirestore('tagAssignments', removedAssignmentIds);
-        }
-      } catch (err) {
-        reportCloudError('Xóa thẻ phân loại thất bại', err);
+    try {
+      await deleteTagFromFirestore(tagId);
+      if (removedAssignmentIds.length > 0) {
+        await deleteDocsByIdsFromFirestore('tagAssignments', removedAssignmentIds);
       }
+    } catch (err) {
+      reportCloudError('Xóa thẻ phân loại thất bại', err);
     }
   };
 
   const handleSaveTagAssignment = async (assignment: TagAssignment) => {
+    if (!user || !canManage) return;
     setTagAssignments((prev) => {
       const idx = prev.findIndex((a) => a.id === assignment.id);
       if (idx >= 0) {
@@ -3046,19 +3218,18 @@ export default function App() {
       }
       return [...prev, assignment];
     });
-    if (user && canManage) {
-      await saveTagAssignmentToFirestore(assignment, user.uid);
-    }
+    await saveTagAssignmentToFirestore(assignment, user.uid);
   };
 
   const handleDeleteTagAssignment = async (assignmentId: string) => {
+    if (!user || !canManage) return;
     setTagAssignments((prev) => prev.filter((a) => a.id !== assignmentId));
-    if (user && canManage) {
-      await deleteTagAssignmentFromFirestore(assignmentId);
-    }
+    await deleteTagAssignmentFromFirestore(assignmentId);
   };
 
   const handleSaveSetting = async (setting: ClanSetting) => {
+    const allowed = isAdmin || (canManage && setting.key === 'DefaultTreeMode');
+    if (!user || !allowed) return;
     setSettings((prev) => {
       const idx = prev.findIndex((s) => s.key === setting.key);
       if (idx >= 0) {
@@ -3068,13 +3239,12 @@ export default function App() {
       }
       return [...prev, setting];
     });
-    if (user && canManage) {
-      await saveClanSettingToFirestore(setting, user.uid);
-      await bumpLocalAndCloudManifest(['settings']);
-    }
+    await saveClanSettingToFirestore(setting, user.uid);
+    await bumpLocalAndCloudManifest(['settings']);
   };
 
   const handleSaveEvent = async (event: ClanEvent) => {
+    if (!user || !canManage) return;
     // MED-02: Upsert by event.id instead of blindly appending duplicates
     setEvents((prev) => {
       const idx = prev.findIndex((e) => e.id === event.id);
@@ -3085,29 +3255,27 @@ export default function App() {
       }
       return [...prev, event];
     });
-    if (user && canManage) {
-      try {
-        await saveEventToFirestore(event, user.uid);
-        await bumpLocalAndCloudManifest(['events']);
-      } catch (err) {
-        reportCloudError('Lưu sự kiện thất bại', err);
-      }
+    try {
+      await saveEventToFirestore(event, user.uid);
+      await bumpLocalAndCloudManifest(['events']);
+    } catch (err) {
+      reportCloudError('Lưu sự kiện thất bại', err);
     }
   };
 
   const handleDeleteEvent = async (eventId: string) => {
+    if (!user || !canManage) return;
     setEvents((prev) => prev.filter((e) => e.id !== eventId));
-    if (user && canManage) {
-      await deleteEventFromFirestore(eventId);
-    }
+    await deleteEventFromFirestore(eventId);
   };
 
   const handleBatchUpdateMembers = async (
     updatedMembers: Member[],
     changedMembers: Member[]
   ) => {
+    if (!user || !canManage) return;
     setMembers(updatedMembers);
-    if (user && canManage && changedMembers.length > 0) {
+    if (changedMembers.length > 0) {
       await batchImportMembersToFirestore(changedMembers, user.uid);
       setCloudSynced(true);
     }
@@ -3276,10 +3444,15 @@ export default function App() {
         canManage,
         guestAutoApprove: communitySettings.guestAutoApprove,
       });
-    } catch {
-      setCloudErrorToast(
-        'Đã lưu tin nhắn trên máy. Để đồng bộ trực tuyến giữa các thiết bị, hãy cập nhật Firestore Rules (v5.4) trong Firebase Console.'
-      );
+    } catch (err) {
+      // Roll back optimistic bubble and surface real failure to caller (never fake green success!)
+      setClanMessages((prev) => prev.filter((m) => m.id !== cleanId));
+      const msg =
+        err instanceof V54RulesPendingError
+          ? 'Máy chủ chưa cho phép gửi tin nhắn lúc này (quyền hoặc chế độ duyệt chưa đồng bộ). Vui lòng thử lại sau.'
+          : 'Không thể gửi lời nhắn lên máy chủ lúc này. Vui lòng kiểm tra kết nối mạng và thử lại.';
+      setCloudErrorToast(msg);
+      throw new Error(msg);
     }
   };
 
@@ -3329,14 +3502,16 @@ export default function App() {
     subject: string;
     message: string;
   }) => {
-    const cleanId = sanitizeId(`INBOX_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
     const isVerifiedUser = isUserAuthVerified(user);
+    const cleanId = isVerifiedUser
+      ? sanitizeId(`INBOX_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`)
+      : generateGuestTicketId();
     const nowIso = new Date().toISOString();
     const localThread: InboxThread = {
       id: cleanId,
       senderType: isVerifiedUser ? 'member' : 'guest',
       senderUid: isVerifiedUser ? user!.uid : '',
-      senderName: payload.senderName.trim() || 'Khách',
+      senderName: payload.senderName.trim() || 'Khách thăm',
       contactInfo: payload.contactInfo?.trim() || undefined,
       subject: sanitizeMessageText(payload.subject, 120) || 'Lời nhắn tới Ban Quản trị',
       message: sanitizeMessageText(payload.message, 1000),
@@ -3345,11 +3520,6 @@ export default function App() {
       createdAt: nowIso,
       updatedAt: nowIso,
     };
-
-    if (isVerifiedUser || canManage) {
-      setInboxThreads((prev) => [localThread, ...prev]);
-      markInboxThreadReadLocal(cleanId, nowIso);
-    }
 
     try {
       await createInboxThreadInFirestore({
@@ -3360,29 +3530,55 @@ export default function App() {
         subject: localThread.subject,
         message: localThread.message,
       });
-    } catch {
-      // Keep local thread cleanly; show gentle toast only for BQT messages
+    } catch (err) {
+      const msg =
+        err instanceof V54RulesPendingError
+          ? 'Hộp thư riêng tới Ban Quản trị hiện tạm khóa hoặc máy chủ chưa đồng bộ quyền gửi.'
+          : 'Không thể gửi tin nhắn tới Ban Quản trị lúc này. Vui lòng kiểm tra kết nối mạng và thử lại.';
       if (!localThread.contactInfo?.startsWith('dm|')) {
-        setCloudErrorToast(
-          'Đã ghi nhận lời nhắn cục bộ. Để gửi trực tiếp lên Cloud cho Ban Quản trị, hãy cập nhật Firestore Rules (v5.4) trong Firebase Console.'
-        );
+        setCloudErrorToast(msg);
       }
+      throw new Error(msg);
+    }
+
+    setInboxThreads((prev) => [localThread, ...prev.filter((t) => t.id !== cleanId)]);
+    markInboxThreadReadLocal(cleanId, nowIso);
+    if (!isVerifiedUser && isGuestTicketId(cleanId)) {
+      setGuestTicketIds((prev) => [cleanId, ...prev.filter((id) => id !== cleanId)].slice(0, 5));
     }
     return cleanId;
+  };
+
+  const handleLookupGuestTicket = async (code: string): Promise<InboxThread | null> => {
+    const cleanCode = code.trim();
+    if (!isGuestTicketId(cleanCode)) {
+      throw new Error('Mã tra cứu không đúng định dạng (mã bắt đầu bằng GT_...).');
+    }
+    const found = await fetchGuestInboxThreadByCode(cleanCode);
+    if (!found) {
+      return null;
+    }
+    setGuestTicketIds((prev) => [found.id, ...prev.filter((id) => id !== found.id)].slice(0, 5));
+    setInboxThreads((prev) => [found, ...prev.filter((t) => t.id !== found.id)]);
+    return found;
   };
 
   const handleReplyInboxThread = async (threadId: string, replyText: string) => {
     const target = inboxThreads.find((t) => t.id === threadId);
     if (!target) return;
-    const senderRole: InboxReplyItem['senderRole'] = isAdmin
+    const isGuestTicketReply = !user && target.senderType === 'guest' && isGuestTicketId(threadId);
+    const senderRole: InboxReplyItem['senderRole'] = isGuestTicketReply
+      ? 'member'
+      : isAdmin
       ? 'admin'
       : isManager
       ? 'manager'
       : 'member';
-    const senderName =
-      verifiedIdentityMember?.fullName ||
-      user?.displayName ||
-      (canManage ? 'Ban Quản trị' : 'Thành viên');
+    const senderName = isGuestTicketReply
+      ? target.senderName || 'Khách thăm'
+      : verifiedIdentityMember?.fullName ||
+        user?.displayName ||
+        (canManage ? 'Ban Quản trị' : 'Thành viên');
     const newReply: InboxReplyItem = {
       senderName,
       senderRole,
@@ -3408,16 +3604,19 @@ export default function App() {
     );
     markInboxThreadReadLocal(threadId, replyNowIso);
 
-    if (user) {
+    if (user || isGuestTicketReply) {
       try {
         await updateInboxThreadInFirestore(threadId, {
           replies: nextReplies,
           ...(canManage && nextStatus !== target.status ? { status: nextStatus } : {}),
         });
       } catch (err) {
+        // Roll back optimistic reply so user sees truthful state
+        setInboxThreads((prev) => prev.map((t) => (t.id === threadId ? target : t)));
         if (!(err instanceof V54RulesPendingError)) {
           reportCloudError('Gửi phản hồi hộp thư lên Cloud chưa hoàn tất', err);
         }
+        throw new Error('Không thể gửi phản hồi lúc này. Vui lòng thử lại.');
       }
     }
   };
@@ -3637,6 +3836,9 @@ export default function App() {
   const handleNavigateWorkspaceTab = (tab: ActiveTab) => {
     if (tab !== 'gallery') setGalleryMemberFilterId(undefined);
     if (tab === 'events') setEventsPageTab('yearly');
+    if (tab === 'tree' && activeTab === 'profile' && activeProfile && activeProfile.id !== treeFocusId) {
+      syncObservedFocus(activeProfile.id, { syncProfile: false });
+    }
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -3754,9 +3956,15 @@ export default function App() {
           onLinkSibling={handleLinkSibling}
           onUnlinkSibling={handleUnlinkSibling}
           onSignIn={handleSignIn}
-          onOpenVerification={() =>
-            setAdminModalState({ open: true, tab: 'account', editingMember: null })
-          }
+          onOpenVerification={() => {
+            if (!user) {
+              setShowSignInModal(true);
+            } else if (canManage) {
+              setAdminModalState({ open: true, tab: 'account', editingMember: null });
+            } else {
+              setShowUserAccountModal(true);
+            }
+          }}
           onSelectProfile={openProfile}
           onOpenTree={openTree}
           onOpenKinshipWith={openKinshipWith}
@@ -3778,6 +3986,7 @@ export default function App() {
       {activeTab === 'tree' && (
         <PedigreeTreeView
           focusId={treeFocusId}
+          homeFocusId={effectiveVerifiedMemberId}
           members={activeMembers}
           marriages={marriages}
           lineageMap={lineageMap}
@@ -3795,7 +4004,7 @@ export default function App() {
               visibility: 'public',
             });
           }}
-          onChangeFocus={setTreeFocusId}
+          onChangeFocus={(memberId) => syncObservedFocus(memberId)}
           onSelectProfile={openQuickProfile}
           onOpenKinshipWith={openKinshipWith}
         />
@@ -3942,6 +4151,7 @@ export default function App() {
           onModerateMessage={handleModerateClanMessage}
           onDeleteMessage={handleDeleteClanMessage}
           onCreateInboxThread={handleCreateInboxThread}
+          onLookupGuestTicket={handleLookupGuestTicket}
           onReplyInboxThread={handleReplyInboxThread}
           onUpdateInboxStatus={handleUpdateInboxStatus}
           onDeleteInboxThread={handleDeleteInboxThread}
@@ -4027,9 +4237,15 @@ export default function App() {
           if (canAccessAlerts) setAlertsDrawerOpen(true);
         }}
         onOpenA11y={() => setShowA11yModal(true)}
-        onOpenAdmin={() =>
-          setAdminModalState({ open: true, tab: 'account', editingMember: null })
-        }
+        onOpenAdmin={() => {
+          if (!user) {
+            setShowSignInModal(true);
+          } else if (canManage) {
+            setAdminModalState({ open: true, tab: 'account', editingMember: null });
+          } else {
+            setShowUserAccountModal(true);
+          }
+        }}
         onOpenMyProfile={() => {
           if (effectiveVerifiedMemberId) {
             openProfile(effectiveVerifiedMemberId);
@@ -4105,7 +4321,22 @@ export default function App() {
         />
       )}
 
-      {adminModalState.open && (
+      <UserAccountModal
+        open={showUserAccountModal && Boolean(user) && !canManage}
+        user={user}
+        roleTier={roleTier}
+        verifiedMemberId={effectiveVerifiedMemberId}
+        ownPhone={ownPhone}
+        members={members}
+        verificationRequests={verificationRequests}
+        editRequests={editRequests}
+        onClose={() => setShowUserAccountModal(false)}
+        onSignOut={handleSignOut}
+        onUpdateOwnPhone={handleUpdateOwnPhone}
+        onSubmitVerificationRequest={handleSubmitVerificationRequest}
+      />
+
+      {adminModalState.open && user && (canManage || adminModalState.tab === 'member') && (
         <AdminPortalModal
           initialTab={adminModalState.tab}
           editingMember={adminModalState.editingMember}

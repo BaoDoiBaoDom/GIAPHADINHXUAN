@@ -324,9 +324,9 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
     const nextItem = visibleMedia[(lightboxIndex + 1) % visibleMedia.length];
     if (nextItem && !isVideoMedia(nextItem) && !isDocumentMedia(nextItem)) {
       const preload = new Image();
-      preload.src = getMediaHighResUrl(nextItem, 2400);
+      preload.src = getMediaHighResUrl(nextItem, 2400, storageConfig?.r2PublicBaseUrl);
     }
-  }, [lightboxItem, lightboxIndex, visibleMedia]);
+  }, [lightboxItem, lightboxIndex, visibleMedia, storageConfig?.r2PublicBaseUrl]);
 
   // Slideshow (Liveshow) auto-advance every 4.5s
   useEffect(() => {
@@ -1186,8 +1186,8 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                     : undefined;
                   const doc = isDocumentMedia(item);
                   const video = isVideoMedia(item);
-                  const playback = parseVideoPlayback(item);
-                  const thumb = getMediaThumbnailUrl(item);
+                  const playback = parseVideoPlayback(item, storageConfig?.r2PublicBaseUrl);
+                  const thumb = getMediaThumbnailUrl(item, storageConfig?.r2PublicBaseUrl);
                   const pinCount = parseFaceTags(item.faceTagsJson).length;
                   const durationLabel = formatVideoDuration(item.duration);
                   const docFormat = item.fileFormat || detectDocumentFormat(item.url);
@@ -1777,9 +1777,10 @@ export const MediaGalleryModal: React.FC<MediaGalleryModalProps> = ({
                   }`}
                 >
                   <img
-                    src={getMediaHighResUrl(lightboxItem, 2400)}
+                    src={getMediaHighResUrl(lightboxItem, 2400, storageConfig?.r2PublicBaseUrl)}
                     alt={lightboxItem.title}
                     decoding="async"
+                    referrerPolicy="no-referrer"
                     className={
                       lightboxZoomed
                         ? 'max-w-none max-h-none w-auto h-auto select-none'

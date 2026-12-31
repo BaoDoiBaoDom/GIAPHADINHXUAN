@@ -8,7 +8,9 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   EyeOff,
+  KeyRound,
   Lock,
   MessageSquare,
   Pin,
@@ -59,6 +61,7 @@ import { formatMessagePreview, isEmojiOnlyMessage } from '../utils/emojiStickers
 import { ClanEmblem } from './ClanEmblem';
 import { ChatRichMessageBubble, EmojiStickerPicker } from './EmojiStickerPicker';
 import { MemberAvatar } from './MemberAvatar';
+import { isGuestTicketId } from '../lib/v54Service';
 
 interface CommunityHubViewProps {
   messages: ClanMessage[];
@@ -89,6 +92,7 @@ interface CommunityHubViewProps {
     subject: string;
     message: string;
   }) => Promise<string | void>;
+  onLookupGuestTicket?: (code: string) => Promise<InboxThread | null>;
   onReplyInboxThread: (threadId: string, replyText: string) => Promise<void>;
   onUpdateInboxStatus: (threadId: string, status: InboxThreadStatus) => Promise<void>;
   onDeleteInboxThread: (threadId: string) => Promise<void>;
@@ -120,7 +124,17 @@ const INBOX_STATUS_META: Record<InboxThreadStatus, { label: string; dot: string;
 };
 
 function getShortFirstName(fullName: string): string {
-  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  const cleaned = fullName
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return 'Khách';
+  const norm = normalizeTextVi(cleaned);
+  if (norm === 'khach tham' || norm === 'khach' || norm.startsWith('khach ')) {
+    return 'Khách';
+  }
+  const parts = cleaned.split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'Khách';
   return parts[parts.length - 1];
 }
@@ -207,6 +221,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   onModerateMessage,
   onDeleteMessage,
   onCreateInboxThread,
+  onLookupGuestTicket,
   onReplyInboxThread,
   onUpdateInboxStatus,
   onDeleteInboxThread,
@@ -374,6 +389,11 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
   const [inboxBody, setInboxBody] = useState('');
   const [sendingInbox, setSendingInbox] = useState(false);
   const [inboxNotice, setInboxNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [ticketLookupInput, setTicketLookupInput] = useState('');
+  const [lookingUpTicket, setLookingUpTicket] = useState(false);
+  const [ticketLookupNotice, setTicketLookupNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [copiedTicketId, setCopiedTicketId] = useState<string | null>(null);
+  const [replyErrorToast, setReplyErrorToast] = useState<string | null>(null);
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -405,16 +425,20 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     [messages]
   );
 
-  // Approved + own messages for group chat (chronological: oldest -> newest)
+  // Approved + own messages (including guest's own pending messages in this session)
   const visibleGroupMessages = useMemo(() => {
     const filtered = messages.filter((m) => {
       if (!canManage) {
-        return m.status === 'approved' || (m.senderUid && myUids.has(m.senderUid));
+        return (
+          m.status === 'approved' ||
+          (m.senderUid && myUids.has(m.senderUid)) ||
+          (!isSignedIn && m.senderType === 'guest' && m.status === 'pending')
+        );
       }
       return m.status === groupModerationFilter;
     });
     return [...filtered].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
-  }, [messages, canManage, groupModerationFilter, myUids]);
+  }, [messages, canManage, groupModerationFilter, myUids, isSignedIn]);
 
   const pinnedGroupMessages = useMemo(
     () =>
@@ -470,18 +494,19 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     };
   };
 
-  // Sorted private threads visible to current user (own BQT threads + participated DMs; Managers also see all BQT threads)
+  // Sorted private threads visible to current user (own BQT threads + participated DMs; Guest sees own GT_ 2-way threads)
   const sortedThreads = useMemo(() => {
     const visible = inboxThreads.filter((t) => {
       const dmMeta = parseDmThreadMeta(t.contactInfo);
       if (dmMeta) {
-        return isDmThreadParticipant(t, currentIdentity);
+        return isSignedIn && isDmThreadParticipant(t, currentIdentity);
       }
       if (canManage) return true;
-      return Boolean(t.senderUid && myUids.has(t.senderUid));
+      if (isSignedIn) return Boolean(t.senderUid && myUids.has(t.senderUid));
+      return t.senderType === 'guest' && isGuestTicketId(t.id);
     });
     return [...visible].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
-  }, [inboxThreads, currentIdentity, canManage, myUids]);
+  }, [inboxThreads, currentIdentity, canManage, myUids, isSignedIn]);
 
   const unreadThreadsCount = useMemo(
     () => sortedThreads.filter((t) => isThreadUnread(t)).length,
@@ -504,8 +529,9 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     });
   }, [sortedThreads, searchQuery, listTab, registeredContacts, myUids, myCanonicalKey, myNames, canManage, inboxReadMap]);
 
-  // Searchable registered accounts (for finding people who have accounts to start a 1-on-1 DM)
+  // Searchable registered accounts (signed-in users ONLY — never expose account directory to Guests)
   const matchingRegisteredContacts = useMemo(() => {
+    if (!isSignedIn) return [];
     const q = normalizeTextVi(searchQuery);
     if (!q) return [];
     return registeredContacts
@@ -527,9 +553,10 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
         return hay.includes(q);
       })
       .slice(0, 12);
-  }, [registeredContacts, searchQuery]);
+  }, [isSignedIn, registeredContacts, searchQuery]);
 
   const composeFilteredContacts = useMemo(() => {
+    if (!isSignedIn) return [];
     const q = normalizeTextVi(composeAccountSearch);
     if (!q) return registeredContacts.slice(0, 25);
     return registeredContacts
@@ -540,7 +567,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
         return hay.includes(q);
       })
       .slice(0, 25);
-  }, [registeredContacts, composeAccountSearch]);
+  }, [isSignedIn, registeredContacts, composeAccountSearch]);
 
   const showGroupRowInList = useMemo(() => {
     if (listTab === 'unread' && !(canManage && pendingCount > 0)) return false;
@@ -552,8 +579,9 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     return hay.includes(q);
   }, [listTab, canManage, pendingCount, searchQuery, roomDisplayName, latestGroupMessage]);
 
-  // Top horizontal circular strip: STRICTLY REGISTERED ACCOUNTS ONLY (online users prioritized first)
+  // Top horizontal circular strip: SIGNED-IN REGISTERED ACCOUNTS ONLY (online users prioritized first)
   const quickRegisteredStrip = useMemo(() => {
+    if (!isSignedIn) return [];
     const tierRank: Record<PresenceTier, number> = { online: 0, recent: 1, offline: 2 };
     return registeredContacts
       .map((contact) => {
@@ -576,6 +604,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
       .sort((a, b) => tierRank[a.presence.tier] - tierRank[b.presence.tier])
       .slice(0, 12);
   }, [
+    isSignedIn,
     registeredContacts,
     sortedThreads,
     myCanonicalKey,
@@ -725,9 +754,8 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
       : sanitizeMessageText(guestName, 80) || 'Khách thăm';
     const rawContent = sanitizeMessageText(overrideContent ?? groupDraft, maxMsgLen);
     const isShortEmoji = isEmojiOnlyMessage(rawContent);
-    if (rawContent.length < 2 && !isShortEmoji) return;
-    // Pad single-codepoint emoji with 1 space to satisfy Firestore rule content.size() >= 2
-    const content = Array.from(rawContent).length < 2 ? `${rawContent} ` : rawContent;
+    if (rawContent.length < 1 || (rawContent.length < 2 && !isShortEmoji)) return;
+    const content = rawContent;
 
     if (!isSignedIn && cooldownMs > 0) {
       const cd = checkGuestCooldown('chat', cooldownMs);
@@ -830,7 +858,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
       setInboxSubject('');
       setInboxBody('');
 
-      if (isSignedIn && typeof createdId === 'string' && createdId) {
+      if (typeof createdId === 'string' && createdId) {
         setComposeModalOpen(false);
         openConversation({ kind: 'thread', threadId: createdId });
       } else {
@@ -849,19 +877,65 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     }
   };
 
+  // Lookup an existing Guest 2-way BQT ticket by its secret GT_... code (e.g. from another device)
+  const handleLookupTicketSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onLookupGuestTicket) return;
+    setTicketLookupNotice(null);
+    const code = ticketLookupInput.trim();
+    if (!code) {
+      setTicketLookupNotice({ tone: 'err', text: 'Vui lòng dán mã tra cứu hồ sơ (vd: GT_...).' });
+      return;
+    }
+    setLookingUpTicket(true);
+    try {
+      const found = await onLookupGuestTicket(code);
+      if (!found) {
+        setTicketLookupNotice({
+          tone: 'err',
+          text: 'Không tìm thấy cuộc trao đổi nào khớp với mã này. Vui lòng kiểm tra lại.',
+        });
+        return;
+      }
+      setTicketLookupInput('');
+      openConversation({ kind: 'thread', threadId: found.id });
+    } catch (err) {
+      setTicketLookupNotice({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Không thể tra cứu mã lúc này.',
+      });
+    } finally {
+      setLookingUpTicket(false);
+    }
+  };
+
+  const handleCopyTicketCode = (ticketId: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(ticketId);
+    }
+    setCopiedTicketId(ticketId);
+    window.setTimeout(() => {
+      setCopiedTicketId((cur) => (cur === ticketId ? null : cur));
+    }, 2400);
+  };
+
   // Send reply inside an active private thread (supports instant 1-tap sticker & 1-emoji replies)
   const handleSendThreadReply = async (e?: React.FormEvent, overrideContent?: string) => {
     if (e) e.preventDefault();
     if (!activeThread) return;
+    setReplyErrorToast(null);
     const rawClean = sanitizeMessageText(overrideContent ?? replyDraft, 500);
     const isShortEmoji = isEmojiOnlyMessage(rawClean);
-    if (rawClean.length < 2 && !isShortEmoji) return;
-    const clean = Array.from(rawClean).length < 2 ? `${rawClean} ` : rawClean;
+    if (rawClean.length < 1 || (rawClean.length < 2 && !isShortEmoji)) return;
     setSendingReply(true);
     try {
-      await onReplyInboxThread(activeThread.id, clean);
+      await onReplyInboxThread(activeThread.id, rawClean);
       if (!overrideContent) setReplyDraft('');
       setEmojiPickerTarget(null);
+    } catch (err) {
+      setReplyErrorToast(
+        err instanceof Error ? err.message : 'Không thể gửi phản hồi lúc này. Vui lòng thử lại.'
+      );
     } finally {
       setSendingReply(false);
     }
@@ -938,7 +1012,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
             <h1 className="font-serif text-2xl font-bold text-emerald-950 tracking-tight truncate">
               Hộp thư
             </h1>
-            {isSignedIn && unreadThreadsCount + (canManage ? pendingCount : 0) > 0 && (
+            {unreadThreadsCount + (canManage ? pendingCount : 0) > 0 && (
               <span className="px-2 py-0.5 rounded-full bg-emerald-900 text-white font-mono text-[11px] font-semibold tabular-nums">
                 {unreadThreadsCount + (canManage ? pendingCount : 0)}
               </span>
@@ -1069,7 +1143,27 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
               </span>
             </button>
 
-            {/* Registered Accounts Only — Click starts/opens 1-on-1 private chat */}
+            {/* Quick BQT shortcut circle for Guests so strip stays balanced and private */}
+            {!isSignedIn && (
+              <button
+                type="button"
+                onClick={() => openConversation({ kind: 'bqt_guest' })}
+                title="Nhắn riêng Ban Quản trị Tộc Phả"
+                className="flex flex-col items-center gap-1 w-[58px] shrink-0 group cursor-pointer"
+              >
+                <div className="relative w-12 h-12 rounded-full bg-emerald-900 text-amber-100 flex items-center justify-center shadow-xs">
+                  <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+                  <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-white border border-[#E7E2D8] flex items-center justify-center text-emerald-900">
+                    <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                  </span>
+                </div>
+                <span className="text-[11px] text-stone-700 truncate w-full text-center font-medium">
+                  Ban QT
+                </span>
+              </button>
+            )}
+
+            {/* Registered Accounts Only (Signed-in users) — Click starts/opens 1-on-1 private chat */}
             {quickRegisteredStrip.map((item) => (
               <button
                 key={item.contact.key}
@@ -1223,19 +1317,21 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
             </button>
           )}
 
-          {/* Private Inbox & 1-on-1 DM Thread Rows (Messenger / Zalo Style) */}
-          {isSignedIn &&
+          {/* Private Inbox & 1-on-1 DM Thread Rows (Signed-in Users + Guest's own 2-way GT_ threads) */}
+          {(isSignedIn || filteredThreads.length > 0) &&
             filteredThreads.map((thread) => {
               const isSelected =
                 activeConv.kind === 'thread' && activeConv.threadId === thread.id;
               const isUnread = isThreadUnread(thread);
               const info = getThreadDisplayInfo(thread);
               const lastReply = thread.replies[thread.replies.length - 1];
+              const isGuestOwned = !isSignedIn && thread.senderType === 'guest' && isGuestTicketId(thread.id);
               const previewSender = lastReply
-                ? myNames.has(lastReply.senderName.trim().toLowerCase())
+                ? (isGuestOwned && lastReply.senderRole === 'member') ||
+                  myNames.has(lastReply.senderName.trim().toLowerCase())
                   ? 'Bạn'
                   : getShortFirstName(lastReply.senderName)
-                : thread.senderUid && myUids.has(thread.senderUid)
+                : isGuestOwned || (thread.senderUid && myUids.has(thread.senderUid))
                 ? 'Bạn'
                 : getShortFirstName(thread.senderName);
               const previewText = lastReply ? lastReply.text : thread.message;
@@ -2003,8 +2099,8 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
               ref={chatScrollRef}
               className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-3"
             >
-              {/* Archival Thread Context Banner */}
-              <div className="max-w-md mx-auto rounded-2xl bg-white border border-[#E7E2D8] p-3.5 text-center space-y-1 shadow-2xs">
+              {/* Archival Thread Context Banner (with Copyable Lookup Code for Guest 2-Way Threads) */}
+              <div className="max-w-md mx-auto rounded-2xl bg-white border border-[#E7E2D8] p-3.5 text-center space-y-1.5 shadow-2xs">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-900">
                   {threadInfo.isDm ? `Trò chuyện riêng với ${threadInfo.partnerName}` : activeThread.subject}
                 </p>
@@ -2020,11 +2116,35 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                     ? 'Cuộc trò chuyện riêng giữa các tài khoản đã đăng ký.'
                     : 'Chỉ người gửi và Ban Quản trị Tộc Phả mới xem được cuộc trò chuyện này.'}
                 </p>
+                {!isSignedIn && activeThread.senderType === 'guest' && isGuestTicketId(activeThread.id) && (
+                  <div className="pt-1.5 mt-1 border-t border-[#F2EFE9] flex flex-col items-center gap-1.5">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/80 text-[11px] text-emerald-950">
+                      <KeyRound className="w-3 h-3 text-emerald-800 shrink-0" aria-hidden="true" />
+                      <span>Mã tra cứu:</span>
+                      <code className="font-mono font-bold select-all">{activeThread.id}</code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyTicketCode(activeThread.id)}
+                        className="ml-1 inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-emerald-900 hover:underline cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" aria-hidden="true" />
+                        <span>{copiedTicketId === activeThread.id ? 'Đã chép' : 'Sao chép'}</span>
+                      </button>
+                    </div>
+                    <p className="text-[10.5px] text-stone-500 leading-snug">
+                      Phản hồi từ Ban Quản trị sẽ hiện trực tiếp tại đây. Lưu mã trên nếu muốn xem lại trên máy khác.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Opening Message Bubble */}
               {(() => {
-                const isMine = Boolean(activeThread.senderUid && myUids.has(activeThread.senderUid));
+                const isGuestOwnThread =
+                  !isSignedIn && activeThread.senderType === 'guest' && isGuestTicketId(activeThread.id);
+                const isMine =
+                  isGuestOwnThread ||
+                  Boolean(activeThread.senderUid && myUids.has(activeThread.senderUid));
                 return (
                   <div className={`flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}>
                     {!isMine &&
@@ -2053,7 +2173,7 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                           <>
                             <span>·</span>
                             <Check className="w-3 h-3 text-emerald-700" aria-hidden="true" />
-                            <span className="text-emerald-800/80 font-medium">Đã gửi</span>
+                            <span className="text-emerald-800/80 font-medium">Đã gửi tới BQT</span>
                           </>
                         )}
                       </span>
@@ -2065,12 +2185,16 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
               {/* Subsequent Replies as Real Chat Bubbles */}
               {activeThread.replies.map((rep, idx) => {
                 const repIsStaff = rep.senderRole === 'admin' || rep.senderRole === 'manager';
+                const isGuestOwnThread =
+                  !isSignedIn && activeThread.senderType === 'guest' && isGuestTicketId(activeThread.id);
                 const isMine = threadInfo.isDm
                   ? rep.senderName === defaultMemberName ||
                     rep.senderName === currentIdentity?.displayName
-                  : canManage
-                    ? repIsStaff
-                    : !repIsStaff;
+                  : isGuestOwnThread
+                    ? !repIsStaff
+                    : canManage
+                      ? repIsStaff
+                      : !repIsStaff;
                 return (
                   <div
                     key={`${activeThread.id}_rep_${idx}`}
@@ -2119,8 +2243,22 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
               })}
             </div>
 
-            {/* Thread Reply Composer (Single clean row with Emoji & Sticker Picker) */}
-            {canManage || threadInfo.isDm || (activeThread.senderType === 'member' && activeThread.status !== 'resolved') ? (
+            {replyErrorToast && (
+              <div className="px-4 py-1.5 bg-white border-t border-[#EFECE4] shrink-0">
+                <p role="alert" className="text-xs px-3 py-1.5 rounded-xl border bg-rose-50 border-rose-200 text-rose-800">
+                  {replyErrorToast}
+                </p>
+              </div>
+            )}
+
+            {/* Thread Reply Composer (Supports Managers, Signed-in Members & Guest GT_ 2-Way Thread Owners) */}
+            {canManage ||
+            threadInfo.isDm ||
+            (activeThread.senderType === 'member' && activeThread.status !== 'resolved') ||
+            (!isSignedIn &&
+              activeThread.senderType === 'guest' &&
+              isGuestTicketId(activeThread.id) &&
+              activeThread.status !== 'resolved') ? (
               <form
                 onSubmit={handleSendThreadReply}
                 className="relative px-3 sm:px-4 py-2.5 bg-white border-t border-[#E7E2D8] flex items-end gap-2 shrink-0"
@@ -2390,15 +2528,15 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                   <p className="text-xs sm:text-sm text-stone-600">
                     Anh/chị có thể nhắn riêng để báo bổ sung thành viên mới, đính chính ngày giỗ hoặc xin xác thực tài khoản.
                     {!isSignedIn &&
-                      ' Nếu muốn nhắn tin 2 chiều và xem lịch sử phản hồi ngay trong ứng dụng, hãy đăng nhập bằng Google.'}
+                      ' Phản hồi từ Ban Quản trị sẽ hiển thị trực tiếp ngay trên thiết bị này kèm Mã tra cứu bảo mật (không bắt buộc đăng nhập Google).'}
                   </p>
                   {!isSignedIn && (
                     <button
                       type="button"
                       onClick={() => void onSignIn()}
-                      className="mt-3 px-3.5 py-2 rounded-full bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+                      className="mt-3 px-3.5 py-2 rounded-full bg-emerald-900/10 text-emerald-950 border border-emerald-900/20 text-xs font-medium hover:bg-emerald-900/15 cursor-pointer"
                     >
-                      Đăng nhập Google để chat 2 chiều
+                      Hoặc đăng nhập Google để đồng bộ mọi thiết bị
                     </button>
                   )}
                 </div>
@@ -2485,6 +2623,46 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
                     <span>{sendingInbox ? 'Đang gửi...' : 'Gửi tới Ban Quản trị'}</span>
                   </button>
                 </form>
+
+                {!isSignedIn && onLookupGuestTicket && (
+                  <form
+                    onSubmit={handleLookupTicketSubmit}
+                    className="bg-white border border-[#E7E2D8] rounded-2xl p-4 space-y-2.5 shadow-2xs"
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-800">
+                      <KeyRound className="w-3.5 h-3.5 text-emerald-900 shrink-0" aria-hidden="true" />
+                      <span>Đã gửi tin trước đó? Tra cứu phản hồi BQT bằng Mã hồ sơ</span>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={ticketLookupInput}
+                        onChange={(e) => setTicketLookupInput(e.target.value)}
+                        placeholder="Dán mã tra cứu (vd: GT_...)"
+                        className="flex-1 h-9 px-3 rounded-xl bg-[#FAF8F4] border border-[#DCD6CA] text-xs font-mono text-stone-900 focus:outline-none focus:border-emerald-900"
+                      />
+                      <button
+                        type="submit"
+                        disabled={lookingUpTicket}
+                        className="h-9 px-3.5 rounded-xl bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {lookingUpTicket ? 'Đang tìm...' : 'Mở hội thoại'}
+                      </button>
+                    </div>
+                    {ticketLookupNotice && (
+                      <p
+                        role="status"
+                        className={`text-xs px-3 py-1.5 rounded-xl border ${
+                          ticketLookupNotice.tone === 'ok'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : 'bg-rose-50 border-rose-200 text-rose-800'
+                        }`}
+                      >
+                        {ticketLookupNotice.text}
+                      </p>
+                    )}
+                  </form>
+                )}
               </div>
             </div>
           </>
@@ -2523,33 +2701,35 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
               </button>
             </div>
 
-            {/* Mode Switcher: Nhắn tài khoản đã đăng ký vs Nhắn Ban Quản trị */}
-            <div className="px-5 pt-3 flex gap-1.5">
-              <button
-                type="button"
-                onClick={() => setComposeTab('dm')}
-                className={`flex-1 h-9 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                  composeTab === 'dm'
-                    ? 'bg-emerald-950 text-white'
-                    : 'bg-[#F3F1EC] text-stone-700 hover:bg-[#E7E2D8]'
-                }`}
-              >
-                Nhắn tài khoản ({registeredContacts.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setComposeTab('bqt')}
-                className={`flex-1 h-9 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                  composeTab === 'bqt'
-                    ? 'bg-emerald-950 text-white'
-                    : 'bg-[#F3F1EC] text-stone-700 hover:bg-[#E7E2D8]'
-                }`}
-              >
-                Nhắn Ban Quản trị
-              </button>
-            </div>
+            {/* Mode Switcher: Signed-in users get DM + BQT; Guests go directly to BQT */}
+            {isSignedIn && (
+              <div className="px-5 pt-3 flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setComposeTab('dm')}
+                  className={`flex-1 h-9 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                    composeTab === 'dm'
+                      ? 'bg-emerald-950 text-white'
+                      : 'bg-[#F3F1EC] text-stone-700 hover:bg-[#E7E2D8]'
+                  }`}
+                >
+                  Nhắn tài khoản ({registeredContacts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComposeTab('bqt')}
+                  className={`flex-1 h-9 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                    composeTab === 'bqt'
+                      ? 'bg-emerald-950 text-white'
+                      : 'bg-[#F3F1EC] text-stone-700 hover:bg-[#E7E2D8]'
+                  }`}
+                >
+                  Nhắn Ban Quản trị
+                </button>
+              </div>
+            )}
 
-            {composeTab === 'dm' ? (
+            {isSignedIn && composeTab === 'dm' ? (
               <div className="p-5 space-y-3 overflow-y-auto">
                 {!isSignedIn ? (
                   <div className="rounded-xl bg-[#FAF8F4] border border-[#E7E2D8] p-4 text-center space-y-2.5">

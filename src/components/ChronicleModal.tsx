@@ -58,6 +58,7 @@ import {
 } from '../utils/phase3Tools';
 import { parseChronicleRichSegments } from '../utils/phase4Tools';
 import { buildClanTimeline, type TimelineEntryKind } from '../utils/phase5Tools';
+import { convertSolar2Lunar } from '../utils/lunar';
 import type { MemberKinshipRole, TimelineKinshipScope } from '../utils/statsAnalytics';
 import { sanitizeId } from '../utils/validation';
 import { PhotoPickerModal } from './PhotoPickerModal';
@@ -245,19 +246,34 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   const [imagePickerTarget, setImagePickerTarget] = useState<null | 'cover' | 'inline'>(null);
   const contentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Timeline (Biên niên sử) state — mặc định chỉ Nội tộc & Dâu/Rể để không rối ngoại tộc xa
+  // Timeline (Biên niên sử) state — mặc định Nay → Xưa & chỉ Nội tộc + Dâu/Rể
   const [tlKind, setTlKind] = useState<'all' | TimelineEntryKind>('all');
   const [tlScope, setTlScope] = useState<TimelineKinshipScope>('clan_family');
   const [tlBranch, setTlBranch] = useState<string>('all');
-  const [tlOrder, setTlOrder] = useState<'asc' | 'desc'>('asc');
+  const [tlOrder, setTlOrder] = useState<'asc' | 'desc'>('desc');
   const [tlSearch, setTlSearch] = useState('');
 
-  // Yearly 12-Month Calendar state — mặc định chỉ Nội tộc & Dâu/Rể
+  // Yearly 12-Month Calendar state — mặc định Từ tháng hiện tại & chỉ Nội tộc + Dâu/Rể
   const [calKind, setCalKind] = useState<'ALL' | YearlyCalendarEntryKind>('ALL');
   const [calScope, setCalScope] = useState<TimelineKinshipScope>('clan_family');
   const [calSystem, setCalSystem] = useState<'ALL' | 'lunar' | 'solar'>('ALL');
+  const [calSearch, setCalSearch] = useState('');
+  const [calMonthOrder, setCalMonthOrder] = useState<'upcoming' | 'jan_to_dec'>('upcoming');
+  const [showAllUpcoming, setShowAllUpcoming] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState<number | 'ALL'>('ALL');
-  const currentSolarMonth = new Date().getMonth() + 1;
+  const todayRef = useMemo(() => new Date(), []);
+  const currentSolarMonth = todayRef.getMonth() + 1;
+  const currentLunarDate = useMemo(
+    () =>
+      convertSolar2Lunar(
+        todayRef.getDate(),
+        todayRef.getMonth() + 1,
+        todayRef.getFullYear()
+      ),
+    [todayRef]
+  );
+  const activeCurrentMonth =
+    calSystem === 'lunar' ? currentLunarDate.month : currentSolarMonth;
 
   // Admin editor state
   const [editorMode, setEditorMode] = useState<'none' | 'create' | 'edit'>('none');
@@ -664,16 +680,48 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
   }, [timelineEntries]);
 
   // GAS-style 12-month yearly clan calendar (strictly lineage-aware & scope-filtered)
-  const yearlyMonths = useMemo(
+  const rawYearlyMonths = useMemo(
     () =>
       buildYearlyCalendarMonths(events, members, lineageMap, {
         kindFilter: calKind,
         calendarFilter: calSystem,
         marriages,
         kinshipScope: calScope,
+        referenceDate: todayRef,
       }),
-    [events, members, lineageMap, marriages, calKind, calSystem, calScope]
+    [events, members, lineageMap, marriages, calKind, calSystem, calScope, todayRef]
   );
+
+  const yearlyMonths = useMemo(() => {
+    const q = normalizeVietnamese(calSearch.trim());
+    const filteredGroups = q
+      ? rawYearlyMonths.map((grp) => ({
+          ...grp,
+          entries: grp.entries.filter((entry) =>
+            normalizeVietnamese(
+              `${entry.title} ${entry.subtitle} ${entry.location ?? ''} ${entry.relationNote ?? ''} ${entry.dateLabel} ${entry.nextSolarDateLabel ?? ''} ${entry.kinshipBadge ?? ''}`
+            ).includes(q)
+          ),
+        }))
+      : rawYearlyMonths;
+
+    if (calMonthOrder === 'jan_to_dec') return filteredGroups;
+    const startIdx = filteredGroups.findIndex((g) => g.month === activeCurrentMonth);
+    if (startIdx <= 0) return filteredGroups;
+    return [...filteredGroups.slice(startIdx), ...filteredGroups.slice(0, startIdx)];
+  }, [rawYearlyMonths, calSearch, calMonthOrder, activeCurrentMonth]);
+
+  const upcoming30Days = useMemo(() => {
+    const seen = new Set<string>();
+    const list = yearlyMonths
+      .flatMap((g) => g.entries)
+      .filter((e) => {
+        if (seen.has(e.id)) return false;
+        seen.add(e.id);
+        return typeof e.daysUntil === 'number' && e.daysUntil >= 0 && e.daysUntil <= 30;
+      });
+    return list.sort((a, b) => (a.daysUntil ?? 999) - (b.daysUntil ?? 999));
+  }, [yearlyMonths]);
 
   const totalYearlyEntries = useMemo(
     () => yearlyMonths.reduce((sum, g) => sum + g.entries.length, 0),
@@ -1171,6 +1219,30 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
               </div>
             </div>
 
+            {/* Decade Quick-Jump Strip */}
+            {timelineByDecade.length > 2 && (
+              <div className="px-4 sm:px-6 pt-3.5 max-w-4xl mx-auto">
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <span className="text-[11px] font-semibold text-stone-500 uppercase tracking-wider shrink-0 mr-1">
+                    Nhảy nhanh:
+                  </span>
+                  {timelineByDecade.map(([decade, items]) => (
+                    <button
+                      key={decade}
+                      type="button"
+                      onClick={() => {
+                        const el = document.getElementById(`timeline-decade-${decade}`);
+                        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                      className="px-2 py-1 rounded-md border border-[#E6E1D6] bg-white hover:border-emerald-800 text-[11px] font-mono text-stone-700 whitespace-nowrap tabular-nums cursor-pointer shrink-0"
+                    >
+                      {decade} ({items.length})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Decade-Grouped Chronological Stream */}
             <div className="p-4 sm:p-6 max-w-4xl mx-auto space-y-6">
               {timelineByDecade.length === 0 ? (
@@ -1182,7 +1254,11 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                 </div>
               ) : (
                 timelineByDecade.map(([decade, items]) => (
-                  <section key={decade} className="space-y-2.5">
+                  <section
+                    key={decade}
+                    id={`timeline-decade-${decade}`}
+                    className="space-y-2.5 scroll-mt-4"
+                  >
                     <div className="flex items-center gap-3">
                       <span className="font-mono text-xs font-semibold text-emerald-950 bg-emerald-950/[0.08] px-2.5 py-1 rounded-md tabular-nums">
                         Thập niên {decade}
@@ -1228,7 +1304,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                               <div className="min-w-0 flex-1 space-y-1">
                                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
                                   <span className="font-mono font-bold text-emerald-950 tabular-nums">
-                                    {item.year}
+                                    {item.dateLabel || item.year}
                                   </span>
                                   <span aria-hidden="true">·</span>
                                   <span>{TIMELINE_KIND_LABELS[item.kind]}</span>
@@ -1257,18 +1333,32 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                                 )}
                               </div>
 
-                              {item.memberId && onSelectProfile && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onSelectProfile(item.memberId!);
-                                    if (!asPage) onClose();
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs font-medium text-emerald-950 hover:bg-emerald-950 hover:text-white transition-colors shrink-0 cursor-pointer"
-                                >
-                                  Xem hồ sơ
-                                </button>
-                              )}
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {item.kind === 'chronicle' && item.chronicleId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedId(item.chronicleId!);
+                                      setActiveView('chronicle');
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg border border-emerald-900/25 bg-emerald-950/[0.06] text-xs font-medium text-emerald-950 hover:bg-emerald-950 hover:text-white transition-colors cursor-pointer"
+                                  >
+                                    Đọc chương
+                                  </button>
+                                )}
+                                {item.memberId && onSelectProfile && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onSelectProfile(item.memberId!);
+                                      if (!asPage) onClose();
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg border border-[#DCD6CA] bg-[#FAF8F4] text-xs font-medium text-emerald-950 hover:bg-emerald-950 hover:text-white transition-colors cursor-pointer"
+                                  >
+                                    Xem hồ sơ
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </li>
                         );
@@ -1321,7 +1411,22 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative flex-1 min-w-[190px] max-w-xs">
+                  <Search
+                    className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    aria-label="Tìm ngày giỗ, sinh nhật hoặc sự kiện trong lịch năm"
+                    value={calSearch}
+                    onChange={(e) => setCalSearch(e.target.value)}
+                    placeholder="Tìm theo tên, ngày giỗ, địa điểm..."
+                    className="w-full min-h-[36px] pl-8 pr-3 rounded-lg bg-[#FAF8F4] border border-[#D8D1C4] text-xs text-stone-900 focus:outline-none focus:border-emerald-800"
+                  />
+                </div>
+
                 <div className="flex items-center gap-1 overflow-x-auto">
                   {(Object.keys(YEARLY_KIND_LABELS) as Array<'ALL' | YearlyCalendarEntryKind>).map(
                     (k) => (
@@ -1341,7 +1446,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 ml-auto">
                   {(
                     [
                       { id: 'ALL', label: 'Âm & Dương' },
@@ -1352,7 +1457,10 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                     <button
                       key={sys.id}
                       type="button"
-                      onClick={() => setCalSystem(sys.id)}
+                      onClick={() => {
+                        setCalSystem(sys.id);
+                        setSelectedMonth('ALL');
+                      }}
                       className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
                         calSystem === sys.id
                           ? 'border-emerald-900 bg-emerald-950/[0.08] text-emerald-950'
@@ -1362,9 +1470,98 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                       {sys.label}
                     </button>
                   ))}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCalMonthOrder((prev) =>
+                        prev === 'upcoming' ? 'jan_to_dec' : 'upcoming'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
+                  >
+                    <ArrowDownUp className="w-3.5 h-3.5 text-emerald-900" aria-hidden="true" />
+                    <span>{calMonthOrder === 'upcoming' ? 'Từ tháng này' : 'Tháng 1 → 12'}</span>
+                  </button>
                 </div>
               </div>
+
+              <p className="text-[11px] text-stone-500">
+                {calSystem === 'lunar'
+                  ? `Đang xếp theo 12 tháng Âm lịch (hôm nay: ${String(currentLunarDate.day).padStart(2, '0')}/${String(currentLunarDate.month).padStart(2, '0')} ÂL${currentLunarDate.leap ? ' nhuận' : ''}).`
+                  : 'Các ngày giỗ Âm lịch được tự động quy đổi sang tháng Dương lịch sắp tới để dễ theo dõi cùng sinh nhật & sự kiện.'}
+              </p>
             </div>
+
+            {/* Upcoming 30 Days Summary Strip */}
+            {upcoming30Days.length > 0 && (
+              <div className="px-4 sm:px-6 pt-4">
+                <div className="rounded-xl border border-amber-900/20 bg-amber-50/70 p-3.5 sm:p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-amber-900 shrink-0" aria-hidden="true" />
+                      <h3 className="font-serif text-sm sm:text-base font-semibold text-amber-950">
+                        Sắp diễn ra trong 30 ngày tới ({upcoming30Days.length})
+                      </h3>
+                    </div>
+                    {upcoming30Days.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllUpcoming((v) => !v)}
+                        className="text-xs font-medium text-amber-950 hover:underline cursor-pointer"
+                      >
+                        {showAllUpcoming ? 'Thu gọn' : `Xem cả ${upcoming30Days.length} mục`}
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {(showAllUpcoming ? upcoming30Days : upcoming30Days.slice(0, 6)).map((entry) => (
+                      <div
+                        key={`up-${entry.id}`}
+                        className="rounded-lg border border-amber-900/15 bg-white px-3 py-2 flex items-start justify-between gap-2"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-semibold tabular-nums ${
+                                entry.daysUntil === 0
+                                  ? 'bg-rose-700 text-white'
+                                  : 'bg-amber-100 text-amber-950'
+                              }`}
+                            >
+                              {entry.daysUntil === 0 ? 'Hôm nay' : `Còn ${entry.daysUntil} ngày`}
+                            </span>
+                            <span className="font-mono text-stone-600 tabular-nums">
+                              {entry.dateLabel}
+                            </span>
+                            {entry.calendarType === 'lunar' && entry.nextSolarDateLabel && (
+                              <span className="font-mono text-stone-400 tabular-nums">
+                                ({entry.nextSolarDateLabel})
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-semibold text-stone-900 truncate">
+                            {entry.title}
+                          </p>
+                        </div>
+                        {entry.relatedMemberId && onSelectProfile && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectProfile(entry.relatedMemberId!);
+                              if (!asPage) onClose();
+                            }}
+                            className="text-[11px] font-medium text-emerald-900 hover:underline shrink-0 cursor-pointer"
+                          >
+                            Hồ sơ
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Quick 12-Month Jump Strip */}
             <div className="px-4 sm:px-6 pt-4">
@@ -1390,12 +1587,12 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                     className={`px-2.5 py-1 rounded-lg text-xs font-medium tabular-nums cursor-pointer ${
                       selectedMonth === grp.month
                         ? 'bg-emerald-900 text-white'
-                        : grp.month === currentSolarMonth
+                        : grp.month === activeCurrentMonth
                           ? 'bg-amber-100/80 border border-amber-900/25 text-amber-950'
                           : 'bg-white border border-[#E6E1D6] text-stone-700 hover:bg-stone-50'
                     }`}
                   >
-                    T{grp.month} ({grp.entries.length})
+                    T{grp.month}{calSystem === 'lunar' ? ' ÂL' : ''} ({grp.entries.length})
                   </button>
                 ))}
               </div>
@@ -1406,7 +1603,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
               {yearlyMonths
                 .filter((grp) => selectedMonth === 'ALL' || grp.month === selectedMonth)
                 .map((grp) => {
-                  const isCurrent = grp.month === currentSolarMonth;
+                  const isCurrent = grp.month === activeCurrentMonth;
                   return (
                     <section
                       key={grp.month}
@@ -1424,7 +1621,7 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                       >
                         <h3 className="font-serif text-base font-semibold">
                           {grp.monthLabel}
-                          {isCurrent ? ' · Hiện tại' : ''}
+                          {isCurrent ? ' · Tháng hiện tại' : ''}
                         </h3>
                         <span
                           className={`text-xs font-mono tabular-nums ${
@@ -1446,18 +1643,40 @@ export const ChronicleModal: React.FC<ChronicleModalProps> = ({
                               key={entry.id}
                               className="px-4 py-3 hover:bg-[#FAF8F4]/70 transition-colors space-y-1"
                             >
-                              <div className="flex items-center justify-between gap-2 text-[11px]">
-                                <span
-                                  className={`font-mono font-semibold tabular-nums ${
-                                    entry.kind === 'CLAN_MEMORIAL'
-                                      ? 'text-rose-800'
-                                      : entry.calendarType === 'lunar'
-                                        ? 'text-amber-900'
-                                        : 'text-emerald-900'
-                                  }`}
-                                >
-                                  {entry.dateLabel}
-                                </span>
+                              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`font-mono font-semibold tabular-nums ${
+                                      entry.kind === 'CLAN_MEMORIAL'
+                                        ? 'text-rose-800'
+                                        : entry.calendarType === 'lunar'
+                                          ? 'text-amber-900'
+                                          : 'text-emerald-900'
+                                    }`}
+                                  >
+                                    {entry.dateLabel}
+                                  </span>
+                                  {entry.calendarType === 'lunar' && entry.nextSolarDateLabel && (
+                                    <span className="font-mono text-[10.5px] text-stone-500 tabular-nums">
+                                      ≈ {entry.nextSolarDateLabel}
+                                    </span>
+                                  )}
+                                  {typeof entry.daysUntil === 'number' &&
+                                    entry.daysUntil >= 0 &&
+                                    entry.daysUntil <= 30 && (
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none tabular-nums ${
+                                          entry.daysUntil === 0
+                                            ? 'bg-rose-700 text-white'
+                                            : 'bg-amber-100 text-amber-950'
+                                        }`}
+                                      >
+                                        {entry.daysUntil === 0
+                                          ? 'Hôm nay'
+                                          : `Còn ${entry.daysUntil} ngày`}
+                                      </span>
+                                    )}
+                                </div>
                                 <span className="text-stone-500">
                                   {YEARLY_KIND_LABELS[entry.kind]}
                                 </span>

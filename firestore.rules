@@ -503,19 +503,33 @@ service cloud.firestore {
         data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 80 &&
         (!('senderGeneration' in data) || (data.senderGeneration is number && data.senderGeneration >= 0 && data.senderGeneration <= 30)) &&
         (!('senderBranch' in data) || (data.senderBranch is string && data.senderBranch.size() <= 80)) &&
-        data.content is string && data.content.size() >= 2 && data.content.size() <= 500 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 500 &&
         data.status in ['approved', 'pending', 'hidden'] &&
         data.isPinned is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
+    function isValidGuestTicketId(threadId) {
+      return threadId is string && threadId.matches('^GT_[A-Za-z0-9]{18,40}$');
+    }
+
+    function isValidInboxReplyItem(item) {
+      return item is map &&
+        item.keys().hasAll(['senderName', 'senderRole', 'text', 'createdAtIso']) &&
+        item.keys().hasOnly(['senderName', 'senderRole', 'text', 'createdAtIso']) &&
+        item.senderName is string && item.senderName.size() >= 1 && item.senderName.size() <= 80 &&
+        item.senderRole in ['admin', 'manager', 'member'] &&
+        item.text is string && item.text.size() >= 1 && item.text.size() <= 500 &&
+        item.createdAtIso is string && item.createdAtIso.size() >= 8 && item.createdAtIso.size() <= 40;
+    }
+
     function isValidInboxReplies(list) {
       return list is list &&
         list.size() <= 25 &&
         (list.size() == 0 || (
-          list[0] is map &&
-          list[0].keys().hasOnly(['senderName', 'senderRole', 'text', 'createdAtIso'])
+          isValidInboxReplyItem(list[0]) &&
+          isValidInboxReplyItem(list[list.size() - 1])
         ));
     }
 
@@ -620,7 +634,14 @@ service cloud.firestore {
         isValidMember(incoming(), memberId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (isManager() || isVerifiedClanMember());
+        (
+          isManager() ||
+          (
+            isVerifiedClanMember() &&
+            incoming().isDeleted == false &&
+            incoming().visibility == 'public'
+          )
+        );
 
       allow update: if isVerified() &&
         isValidId(memberId) &&
@@ -630,7 +651,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            (isManager() || isVerifiedClanMember()) &&
+            isManager() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName', 'otherName', 'gender', 'generation',
               'generationOverride', 'surnameOverride', 'branch',
@@ -640,6 +661,21 @@ service cloud.firestore {
               'spouseIds', 'hometown', 'birthPlace', 'province', 'burialPlace',
               'occupation', 'careerHistory', 'biography', 'photoUrl', 'familyCoverUrl',
               'isDeleted', 'deletedAt', 'deletedBy', 'version', 'visibility', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          (
+            isVerifiedClanMember() &&
+            existing().isDeleted != true &&
+            incoming().isDeleted == existing().isDeleted &&
+            incoming().visibility == existing().visibility &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'otherName', 'gender', 'generation', 'branch',
+              'birthOrder', 'birthDate', 'birthYear', 'deathDateSolar', 'deathYear',
+              'lunarMemorialDate', 'isLunarLeapDeath', 'isClanMemorial',
+              'isLiving', 'fatherId', 'motherId', 'fatherRelation', 'motherRelation',
+              'spouseIds', 'hometown', 'birthPlace', 'province', 'burialPlace',
+              'occupation', 'careerHistory', 'biography', 'photoUrl', 'familyCoverUrl',
+              'version', 'updatedBy', 'updatedAt'
             ])
           ) ||
           (
@@ -653,7 +689,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isVerified() && isValidId(memberId) && isManager();
+      allow delete: if isVerified() && isValidId(memberId) && isAdmin();
     }
 
     // Subcollection: /members/{memberId}/private/{docId} (Strict Zero-Trust PII Isolation)
@@ -695,7 +731,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isVerified() && isValidId(memberId) && docId == 'pii' && isManager();
+      allow delete: if isVerified() && isValidId(memberId) && docId == 'pii' && isAdmin();
     }
 
     // Collection: /marriages/{marriageId}
@@ -708,7 +744,10 @@ service cloud.firestore {
         isValidMarriage(incoming(), marriageId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (isManager() || isVerifiedClanMember());
+        (
+          isManager() ||
+          (isVerifiedClanMember() && incoming().visibility == 'public')
+        );
 
       allow update: if isVerified() &&
         isValidId(marriageId) &&
@@ -716,13 +755,25 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (isManager() || isVerifiedClanMember()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'husbandId', 'wifeId', 'status', 'marriageYear', 'divorceYear',
-          'order', 'note', 'visibility', 'updatedBy', 'updatedAt'
-        ]);
+        (
+          (
+            isManager() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'husbandId', 'wifeId', 'status', 'marriageYear', 'divorceYear',
+              'order', 'note', 'visibility', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          (
+            isVerifiedClanMember() &&
+            incoming().visibility == existing().visibility &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'husbandId', 'wifeId', 'status', 'marriageYear', 'divorceYear',
+              'order', 'note', 'updatedBy', 'updatedAt'
+            ])
+          )
+        );
 
-      allow delete: if isVerified() && isValidId(marriageId) && (isManager() || isVerifiedClanMember());
+      allow delete: if isVerified() && isValidId(marriageId) && isManager();
     }
 
     // Collection: /tags/{tagId}
@@ -788,7 +839,8 @@ service cloud.firestore {
       );
       allow list: if resource.data.visibility == 'public' ||
         (isSignedIn() && resource.data.visibility == 'members') ||
-        isManager();
+        isManager() ||
+        ('memberId' in resource.data && resource.data.memberId != '' && isLinkedMemberOwner(resource.data.memberId));
 
       allow create: if isVerified() &&
         isValidId(albumId) &&
@@ -831,7 +883,8 @@ service cloud.firestore {
       );
       allow list: if resource.data.visibility == 'public' ||
         (isSignedIn() && resource.data.visibility == 'members') ||
-        isManager();
+        isManager() ||
+        ('memberId' in resource.data && resource.data.memberId != '' && isLinkedMemberOwner(resource.data.memberId));
 
       allow create: if isVerified() &&
         isValidId(mediaId) &&
@@ -860,7 +913,7 @@ service cloud.firestore {
           'visibility', 'updatedBy', 'updatedAt'
         ]);
 
-      allow delete: if isVerified() && isValidId(mediaId) && isManager();
+      allow delete: if isVerified() && isValidId(mediaId) && isAdmin();
     }
 
     // Collection: /events/{eventId}
@@ -929,7 +982,7 @@ service cloud.firestore {
         isValidClanSetting(incoming(), settingKey) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        isManager();
+        (isAdmin() || (isManager() && settingKey == 'DefaultTreeMode'));
 
       allow update: if isVerified() &&
         isValidId(settingKey) &&
@@ -937,7 +990,7 @@ service cloud.firestore {
         incoming().key == existing().key &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        isManager() &&
+        (isAdmin() || (isManager() && settingKey == 'DefaultTreeMode')) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'value', 'visibility', 'updatedBy', 'updatedAt'
         ]);
@@ -1170,11 +1223,17 @@ service cloud.firestore {
             incoming().senderType == 'guest' &&
             (!('senderUid' in incoming()) || incoming().senderUid == '') &&
             (
+              !exists(/databases/$(database)/documents/settings/ChoPhepKhachChat) ||
+              get(/databases/$(database)/documents/settings/ChoPhepKhachChat).data.value != 'false'
+            ) &&
+            (
               incoming().status == 'pending' ||
               (
                 incoming().status == 'approved' &&
-                exists(/databases/$(database)/documents/settings/ChoPhepKhachTuDuyet) &&
-                get(/databases/$(database)/documents/settings/ChoPhepKhachTuDuyet).data.value == 'true'
+                (
+                  !exists(/databases/$(database)/documents/settings/ChoPhepKhachTuDuyet) ||
+                  get(/databases/$(database)/documents/settings/ChoPhepKhachTuDuyet).data.value != 'false'
+                )
               )
             ) &&
             incoming().isPinned == false
@@ -1195,10 +1254,15 @@ service cloud.firestore {
       );
     }
 
-    // Collection: /inboxThreads/{threadId} (Private Messages to Managers/Admins; Guest Write-Only Dropbox)
+    // Collection: /inboxThreads/{threadId} (Private Messages to Managers/Admins; High-Entropy GT_ 2-Way Guest Threads)
     match /inboxThreads/{threadId} {
-      allow get: if isSignedIn() && isValidId(threadId) && (
-        isManager() || existing().senderUid == request.auth.uid
+      allow get: if isValidId(threadId) && (
+        (isSignedIn() && (isManager() || existing().senderUid == request.auth.uid)) ||
+        (
+          isValidGuestTicketId(threadId) &&
+          existing().senderType == 'guest' &&
+          existing().senderUid == ''
+        )
       );
       allow list: if isSignedIn() && (
         isManager() || resource.data.senderUid == request.auth.uid
@@ -1218,12 +1282,15 @@ service cloud.firestore {
           ) ||
           (
             incoming().senderType == 'guest' &&
-            incoming().senderUid == ''
+            incoming().senderUid == '' &&
+            (
+              !exists(/databases/$(database)/documents/settings/ChoPhepKhachNhanRieng) ||
+              get(/databases/$(database)/documents/settings/ChoPhepKhachNhanRieng).data.value != 'false'
+            )
           )
         );
 
-      allow update: if isVerified() &&
-        isValidId(threadId) &&
+      allow update: if isValidId(threadId) &&
         isValidInboxThread(incoming(), threadId) &&
         incoming().id == existing().id &&
         incoming().senderType == existing().senderType &&
@@ -1232,14 +1299,26 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
+            isVerified() &&
             isManager() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'replies', 'updatedAt'])
           ) ||
           (
+            isVerified() &&
             existing().senderUid == request.auth.uid &&
             existing().senderUid != '' &&
             existing().status != 'resolved' &&
             incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['replies', 'updatedAt'])
+          ) ||
+          (
+            isValidGuestTicketId(threadId) &&
+            existing().senderType == 'guest' &&
+            existing().senderUid == '' &&
+            existing().status != 'resolved' &&
+            incoming().status == existing().status &&
+            incoming().replies.size() == existing().replies.size() + 1 &&
+            incoming().replies[incoming().replies.size() - 1].senderRole == 'member' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['replies', 'updatedAt'])
           )
         );

@@ -76,6 +76,25 @@ export function isDirectVideoFileUrl(rawUrl: string): boolean {
   return /\.(mp4|webm|ogg|mov|m4v)(\?|#|$)/i.test(url);
 }
 
+export function isDirectImageFileUrl(rawUrl: string): boolean {
+  const url = String(rawUrl || '').trim().toLowerCase();
+  if (!url) return false;
+  if (url.startsWith('data:image/')) return true;
+  return /\.(webp|jpe?g|png|gif|bmp|avif|svg)(\?|#|$)/i.test(url);
+}
+
+export function resolveR2MediaUrl(rawUrl: string | undefined, r2PublicBaseUrl?: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^r2:\/\//i.test(trimmed)) {
+    const cleanBase = String(r2PublicBaseUrl || '').trim().replace(/\/+$/, '');
+    if (!cleanBase) return trimmed;
+    const key = trimmed.replace(/^r2:\/\//i, '').replace(/^\/+/, '');
+    return key ? `${cleanBase}/${key}` : trimmed;
+  }
+  return trimmed;
+}
+
 export const DOC_CATEGORY_LABELS: Record<DocumentCategory, string> = {
   GIA_PHA_CO: 'Gia phả cổ / Hán Nôm',
   SAC_PHONG: 'Sắc phong / Bằng khen',
@@ -133,25 +152,35 @@ export function getDocumentPreviewUrl(rawUrl: string): string | null {
 
 export function isVideoMedia(item: Partial<MediaItem> | null | undefined): boolean {
   if (!item) return false;
-  if (item.mediaType === 'document') return false;
+  if (item.mediaType === 'document' || item.mediaType === 'image') return false;
   if (item.mediaType === 'video') return true;
-  if (item.source === 'youtube' || item.source === 'drive_video' || item.source === 'r2') {
+  if (item.source === 'youtube' || item.source === 'drive_video') {
     return true;
   }
   const url = String(item.url || '').trim();
-  if (url.startsWith('r2://')) return true;
+  if (!url) return false;
   if (extractYouTubeVideoId(url)) return true;
   if (isDirectVideoFileUrl(url)) return true;
+  if (isDirectImageFileUrl(url) || isDirectDocumentFileUrl(url)) return false;
   return false;
 }
 
 export function detectMediaSource(
   rawUrl: string,
-  mediaType: MediaType
+  mediaType: MediaType,
+  r2PublicBaseUrl?: string
 ): MediaSource {
   const url = String(rawUrl || '').trim();
   if (mediaType !== 'document' && extractYouTubeVideoId(url)) return 'youtube';
-  if (url.startsWith('r2://') || /\.r2\.dev\b/i.test(url)) return 'r2';
+  const cleanR2Base = String(r2PublicBaseUrl || '').trim().replace(/\/+$/, '');
+  if (
+    url.startsWith('r2://') ||
+    /\.r2\.dev\b/i.test(url) ||
+    /\.workers\.dev\/file\//i.test(url) ||
+    (cleanR2Base && url.startsWith(cleanR2Base))
+  ) {
+    return 'r2';
+  }
   if (extractGoogleDriveFileId(url) || /drive\.google\.com|docs\.google\.com/i.test(url)) {
     return mediaType === 'video' ? 'drive_video' : 'drive';
   }
@@ -172,11 +201,37 @@ export function formatVideoDuration(raw?: string | number): string {
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${mins}:${pad(secs)}`;
 }
 
-export function parseVideoPlayback(item: Pick<MediaItem, 'url' | 'mediaType' | 'source' | 'thumbUrl'>): VideoPlaybackInfo {
+export function parseVideoPlayback(
+  item: Pick<MediaItem, 'url' | 'mediaType' | 'source' | 'thumbUrl'>,
+  r2PublicBaseUrl?: string
+): VideoPlaybackInfo {
   const rawUrl = String(item.url || '').trim();
-  const safeThumb = sanitizeExternalUrl(item.thumbUrl) || undefined;
+  const resolvedRaw = resolveR2MediaUrl(rawUrl, r2PublicBaseUrl);
+  const safeThumb =
+    sanitizeExternalUrl(resolveR2MediaUrl(item.thumbUrl, r2PublicBaseUrl), {
+      allowLocalAsset: true,
+      allowDataImage: true,
+    }) || undefined;
   const video = isVideoMedia(item);
-  const ytId = extractYouTubeVideoId(rawUrl);
+
+  // Fast-path for images & documents: never misclassify R2 images as video clips
+  if (!video) {
+    const safeUrl = sanitizeExternalUrl(resolvedRaw, {
+      allowR2: true,
+      allowLocalAsset: true,
+      allowDataImage: true,
+    });
+    return {
+      isVideo: false,
+      kind: 'external',
+      source: item.source ?? 'url',
+      badgeLabel: isDocumentMedia(item) ? 'Tài liệu' : 'Ảnh',
+      watchUrl: safeUrl,
+      autoThumbUrl: safeThumb,
+    };
+  }
+
+  const ytId = extractYouTubeVideoId(resolvedRaw);
   if (ytId) {
     return {
       isVideo: true,
@@ -189,8 +244,8 @@ export function parseVideoPlayback(item: Pick<MediaItem, 'url' | 'mediaType' | '
     };
   }
 
-  if (rawUrl.startsWith('r2://')) {
-    const safeR2 = sanitizeExternalUrl(rawUrl, { allowR2: true });
+  if (resolvedRaw.startsWith('r2://')) {
+    const safeR2 = sanitizeExternalUrl(resolvedRaw, { allowR2: true });
     return {
       isVideo: true,
       kind: 'r2_relay',
@@ -201,9 +256,12 @@ export function parseVideoPlayback(item: Pick<MediaItem, 'url' | 'mediaType' | '
     };
   }
 
-  const safeHttpUrl = sanitizeExternalUrl(rawUrl);
+  const safeHttpUrl = sanitizeExternalUrl(resolvedRaw);
 
-  if (/\.r2\.dev\b/i.test(safeHttpUrl) || (item.source === 'r2' && safeHttpUrl)) {
+  if (
+    safeHttpUrl &&
+    (/\.r2\.dev\b/i.test(safeHttpUrl) || item.source === 'r2')
+  ) {
     return {
       isVideo: true,
       kind: 'html5',
@@ -228,7 +286,7 @@ export function parseVideoPlayback(item: Pick<MediaItem, 'url' | 'mediaType' | '
     };
   }
 
-  if (video && safeHttpUrl && isDirectVideoFileUrl(safeHttpUrl)) {
+  if (safeHttpUrl && isDirectVideoFileUrl(safeHttpUrl)) {
     return {
       isVideo: true,
       kind: 'html5',
@@ -241,11 +299,11 @@ export function parseVideoPlayback(item: Pick<MediaItem, 'url' | 'mediaType' | '
   }
 
   return {
-    isVideo: video,
+    isVideo: true,
     kind: 'external',
     source: item.source ?? 'url',
-    badgeLabel: video ? 'Video' : 'Ảnh',
-    directUrl: video && safeHttpUrl ? safeHttpUrl : undefined,
+    badgeLabel: 'Video',
+    directUrl: safeHttpUrl || undefined,
     watchUrl: safeHttpUrl,
     autoThumbUrl: safeThumb,
   };
@@ -279,23 +337,33 @@ export function upgradeGoogleDriveImageUrl(rawUrl: string, targetWidth: number):
 /**
  * Returns the sharpest display URL for Lightbox & Desktop Liveshow (up to 2400px for Drive images).
  */
-export function getMediaHighResUrl(item: Pick<MediaItem, 'url' | 'thumbUrl'>, maxWidth = 2400): string {
-  const safeUrl = sanitizeExternalUrl(item.url, {
+export function getMediaHighResUrl(
+  item: Pick<MediaItem, 'url' | 'thumbUrl'>,
+  maxWidth = 2400,
+  r2PublicBaseUrl?: string
+): string {
+  const resolvedUrl = resolveR2MediaUrl(item.url, r2PublicBaseUrl);
+  const safeUrl = sanitizeExternalUrl(resolvedUrl, {
     allowLocalAsset: true,
     allowDataImage: true,
   });
   if (safeUrl) {
     return upgradeGoogleDriveImageUrl(safeUrl, maxWidth);
   }
-  const fallbackThumb = sanitizeExternalUrl(item.thumbUrl, {
+  const resolvedThumb = resolveR2MediaUrl(item.thumbUrl, r2PublicBaseUrl);
+  const fallbackThumb = sanitizeExternalUrl(resolvedThumb, {
     allowLocalAsset: true,
     allowDataImage: true,
   });
   return fallbackThumb ? upgradeGoogleDriveImageUrl(fallbackThumb, maxWidth) : '';
 }
 
-export function getMediaThumbnailUrl(item: MediaItem): string | null {
-  const safeThumb = sanitizeExternalUrl(item.thumbUrl, {
+export function getMediaThumbnailUrl(
+  item: MediaItem,
+  r2PublicBaseUrl?: string
+): string | null {
+  const resolvedThumb = resolveR2MediaUrl(item.thumbUrl, r2PublicBaseUrl);
+  const safeThumb = sanitizeExternalUrl(resolvedThumb, {
     allowLocalAsset: true,
     allowDataImage: true,
   });
@@ -305,10 +373,11 @@ export function getMediaThumbnailUrl(item: MediaItem): string | null {
   }
   if (isDocumentMedia(item)) return null;
   if (isVideoMedia(item)) {
-    const info = parseVideoPlayback(item);
+    const info = parseVideoPlayback(item, r2PublicBaseUrl);
     return info.autoThumbUrl ?? null;
   }
-  const safeUrl = sanitizeExternalUrl(item.url, {
+  const resolvedUrl = resolveR2MediaUrl(item.url, r2PublicBaseUrl);
+  const safeUrl = sanitizeExternalUrl(resolvedUrl, {
     allowLocalAsset: true,
     allowDataImage: true,
   });

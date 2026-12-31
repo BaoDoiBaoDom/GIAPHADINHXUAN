@@ -3,14 +3,27 @@ import assert from 'node:assert/strict';
 import type { Album, MediaItem, Member } from '../types/genealogy';
 import {
   CLOUDFLARE_R2_WORKER_SNIPPET,
+  MAX_DATA_IMAGE_URL_CHARS,
   R2_MAX_COMPRESSED_FILE_BYTES,
+  detectR2ConfigMismatch,
   formatStorageBytes,
   getCanonicalMediaFingerprint,
   getR2PresetBounds,
+  isSafeDataImageUrl,
   planMediaDeduplication,
+  sanitizeImageOrMediaUrl,
+  scaleDimensionsPreservingRatio,
   validateUploadFile,
 } from './mediaTools';
-import { getMediaHighResUrl, upgradeGoogleDriveImageUrl } from './phase3Tools';
+import {
+  canUseAsProfileImage,
+  detectMediaSource,
+  getMediaHighResUrl,
+  getMediaThumbnailUrl,
+  isVideoMedia,
+  parseVideoPlayback,
+  upgradeGoogleDriveImageUrl,
+} from './phase3Tools';
 
 const SAMPLE_MEMBERS: Member[] = [
   {
@@ -317,5 +330,98 @@ describe('Media Deduplication & Canonical Fingerprinting (GAS Parity)', () => {
     });
     assert.equal(infMotherOnly.suggestedGeneration, 15);
     assert.notEqual(infMotherOnly.suggestedBranch, 'Đinh Xuân');
+  });
+
+  it('never misclassifies R2-hosted images as videos and still detects real R2 videos properly', () => {
+    const r2Photo: MediaItem = {
+      id: 'MED_R2_IMG',
+      memberId: 'DX0021',
+      url: 'https://pub-demo.r2.dev/avatar/1735600000-abcd1234.webp',
+      title: 'Ảnh đại diện R2',
+      mediaType: 'image',
+      source: 'r2',
+      order: 1,
+      taggedMemberIds: ['DX0021'],
+      visibility: 'private',
+    };
+    const r2WorkerPhoto: MediaItem = {
+      ...r2Photo,
+      id: 'MED_R2_WORKER_IMG',
+      url: 'https://tocpha-r2.example.workers.dev/file/avatar/1735600000-abcd1234.webp',
+    };
+    const r2ProtocolPhoto: MediaItem = {
+      ...r2Photo,
+      id: 'MED_R2_PROTO_IMG',
+      url: 'r2://gallery/tet-2026.webp',
+    };
+    const r2Video: MediaItem = {
+      id: 'MED_R2_VID',
+      url: 'https://pub-demo.r2.dev/videos/gioto-2026.mp4',
+      title: 'Clip Lễ Giỗ Tổ',
+      mediaType: 'video',
+      source: 'r2',
+      order: 2,
+      taggedMemberIds: [],
+      visibility: 'public',
+    };
+
+    assert.equal(isVideoMedia(r2Photo), false);
+    assert.equal(parseVideoPlayback(r2Photo).isVideo, false);
+    assert.equal(canUseAsProfileImage(r2Photo), true);
+
+    assert.equal(isVideoMedia(r2WorkerPhoto), false);
+    assert.equal(detectMediaSource(r2WorkerPhoto.url, 'image'), 'r2');
+
+    assert.equal(isVideoMedia(r2ProtocolPhoto), false);
+    assert.equal(
+      getMediaThumbnailUrl(r2ProtocolPhoto, 'https://pub-demo.r2.dev'),
+      'https://pub-demo.r2.dev/gallery/tet-2026.webp'
+    );
+    assert.equal(
+      getMediaHighResUrl(r2ProtocolPhoto, 2400, 'https://pub-demo.r2.dev'),
+      'https://pub-demo.r2.dev/gallery/tet-2026.webp'
+    );
+
+    assert.equal(isVideoMedia(r2Video), true);
+    assert.equal(parseVideoPlayback(r2Video).isVideo, true);
+    assert.equal(parseVideoPlayback(r2Video).badgeLabel, 'Clip R2');
+    assert.equal(canUseAsProfileImage(r2Video), false);
+  });
+
+  it('preserves aspect ratio on downscale, enforces Firestore <=220k data URL limit, and diagnoses R2 misconfiguration', () => {
+    // Portrait 540x720 (ratio 0.75) scaled by 0.85 -> must stay ~0.75, never stretch to square!
+    const portrait = scaleDimensionsPreservingRatio(540, 720, 0.85, 320);
+    assert.ok(Math.abs(portrait.width / portrait.height - 540 / 720) < 0.02);
+
+    // Wide panorama 2400x600 (ratio 4.0) scaled by 0.8 -> must stay ~4.0
+    const pano = scaleDimensionsPreservingRatio(2400, 600, 0.8, 640);
+    assert.ok(Math.abs(pano.width / pano.height - 4.0) < 0.02);
+
+    // Firestore safety cap check
+    assert.ok(MAX_DATA_IMAGE_URL_CHARS <= 220_000);
+    const tinyWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+    assert.equal(isSafeDataImageUrl(tinyWebp), true);
+    assert.equal(sanitizeImageOrMediaUrl(tinyWebp, { allowDataImage: true }), tinyWebp);
+    assert.equal(sanitizeImageOrMediaUrl(tinyWebp, { allowDataImage: false }), '');
+
+    // R2 mismatch diagnostics
+    const sameOriginWarn = detectR2ConfigMismatch(
+      'https://my-worker.user.workers.dev',
+      'https://my-worker.user.workers.dev'
+    );
+    assert.ok(sameOriginWarn && sameOriginWarn.includes('HienThiR2Url'));
+
+    const validConfigWarn = detectR2ConfigMismatch(
+      'https://pub-12345.r2.dev',
+      'https://my-worker.user.workers.dev'
+    );
+    assert.equal(validConfigWarn, null);
+
+    // Worker v2.0 template checks
+    assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /workerVersion: '2\.0'/);
+    assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /servesFiles: true/);
+    assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /RSASSA-PKCS1-v1_5/);
+    assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /request\.method === 'DELETE'/);
+    assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /\/file\//);
   });
 });

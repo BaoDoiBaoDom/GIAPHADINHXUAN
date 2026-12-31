@@ -94,7 +94,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
   const [timelineKinshipScope, setTimelineKinshipScope] =
     useState<TimelineKinshipScope>('clan_family');
   const [timelineBranch, setTimelineBranch] = useState<string>('all');
-  const [timelineOrder, setTimelineOrder] = useState<'asc' | 'desc'>('asc');
+  const [timelineOrder, setTimelineOrder] = useState<'asc' | 'desc'>('desc');
   const [timelineShowAll, setTimelineShowAll] = useState(false);
   const [drilldown, setDrilldown] = useState<{
     label: string;
@@ -2312,7 +2312,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                   className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
                 >
                   <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{timelineOrder === 'asc' ? 'Cũ → Mới' : 'Mới → Cũ'}</span>
+                  <span>{timelineOrder === 'asc' ? 'Xưa → Nay' : 'Nay → Xưa'}</span>
                 </button>
               </div>
             </div>

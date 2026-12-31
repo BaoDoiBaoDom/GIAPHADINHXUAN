@@ -415,7 +415,7 @@
         "senderName": { "type": "string", "minLength": 2, "maxLength": 80 },
         "senderGeneration": { "type": "number" },
         "senderBranch": { "type": "string", "maxLength": 80 },
-        "content": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 500 },
         "status": { "type": "string", "enum": ["approved", "pending", "hidden"] },
         "isPinned": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -425,7 +425,7 @@
     },
     "InboxThread": {
       "title": "InboxThread",
-      "description": "Private message thread from guests (write-only dropbox) or signed-in members (2-way) to Clan Managers and Admins.",
+      "description": "Private message thread from guests (high-entropy GT_ capability-token 2-way thread) or signed-in members (2-way) to Clan Managers and Admins.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },

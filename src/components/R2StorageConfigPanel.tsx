@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Check,
   CloudCog,
   Code2,
@@ -13,6 +14,7 @@ import {
   MEDIA_UPLOAD_ENDPOINT_SETTING_KEY,
   R2_PUBLIC_BASE_SETTING_KEY,
   checkR2WorkerHealth,
+  detectR2ConfigMismatch,
   formatStorageBytes,
   type MediaStorageConfig,
   type R2WorkerHealthStatus,
@@ -89,12 +91,14 @@ export const R2StorageConfigPanel: React.FC<R2StorageConfigPanelProps> = ({
     }
     setTesting(true);
     try {
-      const status = await checkR2WorkerHealth(targetEp);
+      const status = await checkR2WorkerHealth(targetEp, draftR2Base.trim());
       setHealthStatus(status);
     } finally {
       setTesting(false);
     }
   };
+
+  const liveMismatchWarning = detectR2ConfigMismatch(draftR2Base, draftUploadEp);
 
   const handleCopySnippet = async () => {
     try {
@@ -147,21 +151,28 @@ export const R2StorageConfigPanel: React.FC<R2StorageConfigPanelProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
         <div className="rounded-lg border border-emerald-900/15 bg-emerald-50/50 px-3 py-2 text-emerald-950">
           <strong className="block">Nén HD WebP trước khi đẩy</strong>
-          <span className="text-stone-600">Tối đa 1600px · ~200–350 KB/ảnh (nhẹ gấp 20×)</span>
+          <span className="text-stone-600">Tới 2400px (Đại diện 720px) · ~50–650 KB/ảnh</span>
         </div>
         <div className="rounded-lg border border-emerald-900/15 bg-emerald-50/50 px-3 py-2 text-emerald-950">
           <strong className="block">Khóa trần cứng 8.5 GB / 10 GB</strong>
           <span className="text-stone-600">Worker tự dừng trước mốc tính phí (0đ phát sinh)</span>
         </div>
         <div className="rounded-lg border border-amber-900/20 bg-amber-50/50 px-3 py-2 text-amber-950">
-          <strong className="block">Chỉ lưu Ảnh &amp; PDF lên R2</strong>
-          <span className="text-stone-600">Chặn video nặng; Video dán YouTube / Drive</span>
+          <strong className="block">Tự phát ảnh /file/ &amp; Bảo vệ RS256</strong>
+          <span className="text-stone-600">Worker v2.0 chống lỗi xem trước; Video dán YouTube/Drive</span>
         </div>
       </div>
 
       {errorMsg && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900 font-medium">
           {errorMsg}
+        </div>
+      )}
+
+      {(healthStatus?.configWarning || liveMismatchWarning) && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-950 flex items-start gap-2 leading-relaxed">
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{healthStatus?.configWarning || liveMismatchWarning}</span>
         </div>
       )}
 
@@ -277,14 +288,14 @@ export const R2StorageConfigPanel: React.FC<R2StorageConfigPanelProps> = ({
                 Vào tab <strong>Settings → Bindings → Add → R2 bucket</strong>: đặt <em>Variable name</em> = <code className="font-mono bg-white px-1 rounded">R2_BUCKET</code> và chọn <strong>đúng Bucket R2 cũ của bản GAS</strong>.
               </li>
               <li>
-                Vào <strong>Settings → Variables and Secrets → Add</strong> thêm 3 biến chữ thường: <code className="font-mono bg-white px-1 rounded">PUBLIC_BASE_URL</code> (tên miền <code className="font-mono">https://...</code> R2 cũ), <code className="font-mono bg-white px-1 rounded">FIREBASE_PROJECT_ID</code> = <code className="font-mono bg-white px-1 rounded">thai-f992a</code>, và <code className="font-mono bg-white px-1 rounded">FREE_TIER_CAP_GB</code> = <code className="font-mono bg-white px-1 rounded">8.5</code>. Xong dán URL Worker vào ô trên và bấm <strong>Kiểm tra kết nối</strong>!
+                Vào <strong>Settings → Variables and Secrets → Add</strong> thêm 3 biến: <code className="font-mono bg-white px-1 rounded">PUBLIC_BASE_URL</code> (tên miền <code className="font-mono">https://pub-xxxx.r2.dev</code> đã bật Public Access — hoặc để trống để Worker v2.0 tự phát ảnh trực tiếp qua <code className="font-mono">/file/</code>), <code className="font-mono bg-white px-1 rounded">FIREBASE_PROJECT_ID</code> = <code className="font-mono bg-white px-1 rounded">thai-f992a</code>, và <code className="font-mono bg-white px-1 rounded">FREE_TIER_CAP_GB</code> = <code className="font-mono bg-white px-1 rounded">8.5</code>. Xong dán URL Worker vào ô trên và bấm <strong>Kiểm tra kết nối</strong>!
               </li>
             </ol>
 
             <div className="rounded-xl border border-[#D8D1C4] bg-stone-950 text-stone-100 overflow-hidden">
               <div className="flex items-center justify-between px-3 py-2 bg-stone-900 border-b border-stone-800">
                 <span className="text-[11px] font-mono text-stone-300">
-                  worker.js · R2 Free-Tier Hard-Cap 8.5 GB + Firebase Auth
+                  worker.js v2.0 · GET /file/ + RS256 Firebase JWKS + Trần 8.5 GB
                 </span>
                 <button
                   type="button"

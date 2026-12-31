@@ -131,7 +131,7 @@ export async function postClanMessageToFirestore(params: {
   const rawName = clampString(params.senderName, 80);
   const cleanName = rawName.length >= 2 ? rawName : 'Khách thăm';
   const rawContent = sanitizeMessageText(params.content, 500);
-  const cleanContent = rawContent.length >= 2 ? rawContent : `${rawContent || 'Xin chào'}.`;
+  const cleanContent = rawContent.length >= 1 ? rawContent : 'Xin chào';
   const status: ClanMessageStatus =
     isVerifiedMember || params.guestAutoApprove ? 'approved' : 'pending';
   const isPinned = Boolean(params.isPinned && params.canManage && isVerifiedMember);
@@ -263,6 +263,84 @@ export function subscribeInboxThreads(
       if (onError) onError(error);
     }
   );
+}
+
+const GUEST_TICKET_PATTERN = /^GT_[A-Za-z0-9]{18,40}$/;
+const TICKET_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+
+export function isGuestTicketId(id?: string | null): boolean {
+  return Boolean(id && GUEST_TICKET_PATTERN.test(id.trim()));
+}
+
+export function generateGuestTicketId(): string {
+  const len = 24;
+  const bytes = new Uint8Array(len);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < len; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let suffix = '';
+  for (let i = 0; i < len; i++) {
+    suffix += TICKET_ALPHABET[bytes[i] % TICKET_ALPHABET.length];
+  }
+  return `GT_${suffix}`;
+}
+
+export async function fetchGuestInboxThreadByCode(ticketCode: string): Promise<InboxThread | null> {
+  const cleanCode = ticketCode.trim();
+  if (!isGuestTicketId(cleanCode)) return null;
+  const path = `inboxThreads/${cleanCode}`;
+  try {
+    const snap = await getDoc(doc(db, 'inboxThreads', cleanCode));
+    if (!snap.exists()) return null;
+    return mapInboxThread(snap.id, snap.data());
+  } catch (error) {
+    handleV54Error(error, OperationType.GET, path);
+  }
+}
+
+export function subscribeGuestInboxThreads(
+  ticketIds: string[],
+  onData: (threads: InboxThread[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const validIds = Array.from(new Set(ticketIds.map((id) => id.trim()).filter(isGuestTicketId))).slice(0, 5);
+  if (validIds.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const threadMap = new Map<string, InboxThread>();
+  const emit = () => {
+    const sorted = Array.from(threadMap.values()).sort((a, b) =>
+      (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+    );
+    onData(sorted);
+  };
+
+  const unsubs = validIds.map((ticketId) =>
+    onSnapshot(
+      doc(db, 'inboxThreads', ticketId),
+      (snap) => {
+        if (snap.exists()) {
+          threadMap.set(ticketId, mapInboxThread(snap.id, snap.data()));
+        } else {
+          threadMap.delete(ticketId);
+        }
+        emit();
+      },
+      (error) => {
+        if (onError) onError(error);
+      }
+    )
+  );
+
+  return () => {
+    for (const u of unsubs) u();
+  };
 }
 
 export async function createInboxThreadInFirestore(params: {

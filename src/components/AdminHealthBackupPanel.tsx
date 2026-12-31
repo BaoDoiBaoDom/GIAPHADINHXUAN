@@ -49,6 +49,8 @@ interface AdminHealthBackupPanelProps {
   privatePiiMap: Record<string, MemberPrivatePii>;
   lineageMap: Record<string, LineageInfo>;
   isAdmin: boolean;
+  canManage?: boolean;
+  showSystemConfig?: boolean;
   onSaveSetting: (setting: ClanSetting) => Promise<void>;
   onImportGedcom?: (parsed: { members: Member[]; marriages: Marriage[] }) => Promise<void>;
   onNotify: (message: string) => void;
@@ -67,6 +69,8 @@ export const AdminHealthBackupPanel: React.FC<AdminHealthBackupPanelProps> = ({
   privatePiiMap,
   lineageMap,
   isAdmin,
+  canManage = isAdmin,
+  showSystemConfig = false,
   onSaveSetting,
   onImportGedcom,
   onNotify,
@@ -343,40 +347,44 @@ export const AdminHealthBackupPanel: React.FC<AdminHealthBackupPanelProps> = ({
         </ul>
       </section>
 
-      {/* 1b. On-Demand Quantitative Performance Benchmark (Real Measured Latency) */}
-      <section
+      {/* 1b. On-Demand Quantitative Performance Benchmark (Tucked in collapsible technical drawer) */}
+      <details
         data-testid="perf-benchmark-section"
-        className="bg-white border border-[#E6E1D6] rounded-xl p-5 space-y-4"
+        className="bg-white border border-[#E6E1D6] rounded-xl p-4 sm:p-5 group"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <Gauge className="w-5 h-5 text-emerald-900" aria-hidden="true" />
-              <h3 className="font-serif text-lg font-semibold text-stone-900">
-                Kiểm thử Hiệu năng Thuật toán Phả hệ (500 hồ sơ)
-              </h3>
-            </div>
+        <summary className="flex flex-wrap items-center justify-between gap-2 cursor-pointer list-none select-none">
+          <div className="flex items-center gap-2">
+            <Gauge className="w-4 h-4 text-emerald-900 shrink-0" aria-hidden="true" />
+            <span className="font-serif text-base font-semibold text-stone-900">
+              Công cụ kiểm thử hiệu năng kỹ thuật (500 hồ sơ)
+            </span>
+          </div>
+          <span className="text-xs text-stone-500 group-open:hidden">Mở rộng ▾</span>
+          <span className="text-xs text-stone-500 hidden group-open:inline">Thu gọn ▴</span>
+        </summary>
+
+        <div className="pt-4 mt-3 border-t border-[#EFECE4] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-stone-600">
-              Đo trực tiếp thời gian xử lý thực tế (ms) cho 7 thuật toán cốt lõi trên tập dữ liệu lớn giả lập 500 thành viên (8–9 đời) hoặc dữ liệu dòng họ hiện tại.
+              Đo trực tiếp thời gian xử lý thực tế (ms) cho 7 thuật toán cốt lõi trên tập dữ liệu giả lập 500 thành viên hoặc dữ liệu hiện tại.
             </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleRunPerfBenchmark('synthetic500')}
+                className="px-3.5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+              >
+                Chạy đo tải 500 hồ sơ
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRunPerfBenchmark('live')}
+                className="px-3.5 py-2 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-stone-800 text-xs font-medium hover:bg-stone-100 cursor-pointer"
+              >
+                Đo dữ liệu hiện tại ({members.filter((m) => !m.isDeleted).length})
+              </button>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleRunPerfBenchmark('synthetic500')}
-              className="px-3.5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
-            >
-              Chạy đo tải 500 hồ sơ
-            </button>
-            <button
-              type="button"
-              onClick={() => handleRunPerfBenchmark('live')}
-              className="px-3.5 py-2 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] text-stone-800 text-xs font-medium hover:bg-stone-100 cursor-pointer"
-            >
-              Đo dữ liệu hiện tại ({members.filter((m) => !m.isDeleted).length})
-            </button>
-          </div>
-        </div>
 
         {perfReport && (
           <div className="space-y-3 border-t border-[#EFECE4] pt-3">
@@ -429,7 +437,8 @@ export const AdminHealthBackupPanel: React.FC<AdminHealthBackupPanelProps> = ({
             </div>
           </div>
         )}
-      </section>
+        </div>
+      </details>
 
       {/* 2. Export JSON v4.2, Excel CSV (UTF-8 BOM) & GEDCOM 5.5.1 */}
       <section className="bg-white border border-[#E6E1D6] rounded-xl p-5 space-y-4">
@@ -488,7 +497,7 @@ export const AdminHealthBackupPanel: React.FC<AdminHealthBackupPanelProps> = ({
         </div>
 
         {/* Import GEDCOM 5.5.1 */}
-        {onImportGedcom && (
+        {canManage && onImportGedcom && (
           <div className="border-t border-[#EFECE4] pt-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -546,11 +555,12 @@ export const AdminHealthBackupPanel: React.FC<AdminHealthBackupPanelProps> = ({
         )}
       </section>
 
-      {/* 3. System Config (Sheet CauHinh) */}
-      <form
-        onSubmit={handleSaveConfig}
-        className="bg-white border border-[#E6E1D6] rounded-xl p-5 space-y-4"
-      >
+      {/* 3. System Config (Sheet CauHinh — Admin only) */}
+      {showSystemConfig && isAdmin && (
+        <form
+          onSubmit={handleSaveConfig}
+          className="bg-white border border-[#E6E1D6] rounded-xl p-5 space-y-4"
+        >
         <div className="flex items-center gap-2">
           <Settings2 className="w-4 h-4 text-emerald-900" aria-hidden="true" />
           <h3 className="font-serif text-lg font-semibold text-stone-900">
@@ -621,13 +631,14 @@ export const AdminHealthBackupPanel: React.FC<AdminHealthBackupPanelProps> = ({
           </span>
           <button
             type="submit"
-            disabled={savingCfg}
+            disabled={savingCfg || !isAdmin}
             className="px-4 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
           >
             {savingCfg ? 'Đang lưu...' : 'Lưu cấu hình'}
           </button>
         </div>
       </form>
+      )}
     </div>
   );
 };

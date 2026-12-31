@@ -229,18 +229,20 @@ export const AdminTagsPanel: React.FC<AdminTagsPanelProps> = ({
             Cấu hình phạm vi huyết thống (Cá nhân / Con / Phụ hệ / Hậu duệ) kết hợp trục Vợ/Chồng và ngoại lệ loại trừ (LoaiTru).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => (showForm === 'create' ? setShowForm('none') : openCreate())}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Tạo thẻ mới</span>
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => (showForm === 'create' ? setShowForm('none') : openCreate())}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Tạo thẻ mới</span>
+          </button>
+        )}
       </section>
 
       {/* Create / Edit Tag Form */}
-      {showForm !== 'none' && (
+      {isAdmin && showForm !== 'none' && (
         <form
           onSubmit={handleSaveTagForm}
           className="bg-white border border-emerald-900/30 rounded-xl p-5 space-y-4"
@@ -420,40 +422,42 @@ export const AdminTagsPanel: React.FC<AdminTagsPanelProps> = ({
                       </p>
                     </button>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        aria-label={`Sửa thẻ ${t.name}`}
-                        onClick={() => openEdit(t)}
-                        className="p-1.5 rounded-lg text-stone-500 hover:text-emerald-900 hover:bg-white cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      {t.id !== 'THE0001' && (
-                        confirmDeleteTagId === t.id ? (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await onDeleteTag(t.id);
-                              setConfirmDeleteTagId(null);
-                              onNotify(`Đã xóa thẻ "${t.name}".`);
-                            }}
-                            className="px-2 py-1 rounded bg-red-700 text-white text-[11px] font-medium cursor-pointer"
-                          >
-                            Xóa
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            aria-label={`Xóa thẻ ${t.name}`}
-                            onClick={() => setConfirmDeleteTagId(t.id)}
-                            className="p-1.5 rounded-lg text-stone-500 hover:text-red-700 hover:bg-red-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )
-                      )}
-                    </div>
+                    {isAdmin && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          aria-label={`Sửa thẻ ${t.name}`}
+                          onClick={() => openEdit(t)}
+                          className="p-1.5 rounded-lg text-stone-500 hover:text-emerald-900 hover:bg-white cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        {t.id !== 'THE0001' && (
+                          confirmDeleteTagId === t.id ? (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onDeleteTag(t.id);
+                                setConfirmDeleteTagId(null);
+                                onNotify(`Đã xóa thẻ "${t.name}".`);
+                              }}
+                              className="px-2 py-1 rounded bg-red-700 text-white text-[11px] font-medium cursor-pointer"
+                            >
+                              Xóa
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`Xóa thẻ ${t.name}`}
+                              onClick={() => setConfirmDeleteTagId(t.id)}
+                              className="p-1.5 rounded-lg text-stone-500 hover:text-red-700 hover:bg-red-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -477,39 +481,41 @@ export const AdminTagsPanel: React.FC<AdminTagsPanelProps> = ({
                 )}
               </div>
 
-              <form onSubmit={handleAddAssignment} className="space-y-2.5 bg-[#FAF8F4] p-3 rounded-xl border border-[#E6E1D6]">
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <select
-                    aria-label="Chọn thành viên gán thẻ"
-                    value={assignMemberId}
-                    onChange={(e) => setAssignMemberId(e.target.value)}
-                    className="flex-1 min-h-[38px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
-                  >
-                    {members.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        Đời {m.generation} · {m.fullName} ({m.id})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer shrink-0"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{assignExclude ? 'Loại trừ' : 'Gán gốc'}</span>
-                  </button>
-                </div>
-                <label className="inline-flex items-center gap-2 text-xs text-stone-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={assignExclude}
-                    onChange={(e) => setAssignExclude(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-amber-900"
-                  />
-                  <span>Đánh dấu là ngoại lệ loại trừ (LoaiTru = TRUE) khỏi kế thừa</span>
-                </label>
-              </form>
+              {isAdmin && (
+                <form onSubmit={handleAddAssignment} className="space-y-2.5 bg-[#FAF8F4] p-3 rounded-xl border border-[#E6E1D6]">
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <select
+                      aria-label="Chọn thành viên gán thẻ"
+                      value={assignMemberId}
+                      onChange={(e) => setAssignMemberId(e.target.value)}
+                      className="flex-1 min-h-[38px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs text-stone-900"
+                    >
+                      {members.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          Đời {m.generation} · {m.fullName} ({m.id})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer shrink-0"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{assignExclude ? 'Loại trừ' : 'Gán gốc'}</span>
+                    </button>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs text-stone-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={assignExclude}
+                      onChange={(e) => setAssignExclude(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-amber-900"
+                    />
+                    <span>Đánh dấu là ngoại lệ loại trừ (LoaiTru = TRUE) khỏi kế thừa</span>
+                  </label>
+                </form>
+              )}
 
               <div className="space-y-2">
                 <p className="text-xs font-medium text-stone-500">
@@ -536,17 +542,19 @@ export const AdminTagsPanel: React.FC<AdminTagsPanelProps> = ({
                               {a.exclude ? 'Ngoại lệ loại trừ (LoaiTru)' : 'Gán gốc (kế thừa theo quy tắc thẻ)'}
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            aria-label={`Gỡ gán thẻ khỏi ${m?.fullName ?? a.memberId}`}
-                            onClick={async () => {
-                              await onDeleteTagAssignment(a.id);
-                              onNotify(`Đã gỡ bản ghi gán thẻ ${a.id}.`);
-                            }}
-                            className="p-1.5 rounded-lg text-stone-500 hover:text-red-700 hover:bg-red-50 cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              aria-label={`Gỡ gán thẻ khỏi ${m?.fullName ?? a.memberId}`}
+                              onClick={async () => {
+                                await onDeleteTagAssignment(a.id);
+                                onNotify(`Đã gỡ bản ghi gán thẻ ${a.id}.`);
+                              }}
+                              className="p-1.5 rounded-lg text-stone-500 hover:text-red-700 hover:bg-red-50 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </li>
                       );
                     })}
@@ -556,7 +564,7 @@ export const AdminTagsPanel: React.FC<AdminTagsPanelProps> = ({
 
               {!isAdmin && (
                 <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
-                  Đang ở chế độ thử nghiệm cục bộ. Đăng nhập tài khoản Quản trị Google để đồng bộ thay đổi Thẻ lên Cloud Firestore.
+                  Tài khoản hiện tại chỉ có quyền xem. Cần quyền Quản lý hoặc Quản trị viên để chỉnh sửa Thẻ &amp; Chi nhánh.
                 </p>
               )}
             </>

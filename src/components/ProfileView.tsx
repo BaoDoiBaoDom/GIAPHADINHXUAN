@@ -788,9 +788,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     const nextItem = filteredMemberMedia[(lightboxIndex + 1) % filteredMemberMedia.length];
     if (nextItem && !isVideoMedia(nextItem) && !isDocumentMedia(nextItem)) {
       const preload = new Image();
-      preload.src = getMediaHighResUrl(nextItem, 2400);
+      preload.src = getMediaHighResUrl(nextItem, 2400, storageConfig?.r2PublicBaseUrl);
     }
-  }, [lightboxItem, lightboxIndex, filteredMemberMedia]);
+  }, [lightboxItem, lightboxIndex, filteredMemberMedia, storageConfig?.r2PublicBaseUrl]);
 
   // Liveshow auto-advance for personal Kho ảnh Lightbox
   useEffect(() => {
@@ -4236,7 +4236,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {filteredMemberMedia.map((item) => {
                 const doc = isDocumentMedia(item);
                 const video = isVideoMedia(item);
-                const thumb = getMediaThumbnailUrl(item);
+                const thumb = getMediaThumbnailUrl(item, storageConfig?.r2PublicBaseUrl);
                 const pinCount = parseFaceTags(item.faceTagsJson).length;
                 const alb = memberAlbums.find((a) => a.id === item.albumId);
 
@@ -5300,9 +5300,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   }`}
                 >
                   <img
-                    src={getMediaHighResUrl(lightboxItem, 2400)}
+                    src={getMediaHighResUrl(lightboxItem, 2400, storageConfig?.r2PublicBaseUrl)}
                     alt={lightboxItem.title}
                     decoding="async"
+                    referrerPolicy="no-referrer"
                     className={
                       lightboxZoomed
                         ? 'max-w-none max-h-none w-auto h-auto select-none'

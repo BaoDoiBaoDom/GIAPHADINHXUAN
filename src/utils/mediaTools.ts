@@ -34,6 +34,7 @@ import {
   type MemberKinshipRole,
   type TimelineKinshipScope,
 } from './statsAnalytics';
+import { formatSolarDateVn, nextLunarOccurrence } from './lunar';
 
 // ============================================================================
 // 1. Storage Settings Keys (GAS Parity: R2 Public Base + Optional Upload Bridge)
@@ -42,7 +43,7 @@ import {
 export const R2_PUBLIC_BASE_SETTING_KEY = 'HienThiR2Url';
 export const MEDIA_UPLOAD_ENDPOINT_SETTING_KEY = 'MediaUploadEndpoint';
 
-export const MAX_DATA_IMAGE_URL_CHARS = 480_000; // ~350 KB binary (safely < 50% of 1 MB Firestore doc cap)
+export const MAX_DATA_IMAGE_URL_CHARS = 215_000; // Strictly inside Firestore rules 220,000-char cap (~160 KB binary)
 export const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024; // 15 MB source image before canvas compression
 export const MAX_VIDEO_DIRECT_UPLOAD_BYTES = 80 * 1024 * 1024; // Legacy export kept for compatibility
 export const R2_FREE_TIER_CAP_BYTES = Math.round(8.5 * 1024 * 1024 * 1024); // 8.5 GB safety cap inside 10 GB Free Tier
@@ -62,21 +63,33 @@ export interface R2WorkerHealthStatus {
   remainingBytes: number;
   objectCount: number;
   percentUsed: number;
+  servesFiles?: boolean;
+  workerVersion?: string;
+  configWarning?: string;
   message: string;
 }
 
 export const CLOUDFLARE_R2_WORKER_SNIPPET = `// ============================================================================
-// Cloudflare R2 Upload Worker — Đinh Xuân Tộc Phả (CHỐNG PHÁT SINH PHÍ 100%)
+// Cloudflare R2 Media Worker v2.0 — Đinh Xuân Tộc Phả (CHỐNG PHÁT SINH PHÍ 100%)
 // - Gắn R2 Binding: Variable name = R2_BUCKET -> chọn ĐÚNG Bucket cũ bản GAS
 // - Variables (Settings -> Variables and Secrets):
-//     PUBLIC_BASE_URL     = "https://pub-xxxx.r2.dev" (hoặc tên miền R2 cũ)
+//     PUBLIC_BASE_URL     = "https://pub-xxxx.r2.dev" (hoặc để trống để Worker tự phát qua /file/)
 //     FIREBASE_PROJECT_ID = "thai-f992a"
 //     FREE_TIER_CAP_GB    = "8.5"   (khóa cứng dưới 10 GB Free để 0đ phí)
+// - Tính năng v2.0:
+//   * GET / hoặc /status      -> kiểm tra kết nối & báo cáo dung lượng Free-Tier
+//   * GET /file/<key>         -> phát trực tiếp ảnh/PDF từ R2 (tự khắc phục lỗi khi r2.dev chưa mở)
+//   * POST /                  -> xác thực chữ ký RS256 Firebase JWT + khóa trần 8.5 GB + lưu vào R2
+//   * DELETE /file/<key>      -> xóa tệp khỏi R2 khi dọn Thùng rác (yêu cầu Firebase JWT hợp lệ)
 // ============================================================================
 const ALLOWED_MIMES = new Set([
   'image/webp', 'image/jpeg', 'image/png', 'image/gif', 'application/pdf'
 ]);
-const MAX_FILE_BYTES = 2 * 1024 * 1024; // Tối đa 2 MB / tệp (ảnh WebP thường ~200 KB)
+const MAX_FILE_BYTES = 2 * 1024 * 1024; // Tối đa 2 MB / tệp (ảnh WebP thường ~50–350 KB)
+const JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+
+let jwksCache = { keys: new Map(), expiresAt: 0 };
+let usageCache = { usedBytes: 0, objectCount: 0, expiresAt: 0 };
 
 function buildCors(request, env) {
   const origin = request.headers.get('Origin') || '*';
@@ -88,25 +101,84 @@ function buildCors(request, env) {
   }
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Vary': 'Origin',
   };
 }
 
-function decodeJwtPayload(token) {
+function base64UrlToBytes(b64u) {
+  const b64 = b64u.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), '=');
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function decodeJwtPart(b64u) {
   try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const json = atob(b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), '='));
-    return JSON.parse(json);
+    return JSON.parse(new TextDecoder().decode(base64UrlToBytes(b64u)));
   } catch {
     return null;
   }
 }
 
-async function computeBucketUsage(bucket) {
+async function getFirebasePublicKey(kid) {
+  const now = Date.now();
+  if (jwksCache.expiresAt > now && jwksCache.keys.has(kid)) {
+    return jwksCache.keys.get(kid);
+  }
+  const resp = await fetch(JWKS_URL);
+  if (!resp.ok) return null;
+  const data = await resp.json();
+  const nextKeys = new Map();
+  for (const jwk of data.keys || []) {
+    if (!jwk.kid) continue;
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    nextKeys.set(jwk.kid, key);
+  }
+  jwksCache = { keys: nextKeys, expiresAt: now + 55 * 60 * 1000 };
+  return nextKeys.get(kid) || null;
+}
+
+async function verifyFirebaseIdToken(token, projectId) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  const header = decodeJwtPart(parts[0]);
+  const payload = decodeJwtPart(parts[1]);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    !header ||
+    header.alg !== 'RS256' ||
+    !header.kid ||
+    !payload ||
+    payload.aud !== projectId ||
+    payload.iss !== \`https://securetoken.google.com/\${projectId}\` ||
+    !payload.sub ||
+    Number(payload.exp || 0) <= nowSec
+  ) {
+    return null;
+  }
+  const pubKey = await getFirebasePublicKey(header.kid);
+  if (!pubKey) return null;
+  const sigBytes = base64UrlToBytes(parts[2]);
+  const signedData = new TextEncoder().encode(\`\${parts[0]}.\${parts[1]}\`);
+  const valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', pubKey, sigBytes, signedData);
+  return valid ? payload : null;
+}
+
+async function computeBucketUsage(bucket, forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && usageCache.expiresAt > now) {
+    return { usedBytes: usageCache.usedBytes, objectCount: usageCache.objectCount };
+  }
   let usedBytes = 0;
   let objectCount = 0;
   let cursor;
@@ -120,7 +192,16 @@ async function computeBucketUsage(bucket) {
     cursor = res.truncated ? res.cursor : undefined;
     pages += 1;
   } while (cursor && pages < 60);
+  usageCache = { usedBytes, objectCount, expiresAt: now + 60 * 1000 };
   return { usedBytes, objectCount };
+}
+
+function extractFileKeyFromPath(pathname) {
+  const clean = decodeURIComponent(pathname || '/').replace(/^\\/+/, '');
+  if (!clean || clean === 'status') return '';
+  if (clean.startsWith('file/')) return clean.slice(5);
+  if (/^(avatar|cover|gallery|documents)\\/.+/i.test(clean)) return clean;
+  return '';
 }
 
 export default {
@@ -132,16 +213,34 @@ export default {
       return Response.json({ ok: false, error: 'Chưa gắn R2 Bucket Binding tên R2_BUCKET.' }, { status: 500, headers: cors });
     }
 
+    const reqUrl = new URL(request.url);
     const capGb = Math.min(9.5, Math.max(1, Number(env.FREE_TIER_CAP_GB || 8.5)));
     const capBytes = Math.round(capGb * 1024 * 1024 * 1024);
 
-    // 1. GET / hoặc /status -> kiểm tra kết nối & báo cáo dung lượng Free-Tier
-    if (request.method === 'GET') {
-      const { usedBytes, objectCount } = await computeBucketUsage(env.R2_BUCKET);
+    // 1. GET / HEAD -> phát tệp R2 (/file/<key> hoặc /<preset>/<name>) HOẶC trả JSON /status
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      const fileKey = extractFileKeyFromPath(reqUrl.pathname);
+      if (fileKey) {
+        const obj = await env.R2_BUCKET.get(fileKey);
+        if (!obj) {
+          return new Response('Not Found', { status: 404, headers: cors });
+        }
+        const headers = new Headers(cors);
+        obj.writeHttpMetadata(headers);
+        if (!headers.get('Content-Type')) headers.set('Content-Type', 'application/octet-stream');
+        if (!headers.get('Cache-Control')) headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+        headers.set('ETag', obj.httpEtag);
+        headers.set('X-Content-Type-Options', 'nosniff');
+        return new Response(request.method === 'HEAD' ? null : obj.body, { status: 200, headers });
+      }
+
+      const { usedBytes, objectCount } = await computeBucketUsage(env.R2_BUCKET, true);
       const remainingBytes = Math.max(0, capBytes - usedBytes);
       const percentUsed = Math.round((usedBytes / capBytes) * 1000) / 10;
       return Response.json({
         ok: true,
+        workerVersion: '2.0',
+        servesFiles: true,
         usedBytes,
         capBytes,
         remainingBytes,
@@ -151,20 +250,34 @@ export default {
       }, { headers: cors });
     }
 
-    if (request.method !== 'POST') {
-      return Response.json({ ok: false, error: 'Method Not Allowed' }, { status: 405, headers: cors });
-    }
-
-    // 2. Xác thực phiên đăng nhập Firebase (chặn bot/người lạ xả rác vào Bucket)
+    // 2. Xác thực chữ ký RS256 Firebase ID Token cho mọi thao tác ghi/xóa
     const projectId = String(env.FIREBASE_PROJECT_ID || '').trim();
     if (projectId) {
       const authHeader = request.headers.get('Authorization') || '';
       const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      const payload = token ? decodeJwtPayload(token) : null;
-      const nowSec = Math.floor(Date.now() / 1000);
-      if (!payload || payload.aud !== projectId || !payload.sub || Number(payload.exp || 0) <= nowSec) {
+      const verified = token ? await verifyFirebaseIdToken(token, projectId) : null;
+      if (!verified) {
         return Response.json({ ok: false, error: 'Unauthorized Firebase token' }, { status: 401, headers: cors });
       }
+    }
+
+    // 3. DELETE /file/<key> -> hỗ trợ dọn tệp R2 khi Quản trị xóa vĩnh viễn
+    if (request.method === 'DELETE') {
+      const fileKey = extractFileKeyFromPath(reqUrl.pathname);
+      if (!fileKey) {
+        return Response.json({ ok: false, error: 'Thiếu đường dẫn tệp cần xóa.' }, { status: 400, headers: cors });
+      }
+      const existing = await env.R2_BUCKET.head(fileKey);
+      await env.R2_BUCKET.delete(fileKey);
+      if (existing && usageCache.expiresAt > Date.now()) {
+        usageCache.usedBytes = Math.max(0, usageCache.usedBytes - Number(existing.size || 0));
+        usageCache.objectCount = Math.max(0, usageCache.objectCount - 1);
+      }
+      return Response.json({ ok: true, deletedKey: fileKey }, { headers: cors });
+    }
+
+    if (request.method !== 'POST') {
+      return Response.json({ ok: false, error: 'Method Not Allowed' }, { status: 405, headers: cors });
     }
 
     const form = await request.formData();
@@ -174,7 +287,7 @@ export default {
       return Response.json({ ok: false, error: 'Thiếu tệp tải lên (file).' }, { status: 400, headers: cors });
     }
 
-    // 3. Chỉ nhận Ảnh & PDF nhỏ — chặn Video nặng để bảo vệ 10 GB Free
+    // 4. Chỉ nhận Ảnh & PDF nhỏ — chặn Video nặng để bảo vệ 10 GB Free
     const mime = String(file.type || '').toLowerCase();
     if (!ALLOWED_MIMES.has(mime)) {
       return Response.json({ ok: false, error: 'R2 chỉ nhận Ảnh (WebP/JPG/PNG) & PDF nhỏ.' }, { status: 415, headers: cors });
@@ -183,8 +296,8 @@ export default {
       return Response.json({ ok: false, error: 'Tệp vượt quá giới hạn 2 MB.' }, { status: 413, headers: cors });
     }
 
-    // 4. Khóa trần cứng 8.5 GB (chừa 1.5 GB an toàn dưới mốc 10 GB Free)
-    const { usedBytes } = await computeBucketUsage(env.R2_BUCKET);
+    // 5. Khóa trần cứng 8.5 GB (chừa 1.5 GB an toàn dưới mốc 10 GB Free)
+    const { usedBytes } = await computeBucketUsage(env.R2_BUCKET, false);
     if (usedBytes + file.size > capBytes) {
       return Response.json({
         ok: false,
@@ -207,9 +320,28 @@ export default {
       },
     });
 
-    const base = String(env.PUBLIC_BASE_URL || '').replace(/\\/+$/, '');
-    const url = base ? \`\${base}/\${key}\` : '';
-    return Response.json({ ok: true, url, key, sizeBytes: file.size }, { headers: cors });
+    usageCache.usedBytes += file.size;
+    usageCache.objectCount += 1;
+
+    const rawBase = String(env.PUBLIC_BASE_URL || '').trim().replace(/\\/+$/, '');
+    let url = \`\${reqUrl.origin}/file/\${key}\`;
+    if (rawBase) {
+      try {
+        const baseParsed = new URL(rawBase);
+        if (baseParsed.origin !== reqUrl.origin) {
+          url = \`\${rawBase}/\${key}\`;
+        }
+      } catch {
+        // Fallback to Worker /file/ URL when PUBLIC_BASE_URL is malformed
+      }
+    }
+    return Response.json({
+      ok: true,
+      url,
+      workerFileUrl: \`\${reqUrl.origin}/file/\${key}\`,
+      key,
+      sizeBytes: file.size,
+    }, { headers: cors });
   },
 };`;
 
@@ -459,18 +591,139 @@ export function validateUploadFile(
   };
 }
 
+export function scaleDimensionsPreservingRatio(
+  width: number,
+  height: number,
+  factor: number,
+  minLongSide = 320
+): { width: number; height: number } {
+  const safeW = Math.max(1, Math.round(width));
+  const safeH = Math.max(1, Math.round(height));
+  const longSide = Math.max(safeW, safeH);
+  if (longSide <= minLongSide) {
+    return { width: safeW, height: safeH };
+  }
+  const effectiveFactor = Math.max(minLongSide / longSide, Math.min(1, factor));
+  return {
+    width: Math.max(64, Math.round(safeW * effectiveFactor)),
+    height: Math.max(64, Math.round(safeH * effectiveFactor)),
+  };
+}
+
+function buildImageDecodeError(file: Pick<File, 'name' | 'type'>): Error {
+  const isHeic =
+    /\.(heic|heif)$/i.test(file.name || '') ||
+    /heic|heif/i.test(file.type || '');
+  if (isHeic) {
+    return new Error(
+      'Trình duyệt hiện tại chưa hỗ trợ giải mã trực tiếp ảnh HEIC từ iPhone. Hãy chọn ảnh JPG/PNG/WebP hoặc bật Cài đặt iPhone → Camera → Định dạng → Tương thích nhất.'
+    );
+  }
+  return new Error('Không thể đọc dữ liệu tệp hình ảnh này. Tệp có thể bị hỏng hoặc không đúng định dạng.');
+}
+
+export interface LocalImageInspection {
+  objectUrl: string;
+  width: number;
+  height: number;
+  sizeKB: number;
+  originalName: string;
+}
+
+/**
+ * Validates and decodes a local image File into a temporary blob: URL for instant preview
+ * WITHOUT uploading anything to R2 until the user explicitly confirms Save.
+ * Caller must revoke `objectUrl` via `URL.revokeObjectURL(info.objectUrl)` when done.
+ */
+export async function inspectLocalImageFile(
+  file: File,
+  hasRemoteUploadEndpoint = false
+): Promise<LocalImageInspection> {
+  const check = validateUploadFile(file, 'image', hasRemoteUploadEndpoint);
+  if (!check.ok) {
+    throw new Error(check.error || 'Tệp ảnh không hợp lệ.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(buildImageDecodeError(file));
+      el.src = objectUrl;
+    });
+    return {
+      objectUrl,
+      width: img.naturalWidth || img.width || 0,
+      height: img.naturalHeight || img.height || 0,
+      sizeKB: Math.max(1, Math.round(file.size / 1024)),
+      originalName: file.name,
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
+}
+
+/**
+ * Actively probes whether an image URL actually renders as a valid image in the browser
+ * (catches misconfigured R2 public URLs returning JSON/HTML/403/404 before saving).
+ */
+export async function probeImageLoadable(url: string, timeoutMs = 8000): Promise<boolean> {
+  const clean = String(url || '').trim();
+  if (!clean) return false;
+  if (clean.startsWith('data:image/')) return true;
+  if (typeof Image === 'undefined') return true; // Non-browser (unit test) environment
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = window.setTimeout(() => finish(false), timeoutMs);
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => finish((img.naturalWidth || img.width) > 0);
+    img.onerror = () => finish(false);
+    img.src = clean;
+  });
+}
+
+export function detectR2ConfigMismatch(
+  r2PublicBaseUrl?: string,
+  uploadEndpointUrl?: string
+): string | null {
+  const cleanBase = sanitizeExternalUrl(r2PublicBaseUrl || '').replace(/\/+$/, '');
+  const cleanEp = sanitizeExternalUrl(uploadEndpointUrl || '').replace(/\/+$/, '');
+  if (!cleanEp) return null;
+  if (!cleanBase) {
+    return 'Chưa điền tên miền công khai HienThiR2Url — Worker v2.0 sẽ tự phát ảnh qua /file/, nhưng nếu đang dùng Worker v1.0 ảnh sẽ không xem trước được.';
+  }
+  try {
+    const baseUrl = new URL(cleanBase);
+    const epUrl = new URL(cleanEp);
+    if (baseUrl.origin === epUrl.origin && !/\/file$/i.test(baseUrl.pathname)) {
+      return 'HienThiR2Url đang trùng gốc với MediaUploadEndpoint (Worker v1 trả JSON thống kê thay vì file ảnh). Hãy điền tên miền pub-xxxx.r2.dev hoặc cập nhật Worker lên bản v2.0!';
+    }
+  } catch {
+    // Ignore malformed URL already handled elsewhere
+  }
+  return null;
+}
+
 function getPresetBounds(preset: ImageUploadPreset): {
   maxWidth: number;
   maxHeight: number;
   targetMaxChars: number;
 } {
   if (preset === 'avatar') {
-    return { maxWidth: 640, maxHeight: 640, targetMaxChars: 160_000 };
+    return { maxWidth: 640, maxHeight: 640, targetMaxChars: 150_000 };
   }
   if (preset === 'cover') {
-    return { maxWidth: 1800, maxHeight: 1080, targetMaxChars: 420_000 };
+    return { maxWidth: 1600, maxHeight: 960, targetMaxChars: 195_000 };
   }
-  return { maxWidth: 1800, maxHeight: 1800, targetMaxChars: 440_000 };
+  return { maxWidth: 1600, maxHeight: 1600, targetMaxChars: 205_000 };
 }
 
 /**
@@ -493,7 +746,7 @@ export async function compressImageFileToDataUrl(
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Không thể đọc dữ liệu hình ảnh này.'));
+      el.onerror = () => reject(buildImageDecodeError(file));
       el.src = objectUrl;
     });
 
@@ -528,22 +781,27 @@ export async function compressImageFileToDataUrl(
       mime = 'image/jpeg';
     }
 
-    let quality = 0.88;
+    let quality = 0.86;
     let dataUrl = tryEncode(targetW, targetH, mime, quality);
 
-    // Adaptive quality & gentle scale pass preserving crispness while staying Firestore-safe
-    for (let attempt = 0; attempt < 6 && dataUrl.length > bounds.targetMaxChars; attempt++) {
-      if (quality > 0.68) {
-        quality -= 0.08;
+    // Adaptive quality & aspect-ratio-preserving scale pass staying strictly within Firestore 220k cap
+    for (let attempt = 0; attempt < 9 && dataUrl.length > bounds.targetMaxChars; attempt++) {
+      if (quality > 0.62) {
+        quality = Math.max(0.62, Math.round((quality - 0.08) * 100) / 100);
       } else {
-        targetW = Math.max(480, Math.round(targetW * 0.88));
-        targetH = Math.max(480, Math.round(targetH * 0.88));
+        const scaled = scaleDimensionsPreservingRatio(targetW, targetH, 0.85, 320);
+        if (scaled.width === targetW && scaled.height === targetH) {
+          quality = Math.max(0.45, Math.round((quality - 0.08) * 100) / 100);
+        } else {
+          targetW = scaled.width;
+          targetH = scaled.height;
+        }
       }
       dataUrl = tryEncode(targetW, targetH, mime, quality);
     }
 
     if (dataUrl.length > MAX_DATA_IMAGE_URL_CHARS) {
-      throw new Error('Ảnh sau khi nén vẫn còn quá lớn. Vui lòng chọn ảnh nhẹ hơn hoặc tải qua R2/Drive.');
+      throw new Error('Ảnh sau khi nén vẫn còn quá lớn so với giới hạn Firestore (215 KB). Vui lòng chọn ảnh nhẹ hơn hoặc kiểm tra kết nối R2.');
     }
 
     const sizeKB = Math.max(1, Math.round((dataUrl.length * 0.75) / 1024));
@@ -567,6 +825,10 @@ export interface UploadedMediaResult {
   mediaType: MediaType;
   sizeKB: number;
   note: string;
+  /** True when R2 returned an unviewable URL and pipeline automatically fell back to compact WebP */
+  fallbackUsed?: boolean;
+  /** Original R2 URL that failed to load (for admin diagnostics) */
+  diagnosticUrl?: string;
 }
 
 export interface R2CompressedBlobResult {
@@ -614,7 +876,7 @@ export async function compressImageFileToR2Blob(
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Không thể đọc tệp hình ảnh này.'));
+      el.onerror = () => reject(buildImageDecodeError(file));
       el.src = objectUrl;
     });
 
@@ -652,12 +914,13 @@ export async function compressImageFileToR2Blob(
     let quality = 0.9;
     let blob = await encodeBlob(targetW, targetH, mime, quality);
 
-    for (let attempt = 0; attempt < 5 && blob && blob.size > bounds.targetMaxBytes; attempt++) {
-      if (quality > 0.78) {
-        quality -= 0.04;
+    for (let attempt = 0; attempt < 6 && blob && blob.size > bounds.targetMaxBytes; attempt++) {
+      if (quality > 0.74) {
+        quality = Math.max(0.74, Math.round((quality - 0.05) * 100) / 100);
       } else {
-        targetW = Math.max(960, Math.round(targetW * 0.9));
-        targetH = Math.max(960, Math.round(targetH * 0.9));
+        const scaled = scaleDimensionsPreservingRatio(targetW, targetH, 0.88, 640);
+        targetW = scaled.width;
+        targetH = scaled.height;
       }
       blob = await encodeBlob(targetW, targetH, mime, quality);
     }
@@ -699,10 +962,11 @@ export function formatStorageBytes(bytes: number): string {
 }
 
 /**
- * Checks connectivity & live Free-Tier Bucket usage on the configured Cloudflare R2 Worker.
+ * Checks connectivity, Worker v2.0 file-serving support & live Free-Tier Bucket usage on the configured Cloudflare R2 Worker.
  */
 export async function checkR2WorkerHealth(
-  uploadEndpointUrl: string
+  uploadEndpointUrl: string,
+  r2PublicBaseUrl?: string
 ): Promise<R2WorkerHealthStatus> {
   const safeEp = sanitizeExternalUrl(uploadEndpointUrl);
   if (!safeEp) {
@@ -739,6 +1003,8 @@ export async function checkR2WorkerHealth(
       remainingBytes?: number;
       objectCount?: number;
       percentUsed?: number;
+      servesFiles?: boolean;
+      workerVersion?: string;
       error?: string;
     };
     if (data.ok === false) {
@@ -761,6 +1027,13 @@ export async function checkR2WorkerHealth(
         ? data.percentUsed
         : Math.round((usedBytes / capBytes) * 1000) / 10;
 
+    const servesFiles = Boolean(data.servesFiles);
+    let configWarning = detectR2ConfigMismatch(r2PublicBaseUrl, safeEp) ?? undefined;
+    if (!servesFiles && !configWarning) {
+      configWarning =
+        'Worker R2 đang chạy bản cũ (v1.0 chưa hỗ trợ phát ảnh trực tiếp qua /file/). Khuyến nghị sao chép & Deploy mã Worker v2.0 bên dưới để chống lỗi xem trước và tăng cường xác thực RS256.';
+    }
+
     return {
       ok: true,
       usedBytes,
@@ -768,7 +1041,10 @@ export async function checkR2WorkerHealth(
       remainingBytes,
       objectCount,
       percentUsed,
-      message: `Kết nối R2 thành công! Đang lưu ${objectCount} tệp (${formatStorageBytes(usedBytes)} / ${formatStorageBytes(capBytes)} trần miễn phí).`,
+      servesFiles,
+      workerVersion: data.workerVersion || (servesFiles ? '2.0' : '1.0'),
+      configWarning,
+      message: `Kết nối R2 thành công${data.workerVersion ? ` (Worker v${data.workerVersion})` : ''}! Đang lưu ${objectCount} tệp (${formatStorageBytes(usedBytes)} / ${formatStorageBytes(capBytes)} trần miễn phí).`,
     };
   } catch {
     return {
@@ -786,10 +1062,12 @@ export async function checkR2WorkerHealth(
 /**
  * Unified Upload Pipeline:
  * 1. If `storageConfig.uploadEndpointUrl` (Cloudflare R2 Worker / GAS Bridge) is configured,
- *    compresses images to HD WebP (~150–380 KB, max 1600px) FIRST, then uploads to R2 so
- *    the 10 GB Free Tier holds ~40,000 crisp photos with zero overage fees.
- * 2. Otherwise for images, compresses via Canvas to compact WebP/JPEG data URL so uploads
- *    work immediately from computer & mobile without any external server required.
+ *    compresses images to HD WebP (avatar ≤720px, cover ≤2048px, gallery ≤2400px) FIRST,
+ *    uploads to R2, then actively probes that the returned public URL loads as a valid image.
+ *    If the primary URL cannot render (e.g. R2 public access disabled or legacy Worker v1 mismatch),
+ *    tries Worker `/file/<key>` and finally falls back cleanly to Firestore-safe compact WebP Data URL
+ *    so the user is NEVER blocked from saving their photo!
+ * 2. Otherwise for images, compresses via Canvas to compact WebP/JPEG data URL (≤215 KB).
  */
 export async function processAndUploadMediaFile(
   file: File,
@@ -847,28 +1125,70 @@ export async function processAndUploadMediaFile(
     }
     const payload = (await resp.json()) as {
       url?: string;
+      workerFileUrl?: string;
       thumbUrl?: string;
       publicUrl?: string;
       key?: string;
     };
     const r2Base = (storageConfig.r2PublicBaseUrl || '').replace(/\/+$/, '');
+    const keyClean = String(payload.key || '').replace(/^\/+/, '');
+    let workerFallbackUrl = sanitizeExternalUrl(payload.workerFileUrl || '');
+    if (!workerFallbackUrl && keyClean) {
+      try {
+        const epOrigin = new URL(storageConfig.uploadEndpointUrl).origin;
+        workerFallbackUrl = sanitizeExternalUrl(`${epOrigin}/file/${keyClean}`);
+      } catch {
+        workerFallbackUrl = '';
+      }
+    }
+
     const rawReturned =
       payload.url ||
       payload.publicUrl ||
-      (payload.key && r2Base ? `${r2Base}/${String(payload.key).replace(/^\/+/, '')}` : '');
-    const finalUrl = sanitizeExternalUrl(rawReturned);
+      (keyClean && r2Base ? `${r2Base}/${keyClean}` : '') ||
+      workerFallbackUrl;
+    let finalUrl = sanitizeExternalUrl(rawReturned);
     if (!finalUrl) {
       throw new Error('Máy chủ lưu trữ không trả về đường dẫn HTTPS hợp lệ (kiểm tra biến PUBLIC_BASE_URL trên Worker).');
     }
+
+    // Actively verify that the returned R2 URL actually renders as an image!
+    let loadable = await probeImageLoadable(finalUrl);
+    if (!loadable && workerFallbackUrl && workerFallbackUrl !== finalUrl) {
+      const workerOk = await probeImageLoadable(workerFallbackUrl);
+      if (workerOk) {
+        finalUrl = workerFallbackUrl;
+        loadable = true;
+      }
+    }
+
+    if (!loadable) {
+      // Automatic resilient fallback to Firestore-safe compact WebP so user is never stuck!
+      const compactFallback = await compressImageFileToDataUrl(file, preset);
+      return {
+        url: compactFallback.dataUrl,
+        source: 'url',
+        mediaType: 'image',
+        sizeKB: compactFallback.sizeKB,
+        fallbackUsed: true,
+        diagnosticUrl: finalUrl,
+        note: `Link công khai R2 chưa mở hiển thị ảnh nên hệ thống đã tự chuyển sang bản WebP gọn (${compactFallback.sizeKB} KB) để bạn lưu ngay không bị gián đoạn. Quản trị hãy cập nhật R2 Worker v2.0 hoặc bật R2 Public Access.`,
+      };
+    }
+
     const safeThumb = sanitizeExternalUrl(payload.thumbUrl || '');
     const savedPct =
       compressed.originalSizeKB > compressed.sizeKB
         ? Math.round((1 - compressed.sizeKB / compressed.originalSizeKB) * 100)
         : 0;
+    const isR2Hosted =
+      /\.r2\.dev\b/i.test(finalUrl) ||
+      /\.workers\.dev\/file\//i.test(finalUrl) ||
+      Boolean(r2Base && finalUrl.startsWith(r2Base));
     return {
       url: finalUrl,
       thumbUrl: safeThumb || undefined,
-      source: /\.r2\.dev\b/i.test(finalUrl) || (r2Base && finalUrl.startsWith(r2Base)) ? 'r2' : 'url',
+      source: isR2Hosted ? 'r2' : 'url',
       mediaType: 'image',
       sizeKB: compressed.sizeKB,
       note:
@@ -910,6 +1230,12 @@ export interface YearlyCalendarEntry {
   kinshipRole?: MemberKinshipRole;
   kinshipBadge?: string;
   relationNote?: string;
+  lunarMonth?: number;
+  lunarDay?: number;
+  solarMonth?: number;
+  solarDay?: number;
+  nextSolarDateLabel?: string;
+  daysUntil?: number;
 }
 
 export interface YearlyCalendarMonthGroup {
@@ -918,9 +1244,20 @@ export interface YearlyCalendarMonthGroup {
   entries: YearlyCalendarEntry[];
 }
 
-function parseDayMonth(raw?: string): { day: number; month: number } | null {
+export function parseDayMonth(raw?: string): { day: number; month: number } | null {
   if (!raw) return null;
-  const m = raw.match(/(\d{1,2})\s*[/-]\s*(\d{1,2})/);
+  const s = raw.trim();
+  // Check ISO YYYY-MM-DD / YYYY/MM/DD first so year digits are never mistaken for day/month
+  const iso = s.match(/^(\d{4})\s*[/-]\s*(\d{1,2})\s*[/-]\s*(\d{1,2})\b/);
+  if (iso) {
+    const month = Number(iso[2]);
+    const day = Number(iso[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { day, month };
+    }
+    return null;
+  }
+  const m = s.match(/(?:^|\s)(\d{1,2})\s*[/-]\s*(\d{1,2})(?:\s*[/-]\s*\d{2,4})?(?:\b|$)/);
   if (!m) return null;
   const day = Number(m[1]);
   const month = Number(m[2]);
@@ -928,12 +1265,93 @@ function parseDayMonth(raw?: string): { day: number; month: number } | null {
   return { day, month };
 }
 
+function daysInSolarMonth(year: number, month: number): number {
+  return new Date(year, month, 0).getDate();
+}
+
+function nextSolarOccurrence(
+  day: number,
+  month: number,
+  referenceDate: Date
+): {
+  solarDay: number;
+  solarMonth: number;
+  solarYear: number;
+  daysUntil: number;
+  solarFormatted: string;
+} {
+  const safeMonth = Math.min(12, Math.max(1, Math.round(month || 1)));
+  const safeDay = Math.min(31, Math.max(1, Math.round(day || 1)));
+  const refStart = new Date(
+    referenceDate.getFullYear(),
+    referenceDate.getMonth(),
+    referenceDate.getDate()
+  );
+
+  for (const candYear of [referenceDate.getFullYear(), referenceDate.getFullYear() + 1]) {
+    const clampedDay = Math.min(safeDay, daysInSolarMonth(candYear, safeMonth));
+    const cand = new Date(candYear, safeMonth - 1, clampedDay);
+    const diffDays = Math.round((cand.getTime() - refStart.getTime()) / 86400000);
+    if (diffDays >= 0) {
+      return {
+        solarDay: clampedDay,
+        solarMonth: safeMonth,
+        solarYear: candYear,
+        daysUntil: diffDays,
+        solarFormatted: formatSolarDateVn(clampedDay, safeMonth, candYear),
+      };
+    }
+  }
+
+  return {
+    solarDay: safeDay,
+    solarMonth: safeMonth,
+    solarYear: referenceDate.getFullYear(),
+    daysUntil: 0,
+    solarFormatted: formatSolarDateVn(safeDay, safeMonth, referenceDate.getFullYear()),
+  };
+}
+
+function enrichOccurrenceMeta(
+  entry: Omit<
+    YearlyCalendarEntry,
+    'lunarMonth' | 'lunarDay' | 'solarMonth' | 'solarDay' | 'nextSolarDateLabel' | 'daysUntil'
+  >,
+  referenceDate: Date
+): YearlyCalendarEntry {
+  if (entry.calendarType === 'lunar') {
+    const occ = nextLunarOccurrence(entry.day, entry.month, Boolean(entry.isLunarLeap), referenceDate);
+    return {
+      ...entry,
+      lunarMonth: entry.month,
+      lunarDay: entry.day,
+      solarMonth: occ?.solarMonth,
+      solarDay: occ?.solarDay,
+      nextSolarDateLabel: occ ? `${occ.solarFormatted} DL` : undefined,
+      daysUntil: occ?.daysUntil,
+    };
+  }
+  const occ = nextSolarOccurrence(entry.day, entry.month, referenceDate);
+  return {
+    ...entry,
+    solarMonth: occ.solarMonth,
+    solarDay: occ.solarDay,
+    nextSolarDateLabel: `${occ.solarFormatted} DL`,
+    daysUntil: occ.daysUntil,
+  };
+}
+
 /**
  * Builds the 12-month Yearly Clan Calendar matching the legacy GAS Timeline/Calendar hub:
  * merges explicit `ClanEvent` records + deceased member memorial dates (`NgayMat_Am`)
- * + living member solar birthdays (`NgaySinh` when full dd/mm/yyyy is recorded),
+ * + living member solar birthdays (`NgaySinh` when full dd/mm/yyyy or yyyy-mm-dd is recorded),
  * cleanly scoped by Nội tộc / Dâu-Rể / Cháu ngoại & Thông gia so distant external relatives
  * never clutter the clan calendar.
+ *
+ * Option 2A grouping:
+ * - In `'ALL'` or `'solar'` mode, lunar entries are converted to their upcoming Solar date so
+ *   all 12 groups align cleanly to real Solar months (while keeping the original ÂL label + DL date).
+ * - In `'lunar'` mode, groups align strictly to Lunar months 1..12.
  */
 export function buildYearlyCalendarMonths(
   events: ClanEvent[],
@@ -944,8 +1362,10 @@ export function buildYearlyCalendarMonths(
     calendarFilter?: 'ALL' | 'lunar' | 'solar';
     marriages?: Marriage[];
     kinshipScope?: TimelineKinshipScope;
+    referenceDate?: Date;
   }
 ): YearlyCalendarMonthGroup[] {
+  const referenceDate = options?.referenceDate ?? new Date();
   const activeMembers = members.filter((m) => !m.isDeleted);
   const allEntries: YearlyCalendarEntry[] = [];
   const memorialMemberIdsInEvents = new Set<string>();
@@ -981,24 +1401,29 @@ export function buildYearlyCalendarMonths(
       ? `${ev.lunarDate || `${ev.day}/${ev.month}`} ÂL${ev.isLunarLeap ? ' (Nhuận)' : ''}`
       : `${ev.solarDate || `${ev.day}/${ev.month}`} DL`;
 
-    allEntries.push({
-      id: `ev-${ev.id}`,
-      month: Math.max(1, Math.min(12, ev.month || 1)),
-      day: Math.max(1, Math.min(31, ev.day || 1)),
-      calendarType: isLunar ? 'lunar' : 'solar',
-      isLunarLeap: ev.isLunarLeap,
-      dateLabel,
-      kind: ev.category,
-      title: ev.title,
-      subtitle:
-        ev.description ||
-        (ev.category === 'CLAN_MEMORIAL' ? 'Giỗ chung dòng họ' : 'Sự kiện dòng họ'),
-      location: ev.location,
-      relatedMemberId: ev.relatedMemberId,
-      kinshipRole: relInfo?.role,
-      kinshipBadge: relInfo?.badgeLabel,
-      relationNote: relInfo?.relationNote,
-    });
+    allEntries.push(
+      enrichOccurrenceMeta(
+        {
+          id: `ev-${ev.id}`,
+          month: Math.max(1, Math.min(12, ev.month || 1)),
+          day: Math.max(1, Math.min(31, ev.day || 1)),
+          calendarType: isLunar ? 'lunar' : 'solar',
+          isLunarLeap: ev.isLunarLeap,
+          dateLabel,
+          kind: ev.category,
+          title: ev.title,
+          subtitle:
+            ev.description ||
+            (ev.category === 'CLAN_MEMORIAL' ? 'Giỗ chung dòng họ' : 'Sự kiện dòng họ'),
+          location: ev.location,
+          relatedMemberId: ev.relatedMemberId,
+          kinshipRole: relInfo?.role,
+          kinshipBadge: relInfo?.badgeLabel,
+          relationNote: relInfo?.relationNote,
+        },
+        referenceDate
+      )
+    );
   }
 
   for (const m of activeMembers) {
@@ -1018,51 +1443,62 @@ export function buildYearlyCalendarMonths(
     if (!m.isLiving && m.lunarMemorialDate && !memorialMemberIdsInEvents.has(m.id)) {
       const dm = parseDayMonth(m.lunarMemorialDate);
       if (dm) {
-        allEntries.push({
-          id: `mem-gio-${m.id}`,
-          month: dm.month,
-          day: dm.day,
-          calendarType: 'lunar',
-          isLunarLeap: Boolean(m.isLunarLeapDeath),
-          dateLabel: `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} ÂL${
-            m.isLunarLeapDeath ? ' (Nhuận)' : ''
-          }`,
-          kind: m.isClanMemorial ? 'CLAN_MEMORIAL' : 'MEMORIAL',
-          title: `${m.isClanMemorial ? 'Giỗ dòng họ' : 'Ngày giỗ'}: ${m.fullName}`,
-          subtitle: `${safeDoi}${branchSuffix}${deathYear ? ` · Mất năm ${deathYear}` : ''}`,
-          location: m.burialPlace ? m.burialPlace.split('|')[0].trim() : undefined,
-          relatedMemberId: m.id,
-          kinshipRole: role,
-          kinshipBadge: info?.badgeLabel,
-          relationNote: info?.relationNote,
-        });
+        allEntries.push(
+          enrichOccurrenceMeta(
+            {
+              id: `mem-gio-${m.id}`,
+              month: dm.month,
+              day: dm.day,
+              calendarType: 'lunar',
+              isLunarLeap: Boolean(m.isLunarLeapDeath),
+              dateLabel: `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} ÂL${
+                m.isLunarLeapDeath ? ' (Nhuận)' : ''
+              }`,
+              kind: m.isClanMemorial ? 'CLAN_MEMORIAL' : 'MEMORIAL',
+              title: `${m.isClanMemorial ? 'Giỗ dòng họ' : 'Ngày giỗ'}: ${m.fullName}`,
+              subtitle: `${safeDoi}${branchSuffix}${deathYear ? ` · Mất năm ${deathYear}` : ''}`,
+              location: m.burialPlace ? m.burialPlace.split('|')[0].trim() : undefined,
+              relatedMemberId: m.id,
+              kinshipRole: role,
+              kinshipBadge: info?.badgeLabel,
+              relationNote: info?.relationNote,
+            },
+            referenceDate
+          )
+        );
       }
     }
 
-    // Living members with full birth date (dd/mm/yyyy)
+    // Living members with full birth date (dd/mm/yyyy or yyyy-mm-dd)
     if (m.isLiving && m.birthDate) {
       const dm = parseDayMonth(m.birthDate);
       if (dm) {
-        allEntries.push({
-          id: `mem-bday-${m.id}`,
-          month: dm.month,
-          day: dm.day,
-          calendarType: 'solar',
-          dateLabel: `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} DL`,
-          kind: 'BIRTHDAY',
-          title: `Sinh nhật: ${m.fullName}`,
-          subtitle: `${safeDoi}${branchSuffix}${birthYear ? ` · Sinh ${birthYear}` : ''}`,
-          relatedMemberId: m.id,
-          kinshipRole: role,
-          kinshipBadge: info?.badgeLabel,
-          relationNote: info?.relationNote,
-        });
+        allEntries.push(
+          enrichOccurrenceMeta(
+            {
+              id: `mem-bday-${m.id}`,
+              month: dm.month,
+              day: dm.day,
+              calendarType: 'solar',
+              dateLabel: `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} DL`,
+              kind: 'BIRTHDAY',
+              title: `Sinh nhật: ${m.fullName}`,
+              subtitle: `${safeDoi}${branchSuffix}${birthYear ? ` · Sinh ${birthYear}` : ''}`,
+              relatedMemberId: m.id,
+              kinshipRole: role,
+              kinshipBadge: info?.badgeLabel,
+              relationNote: info?.relationNote,
+            },
+            referenceDate
+          )
+        );
       }
     }
   }
 
   const kindFilter = options?.kindFilter ?? 'ALL';
   const calendarFilter = options?.calendarFilter ?? 'ALL';
+  const groupByLunar = calendarFilter === 'lunar';
 
   const filtered = allEntries.filter((item) => {
     if (kindFilter !== 'ALL' && item.kind !== kindFilter) return false;
@@ -1073,15 +1509,20 @@ export function buildYearlyCalendarMonths(
   const groups: YearlyCalendarMonthGroup[] = [];
   for (let month = 1; month <= 12; month++) {
     const entries = filtered
-      .filter((e) => e.month === month)
+      .filter((e) => {
+        const effMonth = groupByLunar ? (e.lunarMonth ?? e.month) : (e.solarMonth ?? e.month);
+        return effMonth === month;
+      })
       .sort((a, b) => {
-        if (a.day !== b.day) return a.day - b.day;
+        const aDay = groupByLunar ? (a.lunarDay ?? a.day) : (a.solarDay ?? a.day);
+        const bDay = groupByLunar ? (b.lunarDay ?? b.day) : (b.solarDay ?? b.day);
+        if (aDay !== bDay) return aDay - bDay;
         if (a.calendarType !== b.calendarType) return a.calendarType === 'lunar' ? -1 : 1;
         return a.title.localeCompare(b.title, 'vi');
       });
     groups.push({
       month,
-      monthLabel: `Tháng ${month}`,
+      monthLabel: groupByLunar ? `Tháng ${month} Âm lịch` : `Tháng ${month}`,
       entries,
     });
   }

@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { Member } from '../types/genealogy';
+import { resolveR2MediaUrl, upgradeGoogleDriveImageUrl } from '../utils/phase3Tools';
+import { sanitizeExternalUrl } from '../utils/validation';
 
 interface MemberAvatarProps {
   member: Pick<Member, 'fullName' | 'gender' | 'isLiving' | 'photoUrl'>;
   size?: 'sm' | 'md' | 'lg' | 'fill';
   inverted?: boolean;
+  r2PublicBaseUrl?: string;
 }
 
 function getInitials(fullName: string): string {
@@ -18,12 +21,23 @@ export const MemberAvatar: React.FC<MemberAvatarProps> = ({
   member,
   size = 'md',
   inverted = false,
+  r2PublicBaseUrl,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
 
+  const resolvedPhotoUrl = useMemo(() => {
+    const resolved = resolveR2MediaUrl(member.photoUrl, r2PublicBaseUrl);
+    const safe = sanitizeExternalUrl(resolved, {
+      allowDataImage: true,
+      allowLocalAsset: true,
+    });
+    if (!safe) return '';
+    return upgradeGoogleDriveImageUrl(safe, size === 'fill' || size === 'lg' ? 640 : 320);
+  }, [member.photoUrl, r2PublicBaseUrl, size]);
+
   React.useEffect(() => {
     setImgFailed(false);
-  }, [member.photoUrl]);
+  }, [resolvedPhotoUrl]);
 
   const dims =
     size === 'sm'
@@ -42,10 +56,10 @@ export const MemberAvatar: React.FC<MemberAvatarProps> = ({
         ? 'bg-emerald-900/10 text-emerald-950 border-emerald-900/20'
         : 'bg-amber-900/10 text-amber-950 border-amber-900/20';
 
-  if (member.photoUrl && !imgFailed) {
+  if (resolvedPhotoUrl && !imgFailed) {
     return (
       <img
-        src={member.photoUrl}
+        src={resolvedPhotoUrl}
         alt={`Ảnh chân dung ${member.fullName}`}
         referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}

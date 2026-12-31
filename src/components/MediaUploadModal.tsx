@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -25,6 +25,7 @@ import type {
 } from '../types/genealogy';
 import { normalizeVietnamese } from '../utils/genealogy';
 import {
+  inspectLocalImageFile,
   isAvatarMediaItem,
   normalizeMediaLinkInput,
   processAndUploadMediaFile,
@@ -40,6 +41,7 @@ import {
   isDocumentMedia,
   isVideoMedia,
   parseVideoPlayback,
+  resolveR2MediaUrl,
 } from '../utils/phase3Tools';
 import { canViewMediaItem } from '../utils/rbacTools';
 import { sanitizeId } from '../utils/validation';
@@ -131,12 +133,38 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
   });
 
   // Helper search/status states
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingObjectUrl, setPendingObjectUrl] = useState<string | null>(null);
+  const [step2PreviewBroken, setStep2PreviewBroken] = useState(false);
   const [librarySearch, setLibrarySearch] = useState('');
   const [showPrivateOrAvatars, setShowPrivateOrAvatars] = useState(false);
   const [tagSearch, setTagSearch] = useState('');
   const [busy, setBusy] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const pendingObjectUrlRef = useRef<string | null>(null);
+  pendingObjectUrlRef.current = pendingObjectUrl;
+
+  const revokePendingFile = () => {
+    if (pendingObjectUrlRef.current) {
+      URL.revokeObjectURL(pendingObjectUrlRef.current);
+      pendingObjectUrlRef.current = null;
+    }
+    setPendingObjectUrl(null);
+    setPendingFile(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (pendingObjectUrlRef.current) {
+        URL.revokeObjectURL(pendingObjectUrlRef.current);
+        pendingObjectUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const r2PublicBaseUrl = storageConfig?.r2PublicBaseUrl;
 
   const effectiveRoleTier: UserRoleTier =
     roleTier ?? (canManage ? 'admin' : verifiedMemberId ? 'verified_member' : 'guest');
@@ -229,19 +257,25 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
     setBusy(true);
 
     try {
-      // Single file -> move cleanly to Step 2 so user adds Title, Caption, Visibility & Tags
+      // Single file -> inspect locally first & move cleanly to Step 2 (zero orphan R2 uploads on Cancel!)
       if (files.length === 1) {
         const file = files[0];
-        const res = await processAndUploadMediaFile(file, 'gallery', storageConfig);
-        setMediaUrl(res.url);
-        setMediaThumbUrl(res.thumbUrl || (res.mediaType === 'image' ? res.url : ''));
-        setMediaType(res.mediaType);
-        setMediaSource(res.source);
+        const info = await inspectLocalImageFile(file, Boolean(storageConfig?.uploadEndpointUrl));
+        revokePendingFile();
+        setPendingFile(file);
+        setPendingObjectUrl(info.objectUrl);
+        setMediaUrl(info.objectUrl);
+        setMediaThumbUrl(info.objectUrl);
+        setMediaType('image');
+        setMediaSource(storageConfig?.uploadEndpointUrl ? 'r2' : 'url');
+        setStep2PreviewBroken(false);
         if (!title.trim()) {
           const cleanName = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
           setTitle(cleanName || 'Ảnh kỷ niệm dòng họ');
         }
-        setStatusNote(res.note);
+        setStatusNote(
+          `Ảnh đã sẵn sàng (${info.width}×${info.height}px · ${info.sizeKB} KB). Sẽ tự động nén WebP sắc nét khi bạn nhấn Lưu vào Kho ảnh.`
+        );
         setStep(2);
         return;
       }
@@ -268,7 +302,9 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
             albumId: showAlbumField ? albumId || undefined : undefined,
             memberId: resolvedOwner,
             url: res.url,
-            thumbUrl: res.thumbUrl || (res.mediaType === 'image' ? res.url : undefined),
+            thumbUrl:
+              res.thumbUrl ||
+              (res.mediaType === 'image' && !res.url.startsWith('data:image/') ? res.url : undefined),
             title: cleanName,
             photoType: 'GiaDinh',
             mediaType: res.mediaType,
@@ -298,10 +334,12 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
   };
 
   const handlePickFromLibrary = (picked: MediaItem) => {
+    revokePendingFile();
     setMediaUrl(picked.url);
     setMediaThumbUrl(picked.thumbUrl || picked.url);
     setMediaType('image');
     setMediaSource(picked.source || 'url');
+    setStep2PreviewBroken(false);
     if (!title.trim()) setTitle(picked.title);
     if (!caption.trim() && picked.caption) setCaption(picked.caption);
     if (picked.yearTaken) setYearTaken(String(picked.yearTaken));
@@ -333,17 +371,22 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
     }
     const finalType: MediaType =
       desiredType === 'document' || normalized.mediaType === 'document' ? 'document' : 'video';
-    const finalSource = normalized.source || detectMediaSource(clean, finalType);
-    const playback = parseVideoPlayback({
-      url: clean,
-      mediaType: finalType,
-      source: finalSource,
-      thumbUrl: normalized.thumbUrl,
-    });
+    const finalSource = normalized.source || detectMediaSource(clean, finalType, r2PublicBaseUrl);
+    const playback = parseVideoPlayback(
+      {
+        url: clean,
+        mediaType: finalType,
+        source: finalSource,
+        thumbUrl: normalized.thumbUrl,
+      },
+      r2PublicBaseUrl
+    );
+    revokePendingFile();
     setMediaUrl(clean);
     setMediaThumbUrl(normalized.thumbUrl || playback.autoThumbUrl || '');
     setMediaType(finalType);
     setMediaSource(finalSource);
+    setStep2PreviewBroken(false);
     setErrorMsg(null);
     setStatusNote(
       finalType === 'document'
@@ -355,7 +398,7 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!mediaUrl.trim()) {
+    if (!pendingFile && !mediaUrl.trim()) {
       setErrorMsg('Chưa có ảnh hoặc tư liệu nào được chọn.');
       return;
     }
@@ -367,6 +410,28 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
     setBusy(true);
     setErrorMsg(null);
     try {
+      let finalUrl = mediaUrl.trim();
+      let finalThumb = mediaThumbUrl.trim();
+      let finalType = mediaType;
+      let finalSource = mediaSource;
+      let savedNoteSuffix = '';
+
+      if (pendingFile) {
+        setStatusNote('Đang nén HD WebP & tải lên máy chủ lưu trữ...');
+        const uploaded = await processAndUploadMediaFile(pendingFile, 'gallery', storageConfig);
+        finalUrl = uploaded.url;
+        finalThumb =
+          uploaded.thumbUrl ||
+          (uploaded.mediaType === 'image' && !uploaded.url.startsWith('data:image/')
+            ? uploaded.url
+            : '');
+        finalType = uploaded.mediaType;
+        finalSource = uploaded.source;
+        if (uploaded.fallbackUsed) {
+          savedNoteSuffix = ' (tự chuyển WebP gọn vì link công khai R2 chưa sẵn sàng)';
+        }
+      }
+
       const resolvedOwner =
         ownerMemberId ||
         editingItem?.memberId ||
@@ -379,19 +444,21 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
       const next: MediaItem = {
         id: editingItem
           ? editingItem.id
-          : sanitizeId(`${mediaType === 'document' ? 'DOC' : 'ANH'}_${Date.now().toString(36)}`),
+          : sanitizeId(`${finalType === 'document' ? 'DOC' : 'ANH'}_${Date.now().toString(36)}`),
         albumId: showAlbumField ? albumId || undefined : editingItem?.albumId,
         memberId: resolvedOwner,
-        url: mediaUrl.trim(),
-        thumbUrl: mediaThumbUrl.trim() || (mediaType === 'image' ? mediaUrl.trim() : undefined),
+        url: finalUrl,
+        thumbUrl:
+          finalThumb ||
+          (finalType === 'image' && !finalUrl.startsWith('data:image/') ? finalUrl : undefined),
         title: title.trim(),
         caption: caption.trim() || undefined,
-        photoType: mediaType === 'document' ? 'TuLieu' : photoType || 'GiaDinh',
-        mediaType,
-        docCategory: mediaType === 'document' ? docCategory : undefined,
-        fileFormat: mediaType === 'document' ? detectDocumentFormat(mediaUrl.trim()) : undefined,
-        source: mediaSource,
-        duration: mediaType === 'video' ? formatVideoDuration(duration) || undefined : undefined,
+        photoType: finalType === 'document' ? 'TuLieu' : photoType || 'GiaDinh',
+        mediaType: finalType,
+        docCategory: finalType === 'document' ? docCategory : undefined,
+        fileFormat: finalType === 'document' ? detectDocumentFormat(finalUrl) : undefined,
+        source: finalSource,
+        duration: finalType === 'video' ? formatVideoDuration(duration) || undefined : undefined,
         yearTaken: yearTaken ? Number(yearTaken) : undefined,
         order: editingItem ? editingItem.order : allMedia.length + 1,
         taggedMemberIds: resolvedTags,
@@ -399,10 +466,11 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
         visibility,
       };
       await onSaveMedia(next);
+      revokePendingFile();
       onSavedFeedback?.(
         isEditing
           ? `Đã cập nhật tư liệu "${next.title}".`
-          : `Đã lưu "${next.title}" vào kho ảnh thành công.`
+          : `Đã lưu "${next.title}" vào kho ảnh thành công${savedNoteSuffix}.`
       );
       onClose();
     } catch (err) {
@@ -607,7 +675,9 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                   ) : (
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[360px] overflow-y-auto pr-1">
                       {libraryImages.map((item) => {
-                        const thumb = getMediaThumbnailUrl(item) || item.url;
+                        const thumb =
+                          getMediaThumbnailUrl(item, r2PublicBaseUrl) ||
+                          resolveR2MediaUrl(item.url, r2PublicBaseUrl);
                         const isPriv = item.visibility === 'private';
                         return (
                           <button
@@ -621,6 +691,7 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                                 src={thumb}
                                 alt={item.title}
                                 loading="lazy"
+                                referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                               />
                               {isPriv && (
@@ -714,12 +785,18 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                     <div className="w-16 h-12 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-900 shrink-0">
                       <FileText className="w-6 h-6" aria-hidden="true" />
                     </div>
-                  ) : mediaThumbUrl || (mediaType === 'image' && mediaUrl) ? (
+                  ) : (mediaThumbUrl || (mediaType === 'image' && mediaUrl)) && !step2PreviewBroken ? (
                     <img
-                      src={mediaThumbUrl || mediaUrl}
+                      src={resolveR2MediaUrl(mediaThumbUrl || mediaUrl, r2PublicBaseUrl)}
                       alt="Xem trước tư liệu"
+                      referrerPolicy="no-referrer"
+                      onError={() => setStep2PreviewBroken(true)}
                       className="w-16 h-12 rounded-lg object-cover border border-[#D8D1C4] bg-stone-100 shrink-0"
                     />
+                  ) : mediaType === 'image' ? (
+                    <div className="w-16 h-12 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
+                      <ImageIcon className="w-5 h-5" aria-hidden="true" />
+                    </div>
                   ) : (
                     <div className="w-16 h-12 rounded-lg bg-stone-900 text-amber-300 flex items-center justify-center shrink-0">
                       <Film className="w-5 h-5" aria-hidden="true" />
@@ -731,16 +808,27 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                         ? 'Tài liệu lưu trữ'
                         : mediaType === 'video'
                           ? 'Video dòng họ'
-                          : 'Ảnh đã sẵn sàng'}
+                          : step2PreviewBroken
+                            ? 'Ảnh xem trước chưa tải được'
+                            : 'Ảnh đã sẵn sàng'}
                     </p>
                     <p className="text-[11px] text-stone-500 truncate">
-                      {isEditing ? `Mã: ${editingItem?.id}` : 'Hoàn tất tiêu đề & quyền xem bên dưới'}
+                      {isEditing
+                        ? `Mã: ${editingItem?.id}`
+                        : step2PreviewBroken
+                          ? 'Hãy bấm "Đổi tệp khác" nếu ảnh bị lỗi hiển thị'
+                          : 'Hoàn tất tiêu đề & quyền xem bên dưới'}
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setStep(1)}
+                  disabled={busy}
+                  onClick={() => {
+                    revokePendingFile();
+                    setStep2PreviewBroken(false);
+                    setStep(1);
+                  }}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer shrink-0"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />

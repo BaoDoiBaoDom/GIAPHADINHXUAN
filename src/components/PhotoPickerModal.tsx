@@ -14,9 +14,11 @@ import {
   getMediaThumbnailUrl,
   isDocumentMedia,
   isVideoMedia,
+  resolveR2MediaUrl,
 } from '../utils/phase3Tools';
 import { canViewMediaItem } from '../utils/rbacTools';
 import {
+  inspectLocalImageFile,
   isAvatarMediaItem,
   processAndUploadMediaFile,
   sanitizeImageOrMediaUrl,
@@ -70,9 +72,11 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
   const [tab, setTab] = useState<PickerTab>(initialTab);
   const [selectedUrl, setSelectedUrl] = useState('');
   const [selectedMediaId, setSelectedMediaId] = useState<string | undefined>(undefined);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingObjectUrl, setPendingObjectUrl] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [alsoAddToGallery, setAlsoAddToGallery] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
@@ -84,21 +88,50 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
   const [previewBroken, setPreviewBroken] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const allMediaRef = useRef<MediaItem[]>(allMedia);
+  allMediaRef.current = allMedia;
+
+  const pendingObjectUrlRef = useRef<string | null>(null);
+  pendingObjectUrlRef.current = pendingObjectUrl;
+
+  const revokePendingPreview = () => {
+    if (pendingObjectUrlRef.current) {
+      URL.revokeObjectURL(pendingObjectUrlRef.current);
+      pendingObjectUrlRef.current = null;
+    }
+    setPendingObjectUrl(null);
+    setPendingFile(null);
+  };
 
   useEffect(() => {
-    if (!open) return;
+    return () => {
+      if (pendingObjectUrlRef.current) {
+        URL.revokeObjectURL(pendingObjectUrlRef.current);
+        pendingObjectUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const r2PublicBaseUrl = storageConfig?.r2PublicBaseUrl;
+
+  useEffect(() => {
+    if (!open) {
+      revokePendingPreview();
+      return;
+    }
+    revokePendingPreview();
     setTab(initialTab);
-    setSelectedUrl(currentUrl ?? '');
+    setSelectedUrl(resolveR2MediaUrl(currentUrl, r2PublicBaseUrl) || currentUrl || '');
     setSelectedMediaId(undefined);
     setStatusNote(null);
     setErrorMsg(null);
-    setUploading(false);
+    setInspecting(false);
     setSaving(false);
     setPreviewBroken(false);
     setLibrarySearch('');
     const hasMemberPhotos = Boolean(
       memberId &&
-        allMedia.some(
+        allMediaRef.current.some(
           (m) =>
             !m.isDeleted &&
             !isVideoMedia(m) &&
@@ -107,7 +140,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
         )
     );
     setLibraryScope(hasMemberPhotos ? 'member' : 'all');
-  }, [open, initialTab, currentUrl, memberId, allMedia]);
+  }, [open, initialTab, currentUrl, memberId, r2PublicBaseUrl]);
 
   useEffect(() => {
     if (!open) return;
@@ -121,11 +154,15 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
   const effectiveRoleTier: UserRoleTier =
     roleTier ?? (canManage ? 'admin' : verifiedMemberId ? 'verified_member' : 'guest');
 
+  const effectiveCanSaveToGallery =
+    canSaveToGallery &&
+    (canManage || !memberId || Boolean(verifiedMemberId && memberId === verifiedMemberId));
+
   const { libraryImages, hiddenPrivateCount } = useMemo(() => {
     const q = librarySearch.trim().toLowerCase();
     const base = allMedia.filter((item) => {
       if (item.isDeleted || isVideoMedia(item) || isDocumentMedia(item)) return false;
-      if (!getMediaThumbnailUrl(item)) return false;
+      if (!getMediaThumbnailUrl(item, r2PublicBaseUrl)) return false;
       if (
         !canViewMediaItem({
           visibility: item.visibility,
@@ -182,6 +219,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
     albums,
     showPrivateInAll,
     canManage,
+    r2PublicBaseUrl,
   ]);
 
   if (!open) return null;
@@ -195,43 +233,65 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
         : 'Chọn hoặc Tải ảnh minh họa';
   const specHint =
     target === 'avatar'
-      ? 'Khuyến nghị ảnh chân dung vuông (tự động nén gọn ≤ 420×420px WebP)'
-      : 'Khuyến nghị ảnh ngang rõ nét (tự động nén gọn ≤ 1280×720px WebP)';
+      ? 'Khuyến nghị ảnh chân dung vuông (tự động nén WebP sắc nét ≤ 720×720px)'
+      : 'Khuyến nghị ảnh ngang rõ nét (tự động nén WebP sắc nét ≤ 2048px)';
 
   const handleFilePicked = async (file: File | null | undefined) => {
     if (!file) return;
     setErrorMsg(null);
     setStatusNote(null);
     setPreviewBroken(false);
-    setUploading(true);
+    setInspecting(true);
     try {
-      const uploadMode = target === 'avatar' ? 'avatar' : 'cover';
-      const result = await processAndUploadMediaFile(file, uploadMode, storageConfig);
-      setSelectedUrl(result.url);
+      const info = await inspectLocalImageFile(file, Boolean(storageConfig?.uploadEndpointUrl));
+      revokePendingPreview();
+      setPendingFile(file);
+      setPendingObjectUrl(info.objectUrl);
+      setSelectedUrl(info.objectUrl);
       setSelectedMediaId(undefined);
-      setStatusNote(result.note);
+      setStatusNote(
+        `Ảnh đã sẵn sàng (${info.width}×${info.height}px · ${info.sizeKB} KB). Nhấn "${
+          isAvatar ? 'Cập nhật Ảnh đại diện' : target === 'cover' ? 'Áp dụng Ảnh này' : 'Chèn ảnh này'
+        }" để tự động nén WebP & lưu.`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Không thể xử lý tệp ảnh đã chọn.');
     } finally {
-      setUploading(false);
+      setInspecting(false);
     }
   };
 
   const handleConfirmSave = async () => {
-    const safe = sanitizeImageOrMediaUrl(selectedUrl, {
-      allowDataImage: true,
-      allowR2: true,
-      allowLocalAsset: true,
-    });
-    if (!safe) {
-      setErrorMsg('Vui lòng tải ảnh từ thiết bị hoặc chọn một ảnh từ Kho ảnh dòng họ trước khi lưu.');
-      return;
-    }
     setSaving(true);
     setErrorMsg(null);
     try {
-      const shouldCopyToGallery = tab === 'upload' && canSaveToGallery && alsoAddToGallery;
-      await onSelectUrl(safe, shouldCopyToGallery, selectedMediaId);
+      let finalUrl = '';
+      if (pendingFile) {
+        const uploadMode = target === 'avatar' ? 'avatar' : 'cover';
+        setStatusNote('Đang nén WebP sắc nét và tải lên máy chủ lưu trữ...');
+        const uploaded = await processAndUploadMediaFile(pendingFile, uploadMode, storageConfig);
+        finalUrl = uploaded.url;
+        if (uploaded.fallbackUsed) {
+          setStatusNote(uploaded.note);
+        }
+      } else {
+        const resolved = resolveR2MediaUrl(selectedUrl, r2PublicBaseUrl);
+        finalUrl = sanitizeImageOrMediaUrl(resolved, {
+          allowDataImage: true,
+          allowR2: true,
+          allowLocalAsset: true,
+        });
+      }
+
+      if (!finalUrl) {
+        setErrorMsg('Vui lòng tải ảnh từ thiết bị hoặc chọn một ảnh từ Kho ảnh dòng họ trước khi lưu.');
+        return;
+      }
+
+      const shouldCopyToGallery =
+        tab === 'upload' && Boolean(pendingFile) && effectiveCanSaveToGallery && alsoAddToGallery;
+      await onSelectUrl(finalUrl, shouldCopyToGallery, selectedMediaId);
+      revokePendingPreview();
       onClose();
     } catch (err) {
       setErrorMsg(
@@ -252,7 +312,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
       data-testid="photo-picker-modal"
       className="fixed inset-0 z-[70] flex items-center justify-center bg-stone-950/60 backdrop-blur-[2px] p-3 sm:p-5"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
       <div className="bg-[#FAF8F4] border border-[#DFD8CA] rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
@@ -277,15 +337,16 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
             aria-label="Đóng hộp thoại chọn ảnh"
-            className="w-9 h-9 rounded-full flex items-center justify-center text-stone-500 hover:bg-stone-100 hover:text-stone-900 cursor-pointer shrink-0"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-stone-500 hover:bg-stone-100 hover:text-stone-900 disabled:opacity-40 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Source Tabs (Clean 2-tab: Upload from device OR Pick from Kho ảnh — NO raw URL clutter!) */}
+        {/* Source Tabs */}
         <div
           role="tablist"
           aria-label="Nguồn chọn ảnh"
@@ -333,7 +394,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
           {errorMsg && (
             <p
               role="alert"
-              className="text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5"
+              className="text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5 leading-relaxed"
             >
               {errorMsg}
             </p>
@@ -341,7 +402,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
           {statusNote && !errorMsg && (
             <p
               role="status"
-              className="text-xs font-medium text-emerald-950 bg-emerald-50 border border-emerald-900/20 rounded-xl px-3.5 py-2.5 flex items-center gap-1.5"
+              className="text-xs font-medium text-emerald-950 bg-emerald-50 border border-emerald-900/20 rounded-xl px-3.5 py-2.5 flex items-center gap-1.5 leading-relaxed"
             >
               <Sparkles className="w-3.5 h-3.5 text-emerald-800 shrink-0" aria-hidden="true" />
               <span>{statusNote}</span>
@@ -385,28 +446,28 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
                   <Upload className="w-5 h-5" aria-hidden="true" />
                 </div>
                 <p className="text-sm font-semibold text-stone-900">
-                  {uploading
-                    ? 'Đang nén và tối ưu hình ảnh...'
+                  {inspecting
+                    ? 'Đang kiểm tra tệp ảnh...'
                     : 'Kéo thả hoặc chọn ảnh từ Máy tính, Thư viện điện thoại'}
                 </p>
                 <p className="text-xs text-stone-500 mt-1">
                   Hỗ trợ JPG, PNG, WebP (tối đa 15 MB).{' '}
                   {storageConfig?.uploadEndpointUrl
-                    ? 'Tự động tải lên máy chủ lưu trữ dòng họ.'
+                    ? 'Tự động nén WebP sắc nét và tải lên máy chủ lưu trữ dòng họ khi bấm lưu.'
                     : 'Ảnh tự động tối ưu dung lượng siêu nhẹ để tải nhanh trên mọi thiết bị.'}
                 </p>
                 <button
                   type="button"
-                  disabled={uploading}
+                  disabled={inspecting || saving}
                   onClick={() => fileInputRef.current?.click()}
                   className="mt-4 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-900 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer min-h-[42px]"
                 >
                   <Camera className="w-4 h-4" aria-hidden="true" />
-                  <span>{uploading ? 'Đang xử lý...' : 'Chọn tệp ảnh từ thiết bị'}</span>
+                  <span>{inspecting ? 'Đang kiểm tra...' : 'Chọn tệp ảnh từ thiết bị'}</span>
                 </button>
               </div>
 
-              {canSaveToGallery && (
+              {effectiveCanSaveToGallery && (
                 <label className="flex items-center gap-2 text-xs text-stone-700 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -494,23 +555,26 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[300px] overflow-y-auto pr-1">
                   {libraryImages.map((item) => {
-                    const thumb = getMediaThumbnailUrl(item) ?? '';
-                    const fullUrl = sanitizeImageOrMediaUrl(item.url, {
+                    const thumb = getMediaThumbnailUrl(item, r2PublicBaseUrl) ?? '';
+                    const resolvedUrl = resolveR2MediaUrl(item.url, r2PublicBaseUrl);
+                    const fullUrl = sanitizeImageOrMediaUrl(resolvedUrl, {
                       allowDataImage: true,
                       allowR2: true,
                       allowLocalAsset: true,
                     });
                     const targetUrl = fullUrl || thumb;
-                    const active = selectedUrl === targetUrl;
+                    const active = !pendingFile && selectedUrl === targetUrl;
                     return (
                       <button
                         key={item.id}
                         type="button"
                         onClick={() => {
                           if (!targetUrl) return;
+                          revokePendingPreview();
                           setSelectedUrl(targetUrl);
                           setSelectedMediaId(item.id);
                           setPreviewBroken(false);
+                          setErrorMsg(null);
                           setStatusNote(`Đã chọn ảnh "${item.title}" từ Kho ảnh.`);
                         }}
                         className={`group relative rounded-xl overflow-hidden border-2 text-left transition-all cursor-pointer bg-white ${
@@ -524,6 +588,7 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
                             src={thumb || undefined}
                             alt={item.title}
                             loading="lazy"
+                            referrerPolicy="no-referrer"
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                           />
                           {item.visibility === 'private' && (
@@ -560,10 +625,13 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
                 </span>
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => {
+                    revokePendingPreview();
                     setSelectedUrl('');
                     setSelectedMediaId(undefined);
                     setStatusNote(null);
+                    setPreviewBroken(false);
                   }}
                   className="text-stone-500 hover:text-rose-700 text-[11px] cursor-pointer"
                 >
@@ -572,20 +640,22 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
               </div>
               <div className="flex items-center justify-center bg-[#FAF8F4] rounded-xl p-3 border border-[#EFECE4]">
                 {previewBroken ? (
-                  <p className="text-xs text-rose-700 py-4">
-                    Không tải được ảnh xem trước. Hãy chọn ảnh khác từ thiết bị hoặc Kho ảnh.
+                  <p className="text-xs text-rose-700 py-4 text-center leading-relaxed max-w-md">
+                    Không tải được ảnh xem trước từ liên kết đã chọn (link R2/Drive có thể chưa mở quyền xem công khai). Hãy chọn ảnh khác từ thiết bị hoặc Kho ảnh.
                   </p>
                 ) : isAvatar ? (
                   <img
                     src={selectedUrl}
                     alt="Xem trước ảnh đại diện"
+                    referrerPolicy="no-referrer"
                     onError={() => setPreviewBroken(true)}
-                    className="w-28 h-28 rounded-full object-cover ring-4 ring-white shadow-md"
+                    className="w-28 h-28 rounded-full object-cover object-top ring-4 ring-white shadow-md"
                   />
                 ) : (
                   <img
                     src={selectedUrl}
                     alt="Xem trước ảnh"
+                    referrerPolicy="no-referrer"
                     onError={() => setPreviewBroken(true)}
                     className="w-full h-40 rounded-lg object-cover shadow-xs"
                   />
@@ -599,14 +669,15 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
         <div className="px-5 py-3.5 bg-white border-t border-[#E6E1D6] flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
-            className="px-4 py-2 rounded-xl border border-[#D8D1C4] bg-white text-xs sm:text-sm font-medium text-stone-700 hover:bg-stone-50 min-h-[40px] cursor-pointer"
+            className="px-4 py-2 rounded-xl border border-[#D8D1C4] bg-white text-xs sm:text-sm font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50 min-h-[40px] cursor-pointer"
           >
             Hủy
           </button>
           <button
             type="button"
-            disabled={!selectedUrl || uploading || saving || previewBroken}
+            disabled={(!selectedUrl && !pendingFile) || inspecting || saving || previewBroken}
             onClick={() => void handleConfirmSave()}
             data-testid="photo-picker-confirm"
             className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-emerald-900 text-white text-xs sm:text-sm font-semibold hover:bg-emerald-800 disabled:opacity-50 min-h-[40px] cursor-pointer"
@@ -614,7 +685,9 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
             <Check className="w-4 h-4" aria-hidden="true" />
             <span>
               {saving
-                ? 'Đang lưu...'
+                ? pendingFile
+                  ? 'Đang nén & tải lên...'
+                  : 'Đang lưu...'
                 : isAvatar
                   ? 'Cập nhật Ảnh đại diện'
                   : target === 'cover'
