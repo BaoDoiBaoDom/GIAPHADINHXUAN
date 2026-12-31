@@ -411,6 +411,12 @@ describe('Media Deduplication & Canonical Fingerprinting (GAS Parity)', () => {
     );
     assert.ok(sameOriginWarn && sameOriginWarn.includes('HienThiR2Url'));
 
+    const privateS3Warn = detectR2ConfigMismatch(
+      'https://f750886d7bcb6d05a106431873bc1f56.r2.cloudflarestorage.com/',
+      'https://my-worker.user.workers.dev'
+    );
+    assert.ok(privateS3Warn && privateS3Warn.includes('r2.cloudflarestorage.com'));
+
     const validConfigWarn = detectR2ConfigMismatch(
       'https://pub-12345.r2.dev',
       'https://my-worker.user.workers.dev'
@@ -423,5 +429,6 @@ describe('Media Deduplication & Canonical Fingerprinting (GAS Parity)', () => {
     assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /RSASSA-PKCS1-v1_5/);
     assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /request\.method === 'DELETE'/);
     assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /\/file\//);
+    assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /\.r2\.cloudflarestorage\.com/);
   });
 });

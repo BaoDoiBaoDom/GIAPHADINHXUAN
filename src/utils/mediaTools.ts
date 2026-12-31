@@ -328,7 +328,8 @@ export default {
     if (rawBase) {
       try {
         const baseParsed = new URL(rawBase);
-        if (baseParsed.origin !== reqUrl.origin) {
+        const isPrivateS3Endpoint = baseParsed.hostname.toLowerCase().endsWith('.r2.cloudflarestorage.com');
+        if (baseParsed.origin !== reqUrl.origin && !isPrivateS3Endpoint) {
           url = \`\${rawBase}/\${key}\`;
         }
       } catch {
@@ -696,18 +697,25 @@ export function detectR2ConfigMismatch(
 ): string | null {
   const cleanBase = sanitizeExternalUrl(r2PublicBaseUrl || '').replace(/\/+$/, '');
   const cleanEp = sanitizeExternalUrl(uploadEndpointUrl || '').replace(/\/+$/, '');
+  if (cleanBase) {
+    try {
+      const baseUrl = new URL(cleanBase);
+      if (baseUrl.hostname.toLowerCase().endsWith('.r2.cloudflarestorage.com')) {
+        return 'SAI ĐỊA CHỈ R2: Đuôi ".r2.cloudflarestorage.com" là cổng S3 API nội bộ (riêng tư), trình duyệt KHÔNG xem ảnh được nên sẽ báo lỗi xem trước! Hãy đổi thành tên miền công khai dạng "https://pub-xxxx.r2.dev" (bật trong R2 Bucket → Settings → Public Development URL) HOẶC dùng "https://<worker>.workers.dev/file" (sau khi dán mã Worker v2.0).';
+      }
+      if (cleanEp) {
+        const epUrl = new URL(cleanEp);
+        if (baseUrl.origin === epUrl.origin && !/\/file$/i.test(baseUrl.pathname)) {
+          return 'HienThiR2Url đang trùng gốc với MediaUploadEndpoint (Worker v1 trả JSON thống kê thay vì file ảnh). Hãy điền tên miền pub-xxxx.r2.dev hoặc dùng https://<worker>.workers.dev/file với Worker v2.0!';
+        }
+      }
+    } catch {
+      // Ignore malformed URL already handled elsewhere
+    }
+  }
   if (!cleanEp) return null;
   if (!cleanBase) {
     return 'Chưa điền tên miền công khai HienThiR2Url — Worker v2.0 sẽ tự phát ảnh qua /file/, nhưng nếu đang dùng Worker v1.0 ảnh sẽ không xem trước được.';
-  }
-  try {
-    const baseUrl = new URL(cleanBase);
-    const epUrl = new URL(cleanEp);
-    if (baseUrl.origin === epUrl.origin && !/\/file$/i.test(baseUrl.pathname)) {
-      return 'HienThiR2Url đang trùng gốc với MediaUploadEndpoint (Worker v1 trả JSON thống kê thay vì file ảnh). Hãy điền tên miền pub-xxxx.r2.dev hoặc cập nhật Worker lên bản v2.0!';
-    }
-  } catch {
-    // Ignore malformed URL already handled elsewhere
   }
   return null;
 }
