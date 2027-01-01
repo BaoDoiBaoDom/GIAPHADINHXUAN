@@ -777,6 +777,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     );
     return {
       subjectId: editingMember?.id,
+      subjectFullName: fullName.trim() || editingMember?.fullName,
+      subjectSurnameOverride: surnameOverride.trim() || editingMember?.surnameOverride,
       subjectGender: gender,
       subjectGeneration: Number(generationOverride || generation) || undefined,
       subjectBirthYear: effectiveBirthYear,
@@ -788,6 +790,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     };
   }, [
     editingMember,
+    fullName,
+    surnameOverride,
     gender,
     generationOverride,
     generation,

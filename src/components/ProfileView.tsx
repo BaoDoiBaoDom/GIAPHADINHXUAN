@@ -1051,6 +1051,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const baseProfileRelationContext = useMemo(
     () => ({
       subjectId: member.id,
+      subjectFullName: member.fullName,
+      subjectSurnameOverride: member.surnameOverride,
       subjectGender: member.gender,
       subjectGeneration: member.generation,
       subjectBirthYear: member.birthYear,
@@ -1083,6 +1085,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           })
         : {},
     [pickSpouseId, members, marriages, baseProfileRelationContext]
+  );
+
+  const pickSiblingWarning = useMemo(
+    () =>
+      pickSiblingId
+        ? inspectLinkCandidateWarning(pickSiblingId, members, marriages, {
+            ...baseProfileRelationContext,
+            role: 'sibling',
+          })
+        : {},
+    [pickSiblingId, members, marriages, baseProfileRelationContext]
   );
 
   const pickSiblingSyncPreview = useMemo(() => {
@@ -3058,7 +3071,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           {/* Right Column: Integrated Family Relationships Workbench (GAS Parity: Link / Unlink / Add inline!) */}
           <div id="profile-sec-family" className="scroll-mt-20 lg:col-span-7 space-y-4 min-w-0">
-            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-4 sm:p-5 space-y-5 min-w-0 overflow-hidden">
+            <section className="bg-white border border-[#E6E1D6] rounded-2xl p-4 sm:p-5 space-y-5 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-3">
                 <div>
                   <h2 className="font-serif text-lg font-semibold text-stone-900">
@@ -3774,12 +3787,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         ...baseProfileRelationContext,
                         role: 'sibling',
                       }}
+                      quickCreateLabel={onCreateRelative ? 'Thêm mới Anh/Chị/Em' : undefined}
+                      onQuickCreateClick={
+                        onCreateRelative
+                          ? () => {
+                              setShowLinkSiblingBox(false);
+                              onCreateRelative(member, 'sibling');
+                            }
+                          : undefined
+                      }
                       emptyHint={
                         !member.fatherId && !member.motherId
-                          ? 'Chưa tìm thấy anh/chị/em cùng đời đã có Cha/Mẹ. Hãy gắn Cha hoặc Mẹ trước nếu muốn ghép hồ sơ mồ côi.'
-                          : 'Không có hồ sơ mồ côi / chưa gắn Cha Mẹ nào phù hợp để ghép anh/chị/em.'
+                          ? 'Chưa tìm thấy anh/chị/em cùng họ cùng đời đã có Cha/Mẹ. Hãy gắn Cha hoặc Mẹ trước nếu muốn ghép hồ sơ mồ côi.'
+                          : 'Không có hồ sơ mồ côi cùng họ nào chưa gắn Cha Mẹ để ghép anh/chị/em.'
                       }
                     />
+                    {pickSiblingWarning.warning && (
+                      <p className="rounded-lg border border-amber-700/35 bg-amber-50 px-2.5 py-1.5 text-[11.5px] text-amber-950">
+                        {pickSiblingWarning.warning}
+                      </p>
+                    )}
                     {pickSiblingSyncPreview && (
                       <p className="rounded-lg border border-emerald-900/20 bg-emerald-50/70 px-2.5 py-1.5 text-[11.5px] text-emerald-950">
                         {pickSiblingSyncPreview}
@@ -3945,9 +3972,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         ...baseProfileRelationContext,
                         role: 'child',
                       }}
-                      emptyHint={`Không còn hồ sơ chưa gắn ${member.gender === 'female' ? 'Mẹ' : 'Cha'} nào trong thế hệ phù hợp.`}
+                      quickCreateLabel={onCreateRelative ? 'Thêm mới Con' : undefined}
+                      onQuickCreateClick={
+                        onCreateRelative
+                          ? () => {
+                              setShowLinkChildBox(false);
+                              onCreateRelative(member, 'child');
+                            }
+                          : undefined
+                      }
+                      emptyHint={`Không có hồ sơ con của vợ/chồng hoặc hồ sơ mồ côi chưa gắn ${member.gender === 'female' ? 'Mẹ' : 'Cha'} nào phù hợp.`}
                     />
-                    {pickChildWarning.wouldReplaceParent && (
+                    {pickChildWarning.wouldReplaceParent ? (
                       <label className="flex items-start gap-2 rounded-lg border border-amber-700/35 bg-amber-50 px-2.5 py-2 text-amber-950 cursor-pointer">
                         <input
                           type="checkbox"
@@ -3960,7 +3996,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           <strong>Tôi xác nhận muốn thay thế.</strong>
                         </span>
                       </label>
-                    )}
+                    ) : pickChildWarning.warning ? (
+                      <p className="rounded-lg border border-amber-700/35 bg-amber-50 px-2.5 py-1.5 text-[11.5px] text-amber-950">
+                        {pickChildWarning.warning}
+                      </p>
+                    ) : null}
                     {memberSingleSpouseForChild && (
                       <label className="flex items-center gap-2 rounded-lg border border-emerald-900/20 bg-emerald-50/70 px-2.5 py-2 text-emerald-950 cursor-pointer">
                         <input
@@ -5656,6 +5696,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         relationContext={{
                           role: 'father',
                           subjectId: member.id,
+                          subjectFullName: draftFullName || member.fullName,
+                          subjectSurnameOverride: member.surnameOverride,
                           subjectGender: draftGender,
                           subjectGeneration: Number(draftGeneration) || member.generation,
                           subjectBirthYear:
@@ -5718,6 +5760,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         relationContext={{
                           role: 'mother',
                           subjectId: member.id,
+                          subjectFullName: draftFullName || member.fullName,
+                          subjectSurnameOverride: member.surnameOverride,
                           subjectGender: draftGender,
                           subjectGeneration: Number(draftGeneration) || member.generation,
                           subjectBirthYear:

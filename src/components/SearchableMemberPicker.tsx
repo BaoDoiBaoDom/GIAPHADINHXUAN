@@ -53,7 +53,9 @@ export const SearchableMemberPicker: React.FC<SearchableMemberPickerProps> = ({
   const [open, setOpen] = useState(false);
   const [scopeMode, setScopeMode] = useState<'smart' | 'extended'>('smart');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [openUpward, setOpenUpward] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const inputWrapRef = useRef<HTMLDivElement>(null);
 
   const activeById = useMemo(() => {
     const map = new Map<string, Member>();
@@ -138,13 +140,27 @@ export const SearchableMemberPicker: React.FC<SearchableMemberPickerProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    const updateDirection = () => {
+      const rect = inputWrapRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const spaceAbove = rect.top;
+      setOpenUpward(spaceBelow < 290 && spaceAbove > spaceBelow);
+    };
+    updateDirection();
     const handleOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    window.addEventListener('resize', updateDirection);
+    window.addEventListener('scroll', updateDirection, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('resize', updateDirection);
+      window.removeEventListener('scroll', updateDirection, true);
+    };
   }, [open]);
 
   const handleSelectMember = (memberId: string) => {
@@ -241,7 +257,7 @@ export const SearchableMemberPicker: React.FC<SearchableMemberPickerProps> = ({
         </div>
       ) : (
         <>
-          <div className="relative">
+          <div ref={inputWrapRef} className="relative">
             <Search
               className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
@@ -298,7 +314,11 @@ export const SearchableMemberPicker: React.FC<SearchableMemberPickerProps> = ({
       )}
 
       {open && !selectedMember && (
-        <div className="absolute z-40 left-0 right-0 mt-1 rounded-xl border border-[#D8D1C4] bg-white shadow-xl overflow-hidden">
+        <div
+          className={`absolute z-50 left-0 right-0 rounded-xl border border-[#D8D1C4] bg-white shadow-xl overflow-hidden ${
+            openUpward ? 'bottom-full mb-1.5' : 'top-full mt-1'
+          }`}
+        >
           {/* Smart Filter Header when relationContext is enabled */}
           {smartBundle && (
             <div className="px-3 py-2 bg-[#FAF8F4] border-b border-[#EAE4D7] space-y-1.5">
@@ -354,7 +374,7 @@ export const SearchableMemberPicker: React.FC<SearchableMemberPickerProps> = ({
               <div className="px-3 py-3.5 text-xs text-stone-600 space-y-2.5">
                 <p>
                   {smartBundle && scopeMode === 'smart' && smartBundle.extendedTotal > 0
-                    ? 'Không có hồ sơ nào trong nhóm gợi ý phù hợp nhất.'
+                    ? 'Không có hồ sơ mồ côi hoặc người thân nhánh gần nào phù hợp để gắn sẵn.'
                     : emptyHint}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
@@ -398,10 +418,10 @@ export const SearchableMemberPicker: React.FC<SearchableMemberPickerProps> = ({
 
                 const sectionHeadingText =
                   cand.tier === 1
-                    ? 'Gợi ý sát nhất (từ quan hệ hiện có)'
+                    ? 'Gợi ý sát nhất (từ quan hệ nhánh gần)'
                     : cand.tier === 2
-                      ? 'Hồ sơ phù hợp khác (thiếu liên kết / cùng thế hệ)'
-                      : 'Kết quả mở rộng (khác thế hệ hoặc đã có liên kết)';
+                      ? 'Hồ sơ mồ côi / nhánh rời phù hợp'
+                      : 'Kết quả mở rộng (nhánh xa, Dâu/Rể, khác họ hoặc đã gắn)';
 
                 return (
                   <React.Fragment key={m.id}>
