@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Download,
+  EyeOff,
   Globe,
   Image as ImageIcon,
   Lock,
@@ -17,10 +18,12 @@ import { downloadMediaFile } from '../utils/mediaTools';
 interface MediaCardActionMenuProps {
   item: MediaItem;
   canEdit: boolean;
+  isAvatar?: boolean;
   r2PublicBaseUrl?: string;
   onEdit?: (item: MediaItem) => void;
   onDelete?: (mediaId: string) => Promise<void> | void;
   onChangeVisibility?: (item: MediaItem, visibility: MediaVisibility) => Promise<void> | void;
+  onToggleAvatarType?: (item: MediaItem, markAsAvatar: boolean) => Promise<void> | void;
   onSetAsAvatar?: (item: MediaItem) => Promise<void> | void;
   onSetAsCover?: (item: MediaItem) => Promise<void> | void;
   onFeedback?: (msg: string) => void;
@@ -29,15 +32,18 @@ interface MediaCardActionMenuProps {
 export const MediaCardActionMenu: React.FC<MediaCardActionMenuProps> = ({
   item,
   canEdit,
+  isAvatar = false,
   r2PublicBaseUrl,
   onEdit,
   onDelete,
   onChangeVisibility,
+  onToggleAvatarType,
   onSetAsAvatar,
   onSetAsCover,
   onFeedback,
 }) => {
   const [open, setOpen] = useState(false);
+  const [openDown, setOpenDown] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -127,6 +133,22 @@ export const MediaCardActionMenu: React.FC<MediaCardActionMenuProps> = ({
     }
   };
 
+  const handleToggleAvatarType = async () => {
+    if (!onToggleAvatarType) return;
+    setBusyAction('avatar-type');
+    try {
+      await onToggleAvatarType(item, !isAvatar);
+      onFeedback?.(
+        !isAvatar
+          ? `Đã chuyển "${item.title}" vào nhóm Ảnh đại diện (ẩn khỏi Thư viện chung).`
+          : `Đã chuyển "${item.title}" về ảnh thường (Gia đình).`
+      );
+      setOpen(false);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   return (
     <div ref={rootRef} className="relative shrink-0 no-print">
       <button
@@ -136,6 +158,12 @@ export const MediaCardActionMenu: React.FC<MediaCardActionMenuProps> = ({
         aria-haspopup="menu"
         onClick={(e) => {
           e.stopPropagation();
+          if (!open && rootRef.current) {
+            const rect = rootRef.current.getBoundingClientRect();
+            const spaceAbove = rect.top;
+            const spaceBelow = window.innerHeight - rect.bottom;
+            setOpenDown(spaceAbove < 360 && spaceBelow > spaceAbove);
+          }
           setOpen((prev) => !prev);
           setConfirmDelete(false);
         }}
@@ -151,7 +179,9 @@ export const MediaCardActionMenu: React.FC<MediaCardActionMenuProps> = ({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 bottom-full mb-1.5 z-40 w-56 rounded-xl border border-[#D8D1C4] bg-white shadow-xl py-1.5 text-xs text-stone-800"
+          className={`absolute right-0 z-40 w-60 rounded-xl border border-[#D8D1C4] bg-white shadow-xl py-1.5 text-xs text-stone-800 ${
+            openDown ? 'top-full mt-1.5' : 'bottom-full mb-1.5'
+          }`}
         >
           {/* 1. Download (available to all viewers) */}
           <button
@@ -165,8 +195,8 @@ export const MediaCardActionMenu: React.FC<MediaCardActionMenuProps> = ({
             <span>{busyAction === 'download' ? 'Đang tải xuống...' : 'Tải ảnh / tư liệu về máy'}</span>
           </button>
 
-          {/* 2. Set as Avatar / Cover */}
-          {canEdit && usableAsProfileImage && (onSetAsAvatar || onSetAsCover) && (
+          {/* 2. Set as Avatar / Cover / Classify as Avatar */}
+          {canEdit && usableAsProfileImage && (onSetAsAvatar || onSetAsCover || onToggleAvatarType) && (
             <div className="my-1 border-t border-[#EFECE4] pt-1">
               {onSetAsAvatar && (
                 <button
@@ -190,6 +220,24 @@ export const MediaCardActionMenu: React.FC<MediaCardActionMenuProps> = ({
                 >
                   <ImageIcon className="w-3.5 h-3.5 text-amber-900 shrink-0" aria-hidden="true" />
                   <span>{busyAction === 'cover' ? 'Đang đặt...' : 'Đặt làm ảnh bìa hồ sơ'}</span>
+                </button>
+              )}
+              {onToggleAvatarType && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleToggleAvatarType()}
+                  className="w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-[#FAF8F4] text-stone-800 cursor-pointer disabled:opacity-50"
+                >
+                  <EyeOff className="w-3.5 h-3.5 text-rose-700 shrink-0" aria-hidden="true" />
+                  <span>
+                    {busyAction === 'avatar-type'
+                      ? 'Đang chuyển...'
+                      : isAvatar
+                        ? 'Đưa về ảnh thường (Gia đình)'
+                        : 'Chuyển vào nhóm Ảnh đại diện'}
+                  </span>
                 </button>
               )}
             </div>

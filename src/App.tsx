@@ -238,6 +238,7 @@ import {
 } from './utils/v54Tools';
 import { buildAlertsBundle, type AlertScope } from './utils/alerts';
 import {
+  canonicalUrlFingerprint,
   getMediaStorageConfig,
   planAlbumDeduplication,
   planMediaDeduplication,
@@ -2773,6 +2774,14 @@ export default function App() {
     }
   };
 
+  const mediaStorageConfig = useMemo(() => {
+    const base = getMediaStorageConfig(settings);
+    return {
+      ...base,
+      getAuthToken: user ? () => user.getIdToken() : undefined,
+    };
+  }, [settings, user]);
+
   const handleSetMemberPhoto = async (
     memberId: string,
     target: 'avatar' | 'familyCover',
@@ -2787,15 +2796,31 @@ export default function App() {
       version: (existing.version ?? 1) + 1,
     };
     await handleSelfUpdateProfile(updated);
-  };
 
-  const mediaStorageConfig = useMemo(() => {
-    const base = getMediaStorageConfig(settings);
-    return {
-      ...base,
-      getAuthToken: user ? () => user.getIdToken() : undefined,
-    };
-  }, [settings, user]);
+    // When setting an existing single-person portrait from the gallery as avatar,
+    // automatically classify it as DaiDien + private so it never lingers as an orphan in Global Gallery
+    if (target === 'avatar' && photoUrl) {
+      const targetFp = canonicalUrlFingerprint(photoUrl, mediaStorageConfig.r2PublicBaseUrl);
+      if (targetFp) {
+        const matchedItems = media.filter((it) => {
+          if (it.isDeleted) return false;
+          if ((it.taggedMemberIds?.length ?? 0) > 1) return false;
+          if (it.photoType === 'DaiDien' && it.visibility === 'private') return false;
+          const canUpdateThis =
+            canManage || Boolean(effectiveVerifiedMemberId && it.memberId === effectiveVerifiedMemberId);
+          if (!canUpdateThis) return false;
+          return canonicalUrlFingerprint(it.url, mediaStorageConfig.r2PublicBaseUrl) === targetFp;
+        });
+        for (const item of matchedItems) {
+          await handleSaveMedia({
+            ...item,
+            photoType: 'DaiDien',
+            visibility: 'private',
+          });
+        }
+      }
+    }
+  };
 
   const handleQuickChangePhoto = async (
     memberId: string,
@@ -2908,7 +2933,12 @@ export default function App() {
 
   const handlePrivatizeAvatars = async () => {
     if (!user || !canManage) return { privatizedMedia: 0, privatizedAlbums: 0 };
-    const plan = planPrivatizeAvatarMedia(media, activeMembers, albums);
+    const plan = planPrivatizeAvatarMedia(
+      media,
+      activeMembers,
+      albums,
+      mediaStorageConfig.r2PublicBaseUrl
+    );
     if (plan.changedItems.length === 0 && plan.avatarAlbumsToPrivatize.length === 0) {
       return { privatizedMedia: 0, privatizedAlbums: 0 };
     }

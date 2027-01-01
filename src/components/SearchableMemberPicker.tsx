@@ -64,25 +64,31 @@ export const SearchableMemberPicker: React.FC<SearchableMemberPickerProps> = ({
 
   return (
     <div ref={containerRef} className="space-y-1.5 relative">
-      <div className="flex items-center justify-between gap-2">
-        <label htmlFor={id} className="block text-xs font-medium text-stone-700">
-          {label}
-        </label>
-        {quickCreateLabel && onQuickCreateClick && (
-          <button
-            type="button"
-            onClick={onQuickCreateClick}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-              quickCreateActive
-                ? 'bg-emerald-900 text-white'
-                : 'text-emerald-900 bg-emerald-50 border border-emerald-900/20 hover:bg-emerald-100'
-            }`}
-          >
-            <Plus className="w-3 h-3" aria-hidden="true" />
-            <span>{quickCreateLabel}</span>
-          </button>
-        )}
-      </div>
+      {(label || (quickCreateLabel && onQuickCreateClick)) && (
+        <div className="flex items-center justify-between gap-2">
+          {label ? (
+            <label htmlFor={id} className="block text-xs font-medium text-stone-700">
+              {label}
+            </label>
+          ) : (
+            <span />
+          )}
+          {quickCreateLabel && onQuickCreateClick && (
+            <button
+              type="button"
+              onClick={onQuickCreateClick}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                quickCreateActive
+                  ? 'bg-emerald-900 text-white'
+                  : 'text-emerald-900 bg-emerald-50 border border-emerald-900/20 hover:bg-emerald-100'
+              }`}
+            >
+              <Plus className="w-3 h-3" aria-hidden="true" />
+              <span>{quickCreateLabel}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {selectedMember ? (
         <div className="flex items-center justify-between gap-2 min-h-[40px] px-3 py-1.5 rounded-lg border border-emerald-900/30 bg-emerald-50/50 text-xs">

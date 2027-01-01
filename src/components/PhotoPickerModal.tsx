@@ -190,7 +190,10 @@ export const PhotoPickerModal: React.FC<PhotoPickerModalProps> = ({
         memberId && (item.memberId === memberId || (item.taggedMemberIds ?? []).includes(memberId))
       );
       if (belongsToCurrent) return false;
-      return item.visibility === 'private' || isAvatarMediaItem(item, members, albums);
+      return (
+        item.visibility === 'private' ||
+        isAvatarMediaItem(item, members, albums, r2PublicBaseUrl)
+      );
     };
 
     const hiddenCount = base.filter(isOtherPrivateOrAvatar).length;

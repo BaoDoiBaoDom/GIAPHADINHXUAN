@@ -30,6 +30,7 @@ import {
   normalizeMediaLinkInput,
   processAndUploadMediaFile,
   sanitizeImageOrMediaUrl,
+  sortMediaItems,
   type MediaStorageConfig,
 } from '../utils/mediaTools';
 import {
@@ -137,6 +138,7 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
   const [pendingObjectUrl, setPendingObjectUrl] = useState<string | null>(null);
   const [step2PreviewBroken, setStep2PreviewBroken] = useState(false);
   const [librarySearch, setLibrarySearch] = useState('');
+  const [libraryLimit, setLibraryLimit] = useState(60);
   const [showPrivateOrAvatars, setShowPrivateOrAvatars] = useState(false);
   const [tagSearch, setTagSearch] = useState('');
   const [busy, setBusy] = useState(false);
@@ -175,7 +177,7 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
     effectiveRoleTier === 'manager' ||
     Boolean(ownerMemberId && verifiedMemberId && ownerMemberId === verifiedMemberId);
 
-  const { libraryImages, hiddenPrivateCount } = useMemo(() => {
+  const { libraryImages, totalLibraryCount, hiddenPrivateCount } = useMemo(() => {
     const q = normalizeVietnamese(librarySearch.trim());
     const permitted = allMedia.filter((item) => {
       if (item.isDeleted || isVideoMedia(item) || isDocumentMedia(item)) return false;
@@ -196,7 +198,8 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
     });
 
     const isPrivateOrAvatar = (item: MediaItem) =>
-      item.visibility === 'private' || isAvatarMediaItem(item, members, albums);
+      item.visibility === 'private' ||
+      isAvatarMediaItem(item, members, albums, r2PublicBaseUrl);
 
     const hiddenCount = permitted.filter(isPrivateOrAvatar).length;
     const filteredByPrivacy =
@@ -211,19 +214,24 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
       ).includes(q);
     });
 
+    const sorted = sortMediaItems(filteredByQuery, 'newest');
+
     return {
-      libraryImages: filteredByQuery.slice(0, 60),
+      libraryImages: sorted.slice(0, libraryLimit),
+      totalLibraryCount: sorted.length,
       hiddenPrivateCount: hiddenCount,
     };
   }, [
     allMedia,
     librarySearch,
+    libraryLimit,
     effectiveRoleTier,
     isSignedIn,
     verifiedMemberId,
     fiveGenScopeIds,
     members,
     albums,
+    r2PublicBaseUrl,
     showPrivateOrAvatars,
     canInspectPrivateLibrary,
   ]);
@@ -673,40 +681,53 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
                       )}
                     </div>
                   ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[360px] overflow-y-auto pr-1">
-                      {libraryImages.map((item) => {
-                        const thumb =
-                          getMediaThumbnailUrl(item, r2PublicBaseUrl) ||
-                          resolveR2MediaUrl(item.url, r2PublicBaseUrl);
-                        const isPriv = item.visibility === 'private';
-                        return (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[360px] overflow-y-auto pr-1">
+                        {libraryImages.map((item) => {
+                          const thumb =
+                            getMediaThumbnailUrl(item, r2PublicBaseUrl) ||
+                            resolveR2MediaUrl(item.url, r2PublicBaseUrl);
+                          const isPriv = item.visibility === 'private';
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handlePickFromLibrary(item)}
+                              className="group text-left rounded-xl border border-[#E6E1D6] overflow-hidden bg-white hover:border-emerald-900 transition-colors cursor-pointer"
+                            >
+                              <div className="relative aspect-4/3 bg-stone-100 overflow-hidden">
+                                <img
+                                  src={thumb}
+                                  alt={item.title}
+                                  loading="lazy"
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                />
+                                {isPriv && (
+                                  <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-900/90 text-white text-[10px] font-medium">
+                                    <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                                    <span>Riêng tư</span>
+                                  </span>
+                                )}
+                              </div>
+                              <p className="px-2.5 py-1.5 text-[11px] font-medium text-stone-800 truncate">
+                                {item.title}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {totalLibraryCount > libraryImages.length && (
+                        <div className="flex justify-center">
                           <button
-                            key={item.id}
                             type="button"
-                            onClick={() => handlePickFromLibrary(item)}
-                            className="group text-left rounded-xl border border-[#E6E1D6] overflow-hidden bg-white hover:border-emerald-900 transition-colors cursor-pointer"
+                            onClick={() => setLibraryLimit((n) => n + 60)}
+                            className="px-3.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] hover:bg-white text-xs font-medium text-stone-700 cursor-pointer"
                           >
-                            <div className="relative aspect-4/3 bg-stone-100 overflow-hidden">
-                              <img
-                                src={thumb}
-                                alt={item.title}
-                                loading="lazy"
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                              />
-                              {isPriv && (
-                                <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-900/90 text-white text-[10px] font-medium">
-                                  <Lock className="w-2.5 h-2.5" aria-hidden="true" />
-                                  <span>Riêng tư</span>
-                                </span>
-                              )}
-                            </div>
-                            <p className="px-2.5 py-1.5 text-[11px] font-medium text-stone-800 truncate">
-                              {item.title}
-                            </p>
+                            Xem thêm ({totalLibraryCount - libraryImages.length} ảnh)
                           </button>
-                        );
-                      })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

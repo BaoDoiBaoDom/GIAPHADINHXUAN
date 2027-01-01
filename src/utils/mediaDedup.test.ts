@@ -3,16 +3,25 @@ import assert from 'node:assert/strict';
 import type { Album, MediaItem, Member } from '../types/genealogy';
 import {
   CLOUDFLARE_R2_WORKER_SNIPPET,
+  LIGHTBOX_MAX_SCALE,
+  LIGHTBOX_MIN_SCALE,
   MAX_DATA_IMAGE_URL_CHARS,
   R2_MAX_COMPRESSED_FILE_BYTES,
+  canonicalUrlFingerprint,
+  clampLightboxPan,
+  clampLightboxScale,
+  computeFocusFacePan,
   detectR2ConfigMismatch,
   formatStorageBytes,
   getCanonicalMediaFingerprint,
   getR2PresetBounds,
+  isAvatarMediaItem,
   isSafeDataImageUrl,
   planMediaDeduplication,
+  planPrivatizeAvatarMedia,
   sanitizeImageOrMediaUrl,
   scaleDimensionsPreservingRatio,
+  sortMediaItems,
   validateUploadFile,
 } from './mediaTools';
 import {
@@ -430,5 +439,184 @@ describe('Media Deduplication & Canonical Fingerprinting (GAS Parity)', () => {
     assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /request\.method === 'DELETE'/);
     assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /\/file\//);
     assert.match(CLOUDFLARE_R2_WORKER_SNIPPET, /\.r2\.cloudflarestorage\.com/);
+  });
+
+  it('detects orphan avatars across R2 URL formats, /avatar/ paths, and portrait titles without flagging multi-person family photos', () => {
+    const r2Base = 'https://pub-demo.r2.dev';
+    const members: Member[] = [
+      ...SAMPLE_MEMBERS,
+      {
+        id: 'DX0099',
+        fullName: 'Đinh Nguyễn Minh Tâm',
+        gender: 'female',
+        generation: 15,
+        branch: 'Đinh Xuân',
+        isLiving: true,
+        spouseIds: [],
+        visibility: 'public',
+        photoUrl: 'https://tocpha-r2.workers.dev/file/avatar/minh-tam-01.webp',
+      },
+    ];
+
+    // Cross-format canonical fingerprint matches r2:// vs Worker /file/ vs pub R2 domain
+    assert.equal(
+      canonicalUrlFingerprint('r2://avatar/minh-tam-01.webp', r2Base),
+      canonicalUrlFingerprint(
+        'https://tocpha-r2.workers.dev/file/avatar/minh-tam-01.webp',
+        r2Base
+      )
+    );
+    assert.equal(
+      canonicalUrlFingerprint('https://pub-demo.r2.dev/avatar/minh-tam-01.webp', r2Base),
+      'r2key:avatar/minh-tam-01.webp'
+    );
+
+    const legacyR2Avatar: MediaItem = {
+      id: 'ORPHAN_1',
+      memberId: 'DX0099',
+      url: 'r2://avatar/minh-tam-01.webp',
+      title: 'Đinh Nguyễn Minh Tâm',
+      mediaType: 'image',
+      photoType: 'CaNhan', // legacy wrong photoType
+      visibility: 'public',
+      order: 1,
+      taggedMemberIds: ['DX0099'],
+    };
+    const pathOnlyAvatar: MediaItem = {
+      id: 'ORPHAN_2',
+      memberId: 'DX0099',
+      url: 'https://pub-demo.r2.dev/avatar/old-replaced-avatar.webp',
+      title: 'Ảnh cũ của bé Tâm',
+      mediaType: 'image',
+      photoType: 'CaNhan',
+      visibility: 'members',
+      order: 2,
+      taggedMemberIds: ['DX0099'],
+    };
+    const portraitTitleAvatar: MediaItem = {
+      id: 'ORPHAN_3',
+      memberId: 'DX0099',
+      url: 'https://pub-demo.r2.dev/gallery/photo-123.webp',
+      title: 'Chân dung Đinh Nguyễn Minh Tâm',
+      mediaType: 'image',
+      photoType: 'CaNhan',
+      visibility: 'public',
+      order: 3,
+      taggedMemberIds: ['DX0099'],
+    };
+    const familyGroupPhoto: MediaItem = {
+      id: 'FAMILY_1',
+      memberId: 'DX0021',
+      url: 'https://pub-demo.r2.dev/avatar/group-wrong-folder.webp',
+      title: 'Ảnh cả nhà dịp Tết',
+      mediaType: 'image',
+      photoType: 'GiaDinh',
+      visibility: 'public',
+      order: 4,
+      taggedMemberIds: ['DX0021', 'DX0099'],
+    };
+
+    assert.equal(isAvatarMediaItem(legacyR2Avatar, members, SAMPLE_ALBUMS, r2Base), true);
+    assert.equal(isAvatarMediaItem(pathOnlyAvatar, members, SAMPLE_ALBUMS, r2Base), true);
+    assert.equal(isAvatarMediaItem(portraitTitleAvatar, members, SAMPLE_ALBUMS, r2Base), true);
+    // Multi-person family photo must NEVER be misclassified as a single-person avatar
+    assert.equal(isAvatarMediaItem(familyGroupPhoto, members, SAMPLE_ALBUMS, r2Base), false);
+
+    // planPrivatizeAvatarMedia must enforce both visibility='private' AND photoType='DaiDien'
+    const plan = planPrivatizeAvatarMedia(
+      [legacyR2Avatar, pathOnlyAvatar, familyGroupPhoto],
+      members,
+      SAMPLE_ALBUMS,
+      r2Base
+    );
+    assert.equal(plan.changedItems.length, 2);
+    for (const updated of plan.changedItems) {
+      assert.equal(updated.visibility, 'private');
+      assert.equal(updated.photoType, 'DaiDien');
+    }
+  });
+
+  it('sorts media newest-first by default and supports year, people, and oldest modes', () => {
+    const items: MediaItem[] = [
+      {
+        id: 'MED_M1AAA001',
+        url: 'https://pub-demo.r2.dev/g/1.webp',
+        title: 'Ảnh cũ nhất',
+        mediaType: 'image',
+        visibility: 'public',
+        order: 1,
+        yearTaken: 1998,
+        taggedMemberIds: ['A'],
+      },
+      {
+        id: 'MED_M5BBB002',
+        url: 'https://pub-demo.r2.dev/g/2.webp',
+        title: 'Ảnh đại gia đình',
+        mediaType: 'image',
+        visibility: 'public',
+        order: 2,
+        yearTaken: 2024,
+        taggedMemberIds: ['A', 'B', 'C', 'D'],
+      },
+      {
+        id: 'MED_M9CCC003',
+        url: 'https://pub-demo.r2.dev/g/3.webp',
+        title: 'Ảnh mới nhất vừa tải',
+        mediaType: 'image',
+        visibility: 'public',
+        order: 3,
+        yearTaken: 2015,
+        taggedMemberIds: ['A', 'B'],
+      },
+    ];
+
+    assert.deepEqual(
+      sortMediaItems(items, 'newest').map((x) => x.id),
+      ['MED_M9CCC003', 'MED_M5BBB002', 'MED_M1AAA001']
+    );
+    assert.deepEqual(
+      sortMediaItems(items, 'oldest').map((x) => x.id),
+      ['MED_M1AAA001', 'MED_M5BBB002', 'MED_M9CCC003']
+    );
+    assert.deepEqual(
+      sortMediaItems(items, 'year_desc').map((x) => x.id),
+      ['MED_M5BBB002', 'MED_M9CCC003', 'MED_M1AAA001']
+    );
+    assert.deepEqual(
+      sortMediaItems(items, 'year_asc').map((x) => x.id),
+      ['MED_M1AAA001', 'MED_M9CCC003', 'MED_M5BBB002']
+    );
+    assert.deepEqual(
+      sortMediaItems(items, 'people').map((x) => x.id),
+      ['MED_M5BBB002', 'MED_M9CCC003', 'MED_M1AAA001']
+    );
+  });
+
+  it('clamps Lightbox zoom/pan bounds accurately and centers Focus-to-Face coordinates including 90deg rotation', () => {
+    assert.equal(clampLightboxScale(0.2), LIGHTBOX_MIN_SCALE);
+    assert.equal(clampLightboxScale(99), LIGHTBOX_MAX_SCALE);
+    assert.equal(clampLightboxScale(2.5), 2.5);
+
+    // At scale 1x, pan must snap to (0, 0)
+    assert.deepEqual(clampLightboxPan(200, -150, 1, 800, 600, 800, 600), { x: 0, y: 0 });
+
+    // At scale 2x on 800x600 inside 800x600 viewport, max pan is (1600-800)/2 + 48 = 448 and 348
+    assert.deepEqual(clampLightboxPan(900, -900, 2, 800, 600, 800, 600), { x: 448, y: -348 });
+
+    // Center face (50%, 50%) stays centered at (0, 0) regardless of scale or rotation
+    const center0 = computeFocusFacePan(50, 50, 2.6, 800, 600, 800, 600, 0);
+    assert.deepEqual(center0, { scale: 2.6, x: 0, y: 0 });
+    const center90 = computeFocusFacePan(50, 50, 2.6, 800, 600, 800, 600, 90);
+    assert.deepEqual(center90, { scale: 2.6, x: 0, y: 0 });
+
+    // Face in top-left quadrant (25%, 25%) requires positive (right, down) pan to bring into center
+    const topLeftPan = computeFocusFacePan(25, 25, 2, 800, 600, 800, 600, 0);
+    assert.equal(topLeftPan.x, 400);
+    assert.equal(topLeftPan.y, 300);
+
+    // Rotated 90° clockwise: top-right (75%, 25%) moves to bottom-right -> requires negative pan
+    const rot90Pan = computeFocusFacePan(75, 25, 2, 800, 600, 800, 600, 90);
+    assert.ok(rot90Pan.x < 0);
+    assert.ok(rot90Pan.y < 0);
   });
 });
