@@ -2,6 +2,7 @@ import type { ClanEvent, LineageInfo, Marriage, Member } from '../types/genealog
 import { getActiveMembers, getLongevityTierInfo } from './genealogy';
 import { getDisplayBranchLabel, getMemberBirthYear, hasIdentifiedDinhXuanClan } from './lineage';
 import { nextLunarOccurrence } from './lunar';
+import { unpackBirthDateSolarAndLunar } from './memberFormTools';
 import {
   classifyAllMembersKinship,
   getStatutoryLongevityMilestone,
@@ -406,31 +407,59 @@ export function buildAlertsBundle(params: {
     });
   }
 
-  // 2b. GAS-inherited: Upcoming birthdays within 30 days for living members in scope
+  // 2b. GAS-inherited + Lunar-aware: Upcoming birthdays within 30 days for living members in scope
   const refMonth = referenceDate.getMonth() + 1;
   const refDay = referenceDate.getDate();
   const currentYear = referenceDate.getFullYear();
   for (const m of alertEligibleMembers) {
     if (!m.isLiving || !m.birthDate) continue;
-    const dm = parseDayMonth(m.birthDate);
-    if (!dm) continue;
-    const days = daysUntilMonthDay(dm.month, dm.day, referenceDate);
-    if (days > 30) continue;
-    const hasPassedThisYear = refMonth > dm.month || (refMonth === dm.month && refDay > dm.day);
-    const targetYear = hasPassedThisYear ? currentYear + 1 : currentYear;
+    const unpackedBirth = unpackBirthDateSolarAndLunar(m.birthDate, m.birthYear);
+    let days: number | null = null;
+    let dateLabel = '';
+    let targetYear = currentYear;
+
+    if (unpackedBirth.solarText) {
+      const dm = parseDayMonth(unpackedBirth.solarText);
+      if (dm) {
+        days = daysUntilMonthDay(dm.month, dm.day, referenceDate);
+        const hasPassedThisYear =
+          refMonth > dm.month || (refMonth === dm.month && refDay > dm.day);
+        targetYear = hasPassedThisYear ? currentYear + 1 : currentYear;
+        dateLabel = `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} DL`;
+      }
+    } else if (unpackedBirth.lunarText) {
+      const dm = parseDayMonth(unpackedBirth.lunarText);
+      if (dm) {
+        const occ = nextLunarOccurrence(
+          dm.day,
+          dm.month,
+          Boolean(unpackedBirth.isLunarLeap),
+          referenceDate
+        );
+        if (occ) {
+          days = occ.daysUntil;
+          targetYear = occ.solarYear;
+          dateLabel = `${formatLunarShort(
+            `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')}`,
+            unpackedBirth.isLunarLeap
+          )} · DL ${occ.solarFormatted}`;
+        }
+      }
+    }
+
+    if (days === null || days > 30) continue;
     const birthYr = getMemberBirthYear(m);
     const turningAge = birthYr !== null ? targetYear - birthYr : undefined;
     const kInfo = kinshipMap[m.id];
     const doiLabel = kInfo?.safeDoiLabel ?? lineageMap[m.id]?.doiLabel ?? `Đời ${m.generation}`;
     const branchLabel = kInfo?.safeBranchLabel ?? getDisplayBranchLabel(m, lineageMap[m.id], hasDxClan);
     const roleHint = kInfo && kInfo.role !== 'blood' ? kInfo.relationNote : '';
-    const solarStr = `${String(dm.day).padStart(2, '0')}/${String(dm.month).padStart(2, '0')} DL`;
     upcoming.push({
       id: `BDAY_${m.id}_${targetYear}`,
       kind: 'birthday',
       title: `Sinh nhật ${m.fullName}`,
       subtitle: [
-        solarStr,
+        dateLabel,
         turningAge && turningAge > 0 && turningAge <= 130 ? `Tròn ${turningAge} tuổi` : '',
         roleHint || doiLabel,
         branchLabel,

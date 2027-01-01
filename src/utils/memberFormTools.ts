@@ -1,5 +1,5 @@
 import type { Gender, LineageInfo, Marriage, Member } from '../types/genealogy';
-import { convertSolar2Lunar } from './lunar';
+import { convertLunar2Solar, convertSolar2Lunar } from './lunar';
 import { normalizeVietnamese } from './genealogy';
 import { LIMITS } from './validation';
 
@@ -122,6 +122,346 @@ export function autoConvertSolarDeathToLunar(solarText: string): AutoLunarDeathR
     isLunarLeapDeath: Boolean(lunar.leap),
     lunarYear: lunar.year,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Bidirectional Solar <-> Lunar Date Helpers (Birth & Death, <= 40 chars)
+// ---------------------------------------------------------------------------
+
+export interface ParsedLunarInput {
+  day?: number;
+  month?: number;
+  year?: number;
+  isLeap: boolean;
+  isFullDate: boolean;
+  normalizedShort: string; // e.g. "15/08 ÂL"
+  normalizedFull: string; // e.g. "15/08/1940 ÂL" or "15/08 ÂL"
+}
+
+export function parseFlexibleLunarInput(raw: string, explicitLeap = false): ParsedLunarInput {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) {
+    return { isLeap: explicitLeap, isFullDate: false, normalizedShort: '', normalizedFull: '' };
+  }
+  const hasLeapWord = explicitLeap || /nhuận|nhuan/i.test(trimmed);
+  const stripped = trimmed
+    .replace(/\((?:nhuận|nhuan|âm\s*lịch|am\s*lich|âl|al)\)/gi, ' ')
+    .replace(/(?:^|[\s,()\-–]|(?<=\d))(?:âm\s*lịch|am\s*lich|nhuận|nhuan|âl|al)(?=$|[\s,()\-–.])/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const fullMatch = stripped.match(/^(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})$/);
+  if (fullMatch) {
+    const day = Number(fullMatch[1]);
+    const month = Number(fullMatch[2]);
+    const year = Number(fullMatch[3]);
+    if (day >= 1 && day <= 30 && month >= 1 && month <= 12 && year >= 1500 && year <= 2150) {
+      const dd = String(day).padStart(2, '0');
+      const mm = String(month).padStart(2, '0');
+      const leapSuffix = hasLeapWord ? ' nhuận' : '';
+      return {
+        day,
+        month,
+        year,
+        isLeap: hasLeapWord,
+        isFullDate: true,
+        normalizedShort: `${dd}/${mm}${leapSuffix} ÂL`,
+        normalizedFull: `${dd}/${mm}/${year}${leapSuffix} ÂL`,
+      };
+    }
+  }
+
+  const dmMatch = stripped.match(/^(\d{1,2})\s*[/.-]\s*(\d{1,2})$/);
+  if (dmMatch) {
+    const day = Number(dmMatch[1]);
+    const month = Number(dmMatch[2]);
+    if (day >= 1 && day <= 30 && month >= 1 && month <= 12) {
+      const dd = String(day).padStart(2, '0');
+      const mm = String(month).padStart(2, '0');
+      const leapSuffix = hasLeapWord ? ' nhuận' : '';
+      return {
+        day,
+        month,
+        isLeap: hasLeapWord,
+        isFullDate: false,
+        normalizedShort: `${dd}/${mm}${leapSuffix} ÂL`,
+        normalizedFull: `${dd}/${mm}${leapSuffix} ÂL`,
+      };
+    }
+  }
+
+  const pureYear = stripped.match(/^(\d{4})$/);
+  if (pureYear) {
+    const year = Number(pureYear[1]);
+    if (year >= 1500 && year <= 2150) {
+      return {
+        year,
+        isLeap: hasLeapWord,
+        isFullDate: false,
+        normalizedShort: `${year} ÂL`,
+        normalizedFull: `${year} ÂL`,
+      };
+    }
+  }
+
+  return {
+    isLeap: hasLeapWord,
+    isFullDate: false,
+    normalizedShort: trimmed,
+    normalizedFull: trimmed,
+  };
+}
+
+export interface AutoSolarToLunarResult {
+  solarDate: string;
+  solarYear: number;
+  lunarDay: number;
+  lunarMonth: number;
+  lunarYear: number;
+  isLeap: boolean;
+  lunarShort: string;
+  lunarFull: string;
+}
+
+/**
+ * Converts a full Vietnamese Solar date (DD/MM/YYYY or YYYY-MM-DD) to Vietnamese Lunar date (GMT+7).
+ */
+export function autoConvertSolarToLunarText(solarText: string): AutoSolarToLunarResult | null {
+  const parsed = parseFlexibleDateInput(solarText);
+  if (!parsed.isFullDate || !parsed.day || !parsed.month || !parsed.year) {
+    return null;
+  }
+  if (parsed.year < 1600 || parsed.year > 2150) {
+    return null;
+  }
+  const lunar = convertSolar2Lunar(parsed.day, parsed.month, parsed.year, 7);
+  if (!lunar || lunar.day < 1 || lunar.month < 1) return null;
+
+  const dd = String(lunar.day).padStart(2, '0');
+  const mm = String(lunar.month).padStart(2, '0');
+  const leapSuffix = lunar.leap ? ' nhuận' : '';
+  return {
+    solarDate: parsed.normalizedDate,
+    solarYear: parsed.year,
+    lunarDay: lunar.day,
+    lunarMonth: lunar.month,
+    lunarYear: lunar.year,
+    isLeap: Boolean(lunar.leap),
+    lunarShort: `${dd}/${mm}${leapSuffix} ÂL`,
+    lunarFull: `${dd}/${mm}/${lunar.year}${leapSuffix} ÂL`,
+  };
+}
+
+export interface AutoLunarToSolarResult {
+  solarDate: string;
+  solarYear: number;
+  lunarDay: number;
+  lunarMonth: number;
+  lunarYear: number;
+  isLeap: boolean;
+  usedLeapFallback: boolean;
+  clampedTo29: boolean;
+  normalizedLunarShort: string;
+  normalizedLunarFull: string;
+}
+
+/**
+ * Converts a Vietnamese Lunar date with year (e.g. "15/08/1940 ÂL" or "15/08" + fallbackYear)
+ * into the corresponding Gregorian Solar date (DD/MM/YYYY, GMT+7).
+ */
+export function autoConvertLunarToSolar(
+  lunarText: string,
+  options?: { isLeap?: boolean; fallbackYear?: number }
+): AutoLunarToSolarResult | null {
+  const parsed = parseFlexibleLunarInput(lunarText, Boolean(options?.isLeap));
+  const year = parsed.year ?? options?.fallbackYear;
+  if (!parsed.day || !parsed.month || !year) return null;
+  if (year < 1600 || year > 2150) return null;
+
+  let isLeapActual = parsed.isLeap;
+  let usedLeapFallback = false;
+  let solar = convertLunar2Solar(parsed.day, parsed.month, year, isLeapActual, 7);
+  if (!solar && isLeapActual) {
+    solar = convertLunar2Solar(parsed.day, parsed.month, year, false, 7);
+    usedLeapFallback = true;
+    isLeapActual = false;
+  }
+  if (!solar) return null;
+
+  let clampedTo29 = false;
+  let finalLunarDay = parsed.day;
+  if (parsed.day === 30) {
+    const verify = convertSolar2Lunar(solar.day, solar.month, solar.year, 7);
+    if (verify.month !== parsed.month || verify.day !== 30) {
+      const clamped = convertLunar2Solar(29, parsed.month, year, isLeapActual, 7);
+      if (clamped) {
+        solar = clamped;
+        finalLunarDay = 29;
+        clampedTo29 = true;
+      }
+    }
+  }
+
+  const sDd = String(solar.day).padStart(2, '0');
+  const sMm = String(solar.month).padStart(2, '0');
+  const lDd = String(finalLunarDay).padStart(2, '0');
+  const lMm = String(parsed.month).padStart(2, '0');
+  const leapSuffix = isLeapActual ? ' nhuận' : '';
+
+  return {
+    solarDate: `${sDd}/${sMm}/${solar.year}`,
+    solarYear: solar.year,
+    lunarDay: finalLunarDay,
+    lunarMonth: parsed.month,
+    lunarYear: year,
+    isLeap: isLeapActual,
+    usedLeapFallback,
+    clampedTo29,
+    normalizedLunarShort: `${lDd}/${lMm}${leapSuffix} ÂL`,
+    normalizedLunarFull: `${lDd}/${lMm}/${year}${leapSuffix} ÂL`,
+  };
+}
+
+export interface UnpackedBirthDate {
+  solarText: string;
+  lunarText: string;
+  isLunarLeap: boolean;
+  inferredBirthYear?: number;
+}
+
+/**
+ * Unpacks Firestore `birthDate` into separate Solar and Lunar display/edit values.
+ * Supports:
+ * - "15/08/1986" -> solar="15/08/1986", lunar=""
+ * - "15/08/1986 (10/07 ÂL)" -> solar="15/08/1986", lunar="10/07 ÂL"
+ * - "25/01/1951 (18/12/1950 ÂL)" -> solar="25/01/1951", lunar="18/12/1950 ÂL"
+ * - "15/07/1940 ÂL" -> solar="", lunar="15/07/1940 ÂL"
+ * - "15/07 ÂL" -> solar="", lunar="15/07 ÂL"
+ * - empty + birthYear=1986 -> solar="1986", lunar=""
+ */
+export function unpackBirthDateSolarAndLunar(
+  birthDate?: string,
+  birthYear?: number
+): UnpackedBirthDate {
+  const raw = (birthDate ?? '').trim();
+  if (!raw) {
+    return {
+      solarText: birthYear ? String(birthYear) : '',
+      lunarText: '',
+      isLunarLeap: false,
+      inferredBirthYear: birthYear,
+    };
+  }
+
+  // Pattern 1: "SolarPart (LunarPart ÂL)"
+  const combinedMatch = raw.match(/^(.+?)\s*\(([^()]*?(?:ÂL|AL|âm lịch|am lich)[^()]*)\)$/i);
+  if (combinedMatch) {
+    const solarPart = combinedMatch[1].trim();
+    const lunarPart = combinedMatch[2].trim();
+    const parsedSolar = parseFlexibleDateInput(solarPart);
+    const parsedLunar = parseFlexibleLunarInput(lunarPart);
+    return {
+      solarText: solarPart,
+      lunarText: lunarPart,
+      isLunarLeap: parsedLunar.isLeap,
+      inferredBirthYear: parsedSolar.year ?? parsedLunar.year ?? birthYear,
+    };
+  }
+
+  // Pattern 2: Pure Lunar string ("15/07/1940 ÂL", "15/07 ÂL", "1940 ÂL")
+  if (/(?:ÂL|AL|âm lịch|am lich)/i.test(raw)) {
+    const parsedLunar = parseFlexibleLunarInput(raw);
+    return {
+      solarText: '',
+      lunarText: raw,
+      isLunarLeap: parsedLunar.isLeap,
+      inferredBirthYear: parsedLunar.year ?? birthYear,
+    };
+  }
+
+  // Pattern 3: Pure Solar string
+  const parsedSolar = parseFlexibleDateInput(raw);
+  return {
+    solarText: raw,
+    lunarText: '',
+    isLunarLeap: false,
+    inferredBirthYear: parsedSolar.year ?? birthYear,
+  };
+}
+
+/**
+ * Packs Solar + Lunar birth inputs into the Firestore-whitelisted `birthDate` (<= 40 chars)
+ * and `birthYear` fields without requiring schema migration.
+ */
+export function packBirthDateSolarAndLunar(
+  solarInput: string,
+  lunarInput: string,
+  isLunarLeap = false
+): { birthDate?: string; birthYear?: number } {
+  const cleanSolar = (solarInput ?? '').trim();
+  const cleanLunar = (lunarInput ?? '').trim();
+
+  const parsedSolar = parseFlexibleDateInput(cleanSolar);
+  const parsedLunar = parseFlexibleLunarInput(cleanLunar, isLunarLeap);
+
+  const solarDisplay =
+    parsedSolar.isFullDate
+      ? parsedSolar.normalizedDate
+      : parsedSolar.normalizedDate || (parsedSolar.year ? String(parsedSolar.year) : '');
+
+  const lunarDisplay = cleanLunar
+    ? parsedLunar.isFullDate
+      ? parsedLunar.normalizedFull
+      : parsedLunar.normalizedShort
+    : '';
+
+  // Compute canonical birthYear (prefer Solar year; fall back to converted Solar year from Lunar, then Lunar year)
+  let resolvedYear = parsedSolar.year;
+  if (resolvedYear === undefined && cleanLunar) {
+    if (parsedLunar.isFullDate && parsedLunar.year) {
+      const converted = autoConvertLunarToSolar(cleanLunar, { isLeap: parsedLunar.isLeap });
+      resolvedYear = converted?.solarYear ?? parsedLunar.year;
+    } else if (parsedLunar.year) {
+      resolvedYear = parsedLunar.year;
+    }
+  }
+
+  // Both Solar and Lunar provided
+  if (solarDisplay && lunarDisplay) {
+    // Keep compact within 40 chars: drop lunar year inside parentheses if identical to solar year
+    const compactLunar =
+      parsedLunar.isFullDate && parsedSolar.year && parsedLunar.year === parsedSolar.year
+        ? parsedLunar.normalizedShort
+        : lunarDisplay;
+    const combined = `${solarDisplay} (${compactLunar})`;
+    if (combined.length <= LIMITS.dateStrMax) {
+      return { birthDate: combined, birthYear: resolvedYear };
+    }
+    // Ultra-compact fallback without "nhuận" word if ever > 40 chars
+    const tighter = `${solarDisplay} (${parsedLunar.normalizedShort.replace(' nhuận', 'N')})`.slice(
+      0,
+      LIMITS.dateStrMax
+    );
+    return { birthDate: tighter, birthYear: resolvedYear };
+  }
+
+  // Only Lunar provided (very common in historical Vietnamese genealogies!)
+  if (lunarDisplay) {
+    return {
+      birthDate: lunarDisplay.slice(0, LIMITS.dateStrMax),
+      birthYear: resolvedYear,
+    };
+  }
+
+  // Only Solar provided (preserve exact existing behavior: pure year stores only birthYear, full/partial stores birthDate)
+  if (cleanSolar) {
+    return {
+      birthDate: parsedSolar.normalizedDate ? parsedSolar.normalizedDate.slice(0, LIMITS.dateStrMax) : undefined,
+      birthYear: resolvedYear,
+    };
+  }
+
+  return { birthDate: undefined, birthYear: undefined };
 }
 
 // ---------------------------------------------------------------------------
@@ -605,8 +945,206 @@ export function computeFatherAutoSuggestions(
 }
 
 // ---------------------------------------------------------------------------
-// Fast accent-insensitive member search for SearchableMemberPicker
+// Smart Living/Deceased Inference & Real-Time Duplicate Guard
 // ---------------------------------------------------------------------------
+
+export interface LivingStatusInferenceResult {
+  isLiving: boolean;
+  reason?: string;
+}
+
+/**
+ * Infers whether a newly added member should default to `Đã khuất` based on historical
+ * birth years of linked relatives (e.g. Father born 1758 -> child is almost certainly deceased).
+ */
+export function inferDefaultLivingStatus(input: {
+  father?: Member;
+  mother?: Member;
+  spouse?: Member;
+  child?: Member;
+  referenceYear?: number;
+}): LivingStatusInferenceResult {
+  const refYear = input.referenceYear ?? new Date().getFullYear();
+
+  if (input.father?.birthYear && input.father.birthYear <= refYear - 115) {
+    return {
+      isLiving: false,
+      reason: `Tự gợi ý Đã khuất vì Cha (${input.father.fullName}) sinh năm ${input.father.birthYear}.`,
+    };
+  }
+  if (input.mother?.birthYear && input.mother.birthYear <= refYear - 115) {
+    return {
+      isLiving: false,
+      reason: `Tự gợi ý Đã khuất vì Mẹ (${input.mother.fullName}) sinh năm ${input.mother.birthYear}.`,
+    };
+  }
+  if (input.spouse?.birthYear && input.spouse.birthYear <= refYear - 110) {
+    return {
+      isLiving: false,
+      reason: `Tự gợi ý Đã khuất vì Vợ/Chồng (${input.spouse.fullName}) sinh năm ${input.spouse.birthYear}.`,
+    };
+  }
+  if (input.child?.birthYear && input.child.birthYear <= refYear - 95) {
+    return {
+      isLiving: false,
+      reason: `Tự gợi ý Đã khuất vì Con (${input.child.fullName}) sinh năm ${input.child.birthYear}.`,
+    };
+  }
+  if (input.child && !input.child.isLiving && input.child.deathYear && input.child.deathYear <= refYear - 40) {
+    return {
+      isLiving: false,
+      reason: `Tự gợi ý Đã khuất vì Con (${input.child.fullName}) đã khuất năm ${input.child.deathYear}.`,
+    };
+  }
+  return { isLiving: true };
+}
+
+export interface DuplicateMemberMatch {
+  member: Member;
+  reason: string;
+}
+
+/**
+ * Detects potential duplicate profiles while creating a new member to prevent accidental double-entry.
+ */
+export function findPotentialDuplicateMembers(input: {
+  fullName: string;
+  fatherId?: string;
+  motherId?: string;
+  generation?: number;
+  birthYear?: number;
+  editingMemberId?: string;
+  members: Member[];
+}): DuplicateMemberMatch[] {
+  const normName = normalizeVietnamese(input.fullName).replace(/\s+/g, ' ').trim();
+  if (normName.length < 3) return [];
+
+  const matches: DuplicateMemberMatch[] = [];
+  for (const m of input.members) {
+    if (m.isDeleted) continue;
+    if (input.editingMemberId && m.id === input.editingMemberId) continue;
+    const candidateNorm = normalizeVietnamese(m.fullName).replace(/\s+/g, ' ').trim();
+    if (candidateNorm !== normName) continue;
+
+    const sameFather = Boolean(input.fatherId && m.fatherId && m.fatherId === input.fatherId);
+    const sameMother = Boolean(input.motherId && m.motherId && m.motherId === input.motherId);
+    const sameBirthYear = Boolean(
+      input.birthYear && m.birthYear && Math.abs(input.birthYear - m.birthYear) <= 1
+    );
+    const sameGen = Boolean(input.generation && m.generation === input.generation);
+
+    if (sameFather && sameMother) {
+      matches.push({ member: m, reason: 'Trùng họ tên và cùng Cha Mẹ' });
+    } else if (sameFather) {
+      matches.push({ member: m, reason: 'Trùng họ tên và cùng Cha' });
+    } else if (sameMother) {
+      matches.push({ member: m, reason: 'Trùng họ tên và cùng Mẹ' });
+    } else if (sameBirthYear) {
+      matches.push({ member: m, reason: `Trùng họ tên và năm sinh (${m.birthYear})` });
+    } else if (sameGen) {
+      matches.push({ member: m, reason: `Trùng họ tên ở cùng Đời ${m.generation}` });
+    }
+  }
+  return matches.slice(0, 4);
+}
+
+// ---------------------------------------------------------------------------
+// Rich Disambiguation Summary & Multi-Field Accent-Insensitive Picker Search
+// ---------------------------------------------------------------------------
+
+export interface MemberDisambiguationInfo {
+  primaryMeta: string; // e.g. "Đời 12 · Đinh Xuân · Con thứ 2 · Sinh 1986"
+  familyLine: string; // e.g. "Con ông Đinh Xuân Dũng & bà Nguyễn Thị Yên"
+  spouseLine: string; // e.g. "Vợ/Chồng: Trần Văn Bình"
+  extraLine: string; // e.g. "Tên khác: Tư · TP. Hồ Chí Minh"
+}
+
+function getSpouseListForMember(
+  m: Member,
+  memberById: Map<string, Member>,
+  marriages?: Marriage[]
+): Member[] {
+  const seen = new Set<string>();
+  const out: Member[] = [];
+  const push = (id?: string) => {
+    if (!id || id === m.id || seen.has(id)) return;
+    const sp = memberById.get(id);
+    if (sp && !sp.isDeleted) {
+      seen.add(id);
+      out.push(sp);
+    }
+  };
+  for (const sid of m.spouseIds ?? []) push(sid);
+  if (marriages) {
+    for (const mr of marriages) {
+      if (mr.husbandId === m.id) push(mr.wifeId);
+      else if (mr.wifeId === m.id) push(mr.husbandId);
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds concise multi-field disambiguation lines so homonymous members
+ * (many people sharing the exact same full name) are immediately distinguishable.
+ */
+export function buildMemberDisambiguationSummary(
+  m: Member,
+  memberById: Map<string, Member>,
+  marriages?: Marriage[]
+): MemberDisambiguationInfo {
+  const father = m.fatherId ? memberById.get(m.fatherId) : undefined;
+  const mother = m.motherId ? memberById.get(m.motherId) : undefined;
+  const spouses = getSpouseListForMember(m, memberById, marriages);
+
+  const lifespan = m.birthYear
+    ? m.isLiving
+      ? `Sinh ${m.birthYear}`
+      : `${m.birthYear}–${m.deathYear ?? '?'}`
+    : !m.isLiving
+      ? m.deathYear
+        ? `Mất ${m.deathYear}`
+        : 'Đã khuất'
+      : '';
+
+  const primaryParts = [
+    `Đời ${m.generation}`,
+    m.branch?.trim() || '',
+    m.birthOrder ? `Con thứ ${m.birthOrder}` : '',
+    lifespan,
+  ].filter(Boolean);
+
+  let familyLine = '';
+  if (father && mother) {
+    familyLine = `Con ông ${father.fullName} & bà ${mother.fullName}`;
+  } else if (father) {
+    familyLine = `Con ông ${father.fullName}`;
+  } else if (mother) {
+    familyLine = `Con bà ${mother.fullName}`;
+  }
+
+  let spouseLine = '';
+  if (spouses.length > 0) {
+    const prefix = m.gender === 'female' ? 'Chồng' : 'Vợ';
+    const names = spouses
+      .slice(0, 2)
+      .map((s) => s.fullName)
+      .join(', ');
+    spouseLine = `${prefix}: ${names}${spouses.length > 2 ? ` (+${spouses.length - 2})` : ''}`;
+  }
+
+  const location = (m.province || m.hometown || m.birthPlace || '').split('|')[0].trim();
+  const unpackedName = unpackOtherNameAndCourtesy(m.otherName);
+  const alias = [unpackedName.otherName, unpackedName.courtesyName].filter(Boolean).join(' · ');
+  const extraParts = [alias ? `Tên khác: ${alias}` : '', location].filter(Boolean);
+
+  return {
+    primaryMeta: primaryParts.join(' · '),
+    familyLine,
+    spouseLine,
+    extraLine: extraParts.join(' · '),
+  };
+}
 
 export function searchMembersForPicker(
   members: Member[],
@@ -615,18 +1153,22 @@ export function searchMembersForPicker(
     gender?: Gender;
     excludeIds?: string[];
     limit?: number;
+    marriages?: Marriage[];
   }
 ): Member[] {
   const excludeSet = new Set(options?.excludeIds ?? []);
-  const normQuery = normalizeVietnamese(query);
+  const normQuery = normalizeVietnamese(query).replace(/\s+/g, ' ').trim();
   const limit = options?.limit ?? 30;
 
-  const pool = members.filter((m) => {
-    if (m.isDeleted) return false;
-    if (excludeSet.has(m.id)) return false;
-    if (options?.gender && m.gender !== options.gender) return false;
-    return true;
-  });
+  const activeById = new Map<string, Member>();
+  const pool: Member[] = [];
+  for (const m of members) {
+    if (m.isDeleted) continue;
+    activeById.set(m.id, m);
+    if (excludeSet.has(m.id)) continue;
+    if (options?.gender && m.gender !== options.gender) continue;
+    pool.push(m);
+  }
 
   if (!normQuery) {
     return pool
@@ -635,27 +1177,76 @@ export function searchMembersForPicker(
       .slice(0, limit);
   }
 
+  const tokens = normQuery.split(' ').filter(Boolean);
   const scored: { member: Member; score: number }[] = [];
+
   for (const m of pool) {
     const normName = normalizeVietnamese(m.fullName);
     const normOther = normalizeVietnamese(m.otherName ?? '');
     const normBranch = normalizeVietnamese(m.branch ?? '');
     const normId = normalizeVietnamese(m.id);
-    const yearStr = m.birthYear ? String(m.birthYear) : '';
-    const genStr = `doi ${m.generation}`;
+    const yearStr = [
+      m.birthYear ? String(m.birthYear) : '',
+      m.deathYear ? String(m.deathYear) : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const genStr = `doi ${m.generation} d${m.generation}`;
+    const father = m.fatherId ? activeById.get(m.fatherId) : undefined;
+    const mother = m.motherId ? activeById.get(m.motherId) : undefined;
+    const spouses = getSpouseListForMember(m, activeById, options?.marriages);
+
+    const normFather = father ? normalizeVietnamese(father.fullName) : '';
+    const normMother = mother ? normalizeVietnamese(mother.fullName) : '';
+    const normSpouses = spouses.map((s) => normalizeVietnamese(s.fullName)).join(' ');
+    const normPlace = normalizeVietnamese(
+      [m.province ?? '', m.hometown ?? '', m.birthPlace ?? ''].join(' ')
+    );
+    const birthOrderStr = m.birthOrder ? `con thu ${m.birthOrder} thu ${m.birthOrder}` : '';
+
+    const combinedHaystack = [
+      normName,
+      normOther,
+      normId,
+      yearStr,
+      genStr,
+      normBranch,
+      normFather ? `cha ${normFather} con ong ${normFather}` : '',
+      normMother ? `me ${normMother} con ba ${normMother}` : '',
+      normSpouses ? `vo chong ${normSpouses}` : '',
+      normPlace,
+      birthOrderStr,
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    if (!tokens.every((tk) => combinedHaystack.includes(tk))) {
+      continue;
+    }
 
     let score = 0;
-    if (normName === normQuery) score = 100;
-    else if (normName.startsWith(normQuery)) score = 80;
-    else if (normName.includes(normQuery)) score = 60;
-    else if (normOther && normOther.includes(normQuery)) score = 45;
-    else if (normId.includes(normQuery)) score = 40;
-    else if (yearStr && yearStr.includes(normQuery)) score = 30;
-    else if (normBranch.includes(normQuery) || genStr.includes(normQuery)) score = 20;
-
-    if (score > 0) {
-      scored.push({ member: m, score });
+    const nameTokenHits = tokens.filter((tk) => normName.includes(tk)).length;
+    if (normName === normQuery) score = 120;
+    else if (normId === normQuery) score = 115;
+    else if (normName.startsWith(normQuery)) score = 104;
+    else if (normName.includes(normQuery)) score = 96;
+    else if (tokens.every((tk) => normName.includes(tk))) score = 90;
+    else if (nameTokenHits > 0) {
+      // Name + disambiguator (e.g. "thi xuan dung", "minh 1986", "xuan doi 12")
+      score = 68 + Math.min(18, nameTokenHits * 6);
+    } else if (normId.includes(normQuery)) score = 60;
+    else if (normOther && normOther.includes(normQuery)) score = 58;
+    else if (normFather.includes(normQuery) || normMother.includes(normQuery)) {
+      score = 52;
+    } else if (normSpouses.includes(normQuery)) {
+      score = 48;
+    } else if (yearStr && yearStr.includes(normQuery)) {
+      score = 40;
+    } else {
+      score = 30;
     }
+
+    scored.push({ member: m, score });
   }
 
   scored.sort(

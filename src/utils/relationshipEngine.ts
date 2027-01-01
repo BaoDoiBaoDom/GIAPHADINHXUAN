@@ -51,7 +51,7 @@ export function buildNewRelativeDraft(
   const anchorMarriages = getMemberMarriages(anchor, activeMembers, marriages);
   const anchorGen = resolveEffectiveMemberGeneration(anchor, lineageMap);
   const anchorBranch =
-    resolveEffectiveMemberBranch(anchor, lineageMap) || 'Chi Trưởng';
+    resolveEffectiveMemberBranch(anchor, lineageMap) || 'Đinh Xuân';
 
   if (role === 'child') {
     // Auto-fill the other parent if anchor has an active marriage
@@ -187,7 +187,8 @@ export function planLinkParentChild(
   parentRole: 'father' | 'mother',
   members: Member[],
   marriages: Marriage[],
-  relationType: ParentRelationType = 'ruot'
+  relationType: ParentRelationType = 'ruot',
+  options?: { allowReplaceExistingParent?: boolean }
 ): RelationPlanResult {
   const parent = members.find((m) => m.id === parentId && !m.isDeleted);
   const child = members.find((m) => m.id === childId && !m.isDeleted);
@@ -212,6 +213,27 @@ export function planLinkParentChild(
       removedMarriageIds: [],
       summaryNote: '',
     };
+  }
+
+  // Prevent accidentally overwriting an already-assigned different father/mother
+  const existingParentId = parentRole === 'father' ? child.fatherId : child.motherId;
+  if (
+    existingParentId &&
+    existingParentId !== parent.id &&
+    !options?.allowReplaceExistingParent
+  ) {
+    const existingParent = members.find((m) => m.id === existingParentId && !m.isDeleted);
+    if (existingParent) {
+      const roleLabel = parentRole === 'father' ? 'Cha' : 'Mẹ';
+      return {
+        ok: false,
+        error: `"${child.fullName}" hiện đã gắn ${roleLabel} là "${existingParent.fullName}". Hãy gỡ ${roleLabel} cũ trước hoặc xác nhận thay thế nếu muốn đổi.`,
+        updatedMembers: [],
+        upsertedMarriages: [],
+        removedMarriageIds: [],
+        summaryNote: '',
+      };
+    }
   }
 
   const nextChild: Member = {
@@ -382,6 +404,21 @@ export function planLinkSpouseMarriage(
     return {
       ok: false,
       error: 'Không thể tạo quan hệ hôn nhân giữa Cha/Mẹ và Con.',
+      updatedMembers: [],
+      upsertedMarriages: [],
+      removedMarriageIds: [],
+      summaryNote: '',
+    };
+  }
+
+  // Prevent sibling-to-sibling marriage (sharing fatherId or motherId)
+  if (
+    (a.fatherId && a.fatherId === b.fatherId) ||
+    (a.motherId && a.motherId === b.motherId)
+  ) {
+    return {
+      ok: false,
+      error: `Không thể tạo quan hệ hôn nhân giữa anh/chị/em cùng Cha/Mẹ (${a.fullName} và ${b.fullName}).`,
       updatedMembers: [],
       upsertedMarriages: [],
       removedMarriageIds: [],
@@ -681,6 +718,31 @@ export function planLinkSibling(
   if (!anchorHasParents && !siblingHasParents) {
     return emptyFail(
       `Cả "${anchor.fullName}" và "${sibling.fullName}" đều chưa có hồ sơ Cha hoặc Mẹ. Hãy gắn Cha hoặc Mẹ cho một trong hai người trước rồi gắn anh/chị/em.`
+    );
+  }
+
+  // Prevent silently overwriting conflicting existing parents on either member
+  const fatherConflict = Boolean(
+    anchor.fatherId && sibling.fatherId && anchor.fatherId !== sibling.fatherId
+  );
+  const motherConflict = Boolean(
+    anchor.motherId && sibling.motherId && anchor.motherId !== sibling.motherId
+  );
+  if (fatherConflict || motherConflict) {
+    const conflictFather = sibling.fatherId
+      ? active.find((m) => m.id === sibling.fatherId)?.fullName
+      : undefined;
+    const conflictMother = sibling.motherId
+      ? active.find((m) => m.id === sibling.motherId)?.fullName
+      : undefined;
+    const existingLabel = [
+      conflictFather ? `Cha: ${conflictFather}` : null,
+      conflictMother ? `Mẹ: ${conflictMother}` : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    return emptyFail(
+      `Không thể gắn anh/chị/em vì "${sibling.fullName}" đã gắn cha/mẹ khác (${existingLabel}). Nếu nhập nhầm trước đó, hãy gỡ cha/mẹ cũ trên hồ sơ "${sibling.fullName}" trước.`
     );
   }
 

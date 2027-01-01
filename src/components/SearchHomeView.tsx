@@ -1534,6 +1534,17 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                   const kinshipLabel = kinshipLabelMap.get(member.id);
                   const lifespan = formatMemberYears(member);
                   const parentSummary = formatParentSummaryLine(member, memberById);
+                  const memberSpouses = familyRelations.spousesById.get(member.id) ?? [];
+                  const spouseSummary =
+                    memberSpouses.length > 0
+                      ? `${member.gender === 'female' ? 'Chồng' : 'Vợ'}: ${memberSpouses
+                          .slice(0, 2)
+                          .map((s) => s.fullName)
+                          .join(', ')}${memberSpouses.length > 2 ? ` (+${memberSpouses.length - 2})` : ''}`
+                      : '';
+                  const familyDisambigLine = [parentSummary, spouseSummary]
+                    .filter(Boolean)
+                    .join(' · ');
                   const isActiveRow = idx === activeResultIdx;
                   const isEmailMatch = Boolean(matchReason?.startsWith('Khớp Gmail:'));
                   const isPhoneMatch = Boolean(matchReason?.startsWith('Khớp SĐT:'));
@@ -1559,6 +1570,11 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                                 query={highlightTerms.length > 0 ? highlightTerms : parsedQuery.textTokens}
                               />
                             </span>
+                            {member.otherName && (
+                              <span className="text-[11px] text-stone-500 truncate max-w-[180px]">
+                                ({member.otherName})
+                              </span>
+                            )}
                             {kInfo?.isMarriedOutDaughter && (
                               <span className="text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-emerald-950/[0.06] text-emerald-900 whitespace-nowrap">
                                 Xuất giá
@@ -1593,16 +1609,17 @@ export const SearchHomeView: React.FC<SearchHomeViewProps> = ({
                           <p className="text-[12.5px] text-stone-600 mt-0.5 truncate tabular-nums">
                             <span className="font-medium text-stone-800">{doiLabel}</span>
                             {safeBranch ? ` · ${safeBranch}` : ''}
+                            {member.birthOrder ? ` · Con thứ ${member.birthOrder}` : ''}
                             {lifespan ? ` · ${lifespan}` : ''}
                             {!member.isLiving && member.lunarMemorialDate
                               ? ` · Giỗ ${formatLunarShort(member.lunarMemorialDate, member.isLunarLeapDeath)}`
                               : ''}
                             {member.id ? ` · ${member.id}` : ''}
                           </p>
-                          {parentSummary && (
+                          {familyDisambigLine && (
                             <p className="text-[11.5px] text-stone-500 mt-0.5 truncate">
                               <HighlightedText
-                                text={parentSummary}
+                                text={familyDisambigLine}
                                 query={highlightTerms.length > 0 ? highlightTerms : parsedQuery.textTokens}
                               />
                             </p>

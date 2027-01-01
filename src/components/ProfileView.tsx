@@ -87,13 +87,18 @@ import { formatCleanLocationLabel } from '../utils/clanMapGeo';
 import { LivingLocationInput } from './LivingLocationInput';
 import { LocationPinPickerModal } from './LocationPinPickerModal';
 import {
+  autoConvertLunarToSolar,
   autoConvertSolarDeathToLunar,
+  autoConvertSolarToLunarText,
   computeRelativeAutoInference,
   packAcademicAndOccupation,
+  packBirthDateSolarAndLunar,
   packOtherNameAndCourtesy,
   packZaloAndNotes,
   parseFlexibleDateInput,
+  parseFlexibleLunarInput,
   unpackAcademicAndOccupation,
+  unpackBirthDateSolarAndLunar,
   unpackOtherNameAndCourtesy,
   unpackZaloAndNotes,
 } from '../utils/memberFormTools';
@@ -122,6 +127,7 @@ import {
   sanitizeId,
   validateEditRequestNote,
   validateFlexibleDateText,
+  validateLunarDateText,
   validateLunarMemorialDateText,
   validateMemberGraphIntegrity,
   validatePrivatePiiInput,
@@ -133,6 +139,7 @@ import { MediaUploadModal } from './MediaUploadModal';
 import { MemberAvatar } from './MemberAvatar';
 import { PhotoPickerModal } from './PhotoPickerModal';
 import { SearchableMemberPicker } from './SearchableMemberPicker';
+import { inspectLinkCandidateWarning } from '../utils/relationshipCandidates';
 
 type ProfileSectionId = 'about' | 'family' | 'media' | 'origin' | 'timeline';
 
@@ -188,7 +195,8 @@ interface ProfileViewProps {
     parentId: string,
     childId: string,
     parentRole: 'father' | 'mother',
-    relationType?: ParentRelationType
+    relationType?: ParentRelationType,
+    options?: { allowReplaceExistingParent?: boolean }
   ) => Promise<{ ok: boolean; message: string }>;
   onUnlinkParentChild?: (
     childId: string,
@@ -336,6 +344,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [pickSiblingId, setPickSiblingId] = useState('');
   const [showLinkChildBox, setShowLinkChildBox] = useState(false);
   const [pickChildId, setPickChildId] = useState('');
+  const [pickChildRelType, setPickChildRelType] = useState<ParentRelationType>('ruot');
+  const [confirmReplaceChildParent, setConfirmReplaceChildParent] = useState(false);
+  const [autoLinkSpouseForChild, setAutoLinkSpouseForChild] = useState(true);
 
   // Unified Edit Profile Modal state (100% synced with Smart Grouped Add Member form)
   type EditFocusSection = 'core' | 'extended' | 'pii' | 'advanced';
@@ -364,8 +375,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     member.birthOrder ? String(member.birthOrder) : ''
   );
   const [draftBirthInput, setDraftBirthInput] = useState(
-    member.birthDate || (member.birthYear ? String(member.birthYear) : '')
+    () => unpackBirthDateSolarAndLunar(member.birthDate, member.birthYear).solarText
   );
+  const [draftBirthLunarInput, setDraftBirthLunarInput] = useState(
+    () => unpackBirthDateSolarAndLunar(member.birthDate, member.birthYear).lunarText
+  );
+  const [draftBirthLunarLeap, setDraftBirthLunarLeap] = useState(
+    () => unpackBirthDateSolarAndLunar(member.birthDate, member.birthYear).isLunarLeap
+  );
+  const [draftBirthLunarHint, setDraftBirthLunarHint] = useState<string | null>(null);
   const [draftIsLiving, setDraftIsLiving] = useState(member.isLiving);
   const [draftDeathInput, setDraftDeathInput] = useState(
     member.deathDateSolar || (member.deathYear ? String(member.deathYear) : '')
@@ -529,6 +547,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     motherRelation: ParentRelationType;
     birthOrder: string;
     birthInput: string;
+    birthLunarInput: string;
+    birthLunarLeap: boolean;
     isLiving: boolean;
     deathInput: string;
     lunarMemorial: string;
@@ -559,6 +579,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     const unpackedName = unpackOtherNameAndCourtesy(sourceMember.otherName);
     const unpackedOcc = unpackAcademicAndOccupation(sourceMember.occupation);
     const unpackedPiiNotes = unpackZaloAndNotes(sourcePii?.internalNotes);
+    const unpackedBirth = unpackBirthDateSolarAndLunar(sourceMember.birthDate, sourceMember.birthYear);
     const initialGen = String(
       sourceMember.generationOverride && sourceMember.generationOverride > 0
         ? sourceMember.generationOverride
@@ -570,8 +591,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     const initialManualGen = Boolean(
       sourceMember.generationOverride && sourceMember.generationOverride > 0
     );
-    const initialBirthInput =
-      sourceMember.birthDate || (sourceMember.birthYear ? String(sourceMember.birthYear) : '');
+    const initialBirthInput = unpackedBirth.solarText;
+    const initialBirthLunarInput = unpackedBirth.lunarText;
+    const initialBirthLunarLeap = unpackedBirth.isLunarLeap;
     const initialDeathInput =
       sourceMember.deathDateSolar || (sourceMember.deathYear ? String(sourceMember.deathYear) : '');
     const initialVisibility: 'public' | 'private' =
@@ -591,6 +613,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setDraftMotherRelation(sourceMember.motherRelation ?? 'ruot');
     setDraftBirthOrder(sourceMember.birthOrder ? String(sourceMember.birthOrder) : '');
     setDraftBirthInput(initialBirthInput);
+    setDraftBirthLunarInput(initialBirthLunarInput);
+    setDraftBirthLunarLeap(initialBirthLunarLeap);
+    setDraftBirthLunarHint(null);
     setDraftIsLiving(sourceMember.isLiving);
     setDraftDeathInput(initialDeathInput);
     setDraftLunarMemorial(sourceMember.lunarMemorialDate ?? '');
@@ -637,6 +662,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       motherRelation: sourceMember.motherRelation ?? 'ruot',
       birthOrder: sourceMember.birthOrder ? String(sourceMember.birthOrder) : '',
       birthInput: initialBirthInput,
+      birthLunarInput: initialBirthLunarInput,
+      birthLunarLeap: initialBirthLunarLeap,
       isLiving: sourceMember.isLiving,
       deathInput: initialDeathInput,
       lunarMemorial: sourceMember.lunarMemorialDate ?? '',
@@ -719,6 +746,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             motherRelation: draftMotherRelation,
             birthOrder: draftBirthOrder,
             birthInput: draftBirthInput,
+            birthLunarInput: draftBirthLunarInput,
+            birthLunarLeap: draftBirthLunarLeap,
             isLiving: draftIsLiving,
             deathInput: draftDeathInput,
             lunarMemorial: draftLunarMemorial,
@@ -759,6 +788,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       draftMotherRelation,
       draftBirthOrder,
       draftBirthInput,
+      draftBirthLunarInput,
+      draftBirthLunarLeap,
       draftIsLiving,
       draftDeathInput,
       draftLunarMemorial,
@@ -986,17 +1017,89 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     [members, member.id]
   );
 
-  // Smart helper: when linking a Father and Mother is not yet linked, check if chosen Father has 1 female spouse
-  const selectedFatherSingleSpouse = useMemo(() => {
-    if (showLinkParentRole !== 'father' || mother || !pickParentId) return null;
-    const fatherObj = members.find((m) => m.id === pickParentId && !m.isDeleted);
-    if (!fatherObj) return null;
-    const femaleSpouses = getMemberMarriages(fatherObj, members, marriages)
+  // Smart helper: symmetrically detects unique opposite-gender spouse when linking Father (auto-suggest Mother) or Mother (auto-suggest Father)
+  const selectedParentSingleSpouse = useMemo(() => {
+    if (!showLinkParentRole || !pickParentId) return null;
+    if (showLinkParentRole === 'father' && mother) return null;
+    if (showLinkParentRole === 'mother' && father) return null;
+    const parentObj = members.find((m) => m.id === pickParentId && !m.isDeleted);
+    if (!parentObj) return null;
+    const targetGender: 'male' | 'female' = showLinkParentRole === 'father' ? 'female' : 'male';
+    const matchingSpouses = getMemberMarriages(parentObj, members, marriages)
       .map((info) => info.spouse)
-      .filter((sp) => !sp.isDeleted && sp.id !== member.id && sp.gender === 'female');
-    const unique = Array.from(new Map(femaleSpouses.map((s) => [s.id, s])).values());
+      .filter((sp) => !sp.isDeleted && sp.id !== member.id && sp.gender === targetGender);
+    const unique = Array.from(new Map(matchingSpouses.map((s) => [s.id, s])).values());
     return unique.length === 1 ? unique[0] : null;
-  }, [showLinkParentRole, mother, pickParentId, members, marriages, member.id]);
+  }, [showLinkParentRole, father, mother, pickParentId, members, marriages, member.id]);
+
+  // Smart helper: when attaching an existing Child to `member`, check if `member` has 1 unique opposite-gender spouse and child is missing that parent
+  const memberSingleSpouseForChild = useMemo(() => {
+    if (!showLinkChildBox || !pickChildId) return null;
+    const chosenChild = members.find((m) => m.id === pickChildId && !m.isDeleted);
+    if (!chosenChild) return null;
+    const otherParentRole: 'father' | 'mother' = member.gender === 'female' ? 'father' : 'mother';
+    if (otherParentRole === 'father' && chosenChild.fatherId) return null;
+    if (otherParentRole === 'mother' && chosenChild.motherId) return null;
+    const targetGender: 'male' | 'female' = otherParentRole === 'father' ? 'male' : 'female';
+    const spouses = marriageInfos
+      .map((info) => info.spouse)
+      .filter((sp) => !sp.isDeleted && sp.id !== chosenChild.id && sp.gender === targetGender);
+    const unique = Array.from(new Map(spouses.map((s) => [s.id, s])).values());
+    return unique.length === 1 ? { spouse: unique[0], role: otherParentRole } : null;
+  }, [showLinkChildBox, pickChildId, members, member.gender, marriageInfos]);
+
+  const baseProfileRelationContext = useMemo(
+    () => ({
+      subjectId: member.id,
+      subjectGender: member.gender,
+      subjectGeneration: member.generation,
+      subjectBirthYear: member.birthYear,
+      subjectBranch: member.branch,
+      subjectFatherId: member.fatherId,
+      subjectMotherId: member.motherId,
+      subjectSpouseIds: marriageInfos.map((info) => info.spouse.id),
+      subjectChildIds: children.map((c) => c.id),
+    }),
+    [member, marriageInfos, children]
+  );
+
+  const pickChildWarning = useMemo(
+    () =>
+      pickChildId
+        ? inspectLinkCandidateWarning(pickChildId, members, marriages, {
+            ...baseProfileRelationContext,
+            role: 'child',
+          })
+        : {},
+    [pickChildId, members, marriages, baseProfileRelationContext]
+  );
+
+  const pickSpouseWarning = useMemo(
+    () =>
+      pickSpouseId
+        ? inspectLinkCandidateWarning(pickSpouseId, members, marriages, {
+            ...baseProfileRelationContext,
+            role: 'spouse',
+          })
+        : {},
+    [pickSpouseId, members, marriages, baseProfileRelationContext]
+  );
+
+  const pickSiblingSyncPreview = useMemo(() => {
+    if (!pickSiblingId) return null;
+    const sib = members.find((m) => m.id === pickSiblingId && !m.isDeleted);
+    if (!sib) return null;
+    const anchorHasParents = Boolean(member.fatherId || member.motherId);
+    const sourceFatherId = anchorHasParents ? member.fatherId : sib.fatherId;
+    const sourceMotherId = anchorHasParents ? member.motherId : sib.motherId;
+    const fObj = sourceFatherId ? members.find((m) => m.id === sourceFatherId && !m.isDeleted) : null;
+    const mObj = sourceMotherId ? members.find((m) => m.id === sourceMotherId && !m.isDeleted) : null;
+    const receiverName = anchorHasParents ? sib.fullName : member.fullName;
+    const parentsStr = [fObj ? `Cha: ${fObj.fullName}` : null, mObj ? `Mẹ: ${mObj.fullName}` : null]
+      .filter(Boolean)
+      .join(' · ');
+    return parentsStr ? `Sẽ đồng bộ cho ${receiverName}: ${parentsStr}.` : null;
+  }, [pickSiblingId, members, member]);
 
   // Member's personal albums (Albums belong to personal Kho ảnh!)
   const memberAlbums = useMemo(() => {
@@ -1333,6 +1436,46 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
+  const handleDraftBirthInputChange = (val: string) => {
+    setDraftBirthInput(val);
+    const parsed = parseFlexibleDateInput(val);
+    if (parsed.isFullDate) {
+      const lunar = autoConvertSolarToLunarText(val);
+      if (lunar) {
+        setDraftBirthLunarInput(lunar.lunarFull);
+        setDraftBirthLunarLeap(lunar.isLeap);
+        setDraftBirthLunarHint(
+          `Tự đổi Âm lịch: ${lunar.lunarFull}`
+        );
+        return;
+      }
+    }
+    setDraftBirthLunarHint(null);
+  };
+
+  const handleDraftBirthLunarChange = (val: string, leapOverride?: boolean) => {
+    const useLeap = leapOverride ?? draftBirthLunarLeap;
+    setDraftBirthLunarInput(val);
+    const parsed = parseFlexibleLunarInput(val, useLeap);
+    if (parsed.isLeap && leapOverride === undefined) {
+      setDraftBirthLunarLeap(true);
+    }
+    const existingSolarYear = parseFlexibleDateInput(draftBirthInput).year;
+    const fallbackYear = parsed.year ?? existingSolarYear;
+    if (parsed.day && parsed.month && fallbackYear) {
+      const solar = autoConvertLunarToSolar(val, {
+        isLeap: parsed.isLeap || useLeap,
+        fallbackYear,
+      });
+      if (solar) {
+        setDraftBirthInput(solar.solarDate);
+        setDraftBirthLunarHint(`Tự đổi Dương lịch: ${solar.solarDate}`);
+        return;
+      }
+    }
+    setDraftBirthLunarHint(null);
+  };
+
   const handleDraftDeathInputChange = (val: string) => {
     setDraftDeathInput(val);
     const conv = autoConvertSolarDeathToLunar(val);
@@ -1340,13 +1483,36 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       setDraftLunarMemorial(conv.lunarMemorialDate);
       setDraftIsLunarLeapDeath(conv.isLunarLeapDeath);
       setDraftAutoLunarHint(
-        `Đã tự quy đổi ngày mất ${conv.normalizedSolar} → Giỗ Âm lịch: ${conv.lunarMemorialDate}${
+        `Tự đổi Âm lịch: ${conv.lunarMemorialDate}${
           conv.isLunarLeapDeath ? ' (tháng nhuận)' : ''
         }`
       );
     } else {
       setDraftAutoLunarHint(null);
     }
+  };
+
+  const handleDraftDeathLunarChange = (val: string, leapOverride?: boolean) => {
+    const useLeap = leapOverride ?? draftIsLunarLeapDeath;
+    setDraftLunarMemorial(val);
+    const parsed = parseFlexibleLunarInput(val, useLeap);
+    if (parsed.isLeap && leapOverride === undefined) {
+      setDraftIsLunarLeapDeath(true);
+    }
+    const existingDeathYear = parseFlexibleDateInput(draftDeathInput).year;
+    const fallbackYear = parsed.year ?? existingDeathYear;
+    if (parsed.day && parsed.month && fallbackYear) {
+      const solar = autoConvertLunarToSolar(val, {
+        isLeap: parsed.isLeap || useLeap,
+        fallbackYear,
+      });
+      if (solar) {
+        setDraftDeathInput(solar.solarDate);
+        setDraftAutoLunarHint(`Tự đổi Dương lịch: ${solar.solarDate}`);
+        return;
+      }
+    }
+    setDraftAutoLunarHint(null);
   };
 
   const handleReloadLatestForConflict = async () => {
@@ -1410,17 +1576,40 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       }
     }
 
-    const birthErr = validateFlexibleDateText(draftBirthInput, 'Ngày / Năm sinh', {
+    const birthErr = validateFlexibleDateText(draftBirthInput, 'Ngày / Năm sinh (Dương lịch)', {
       disallowFutureYear: true,
       referenceYear: currentYear,
     });
     if (birthErr) fieldErrors.birthDate = birthErr;
 
-    const parsedBirth = parseFlexibleDateInput(draftBirthInput);
+    const birthLunarErr = validateLunarDateText(draftBirthLunarInput, 'Ngày sinh (Âm lịch)', {
+      allowYearOnly: true,
+      disallowFutureYear: true,
+      referenceYear: currentYear,
+    });
+    if (birthLunarErr) fieldErrors.birthLunar = birthLunarErr;
+
+    const packedBirth = packBirthDateSolarAndLunar(
+      draftBirthInput,
+      draftBirthLunarInput,
+      draftBirthLunarLeap
+    );
     const parsedDeath = !draftIsLiving ? parseFlexibleDateInput(draftDeathInput) : null;
+    const parsedDeathLunar = parseFlexibleLunarInput(
+      !draftIsLiving ? draftLunarMemorial : '',
+      !draftIsLiving ? draftIsLunarLeapDeath : false
+    );
+    const normalizedLunarMemorial = !draftIsLiving
+      ? parsedDeathLunar.day && parsedDeathLunar.month
+        ? `${String(parsedDeathLunar.day).padStart(2, '0')}/${String(parsedDeathLunar.month).padStart(2, '0')} ÂL`
+        : draftLunarMemorial.trim()
+      : '';
+    const resolvedDeathYear = !draftIsLiving
+      ? parsedDeath?.year ?? parsedDeathLunar.year
+      : undefined;
 
     if (!draftIsLiving) {
-      const deathErr = validateFlexibleDateText(draftDeathInput, 'Ngày / Năm mất', {
+      const deathErr = validateFlexibleDateText(draftDeathInput, 'Ngày / Năm mất (Dương lịch)', {
         disallowFutureYear: true,
         referenceYear: currentYear,
       });
@@ -1430,9 +1619,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       if (lunarErr) fieldErrors.lunarMemorialDate = lunarErr;
 
       if (
-        parsedBirth.year !== undefined &&
-        parsedDeath?.year !== undefined &&
-        parsedDeath.year < parsedBirth.year
+        packedBirth.birthYear !== undefined &&
+        resolvedDeathYear !== undefined &&
+        resolvedDeathYear < packedBirth.birthYear
       ) {
         fieldErrors.deathDate = 'Năm mất không thể nhỏ hơn năm sinh.';
       }
@@ -1478,13 +1667,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             ? undefined
             : member.motherRelation,
       birthOrder: parsedBirthOrder,
-      birthDate: parsedBirth.normalizedDate || undefined,
-      birthYear: parsedBirth.year,
+      birthDate: packedBirth.birthDate || undefined,
+      birthYear: packedBirth.birthYear,
       isLiving: draftIsLiving,
       deathDateSolar: !draftIsLiving ? parsedDeath?.normalizedDate || undefined : undefined,
-      deathYear: !draftIsLiving ? parsedDeath?.year : undefined,
-      lunarMemorialDate: !draftIsLiving ? draftLunarMemorial.trim() || undefined : undefined,
-      isLunarLeapDeath: !draftIsLiving ? draftIsLunarLeapDeath : false,
+      deathYear: !draftIsLiving ? resolvedDeathYear : undefined,
+      lunarMemorialDate: !draftIsLiving ? normalizedLunarMemorial || undefined : undefined,
+      isLunarLeapDeath: !draftIsLiving ? draftIsLunarLeapDeath || parsedDeathLunar.isLeap : false,
       isClanMemorial: !draftIsLiving ? draftIsClanMemorial : false,
       burialPlace: !draftIsLiving ? draftBurialPlace.trim() || undefined : undefined,
       birthPlace: draftBirthPlace.trim() || undefined,
@@ -2965,14 +3154,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <SearchableMemberPicker
                       id="profile-link-parent"
                       label={`Gắn ${showLinkParentRole === 'father' ? 'Cha' : 'Mẹ'} đã có trong gia phả`}
-                      placeholder={`Gõ tên ${showLinkParentRole === 'father' ? 'Cha' : 'Mẹ'} để tìm nhanh...`}
+                      placeholder={`Chọn hoặc gõ tên ${showLinkParentRole === 'father' ? 'Cha' : 'Mẹ'}, năm sinh...`}
                       members={members}
+                      marriages={marriages}
                       selectedId={pickParentId}
                       onSelect={setPickParentId}
                       gender={showLinkParentRole === 'father' ? 'male' : 'female'}
                       excludeIds={[member.id]}
+                      relationContext={{
+                        ...baseProfileRelationContext,
+                        role: showLinkParentRole,
+                      }}
                     />
-                    {selectedFatherSingleSpouse && (
+                    {selectedParentSingleSpouse && (
                       <label className="flex items-center gap-2 rounded-lg border border-emerald-900/20 bg-emerald-50/70 px-2.5 py-2 text-emerald-950 cursor-pointer">
                         <input
                           type="checkbox"
@@ -2981,8 +3175,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           className="rounded border-emerald-700 text-emerald-900"
                         />
                         <span>
-                          Tự động gắn luôn Mẹ là{' '}
-                          <strong>{selectedFatherSingleSpouse.fullName}</strong> (vợ của Cha)
+                          Tự động gắn luôn {showLinkParentRole === 'father' ? 'Mẹ' : 'Cha'} là{' '}
+                          <strong>{selectedParentSingleSpouse.fullName}</strong> (
+                          {showLinkParentRole === 'father' ? 'vợ của Cha' : 'chồng của Mẹ'})
                         </span>
                       </label>
                     )}
@@ -2990,17 +3185,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       <select
                         value={pickParentRelType}
                         onChange={(e) => setPickParentRelType(e.target.value as ParentRelationType)}
-                        className="min-h-[34px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white"
+                        className="min-h-[38px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white"
                       >
                         <option value="ruot">Ruột thịt</option>
                         <option value="nuoi">Nhận nuôi</option>
                         <option value="ke">Cha dượng / Mẹ kế</option>
+                        <option value="rieng">Con riêng</option>
                       </select>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => setShowLinkParentRole(null)}
-                          className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white cursor-pointer"
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white cursor-pointer whitespace-nowrap shrink-0"
                         >
                           Hủy
                         </button>
@@ -3018,21 +3214,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                               );
                               if (
                                 res.ok &&
-                                showLinkParentRole === 'father' &&
                                 autoLinkSpouseAsMother &&
-                                selectedFatherSingleSpouse
+                                selectedParentSingleSpouse
                               ) {
-                                const momRes = await onLinkParentChild(
-                                  selectedFatherSingleSpouse.id,
+                                const otherRole: 'father' | 'mother' =
+                                  showLinkParentRole === 'father' ? 'mother' : 'father';
+                                const otherRes = await onLinkParentChild(
+                                  selectedParentSingleSpouse.id,
                                   member.id,
-                                  'mother',
+                                  otherRole,
                                   pickParentRelType
                                 );
+                                const mainLabel = showLinkParentRole === 'father' ? 'Cha' : 'Mẹ';
+                                const otherLabel = otherRole === 'father' ? 'Cha' : 'Mẹ';
                                 setRelNotice({
                                   type: 'ok',
-                                  text: momRes.ok
-                                    ? `Đã gắn Cha và tự động gắn luôn Mẹ (${selectedFatherSingleSpouse.fullName}).`
-                                    : `${res.message} (Chưa tự gắn Mẹ: ${momRes.message})`,
+                                  text: otherRes.ok
+                                    ? `Đã gắn ${mainLabel} và tự động gắn luôn ${otherLabel} (${selectedParentSingleSpouse.fullName}).`
+                                    : `${res.message} (Chưa tự gắn ${otherLabel}: ${otherRes.message})`,
                                 });
                               } else {
                                 setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
@@ -3042,7 +3241,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                               setRelBusy(false);
                             }
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
                         >
                           Xác nhận gắn
                         </button>
@@ -3095,30 +3294,40 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         </button>
                         {canEditDirectly && onUnlinkParentChild && (
                           confirmUnlinkKey === unlinkKey ? (
-                            <button
-                              type="button"
-                              disabled={relBusy}
-                              onClick={async () => {
-                                setRelBusy(true);
-                                try {
-                                  const res = await onUnlinkParentChild(member.id, role);
-                                  setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
-                                  setConfirmUnlinkKey(null);
-                                } finally {
-                                  setRelBusy(false);
-                                }
-                              }}
-                              className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer shrink-0 no-print"
-                            >
-                              Gỡ
-                            </button>
+                            <div className="flex items-center gap-1 shrink-0 no-print">
+                              <button
+                                type="button"
+                                disabled={relBusy}
+                                onClick={() => setConfirmUnlinkKey(null)}
+                                className="min-h-[30px] px-2 py-1 rounded border border-[#D8D1C4] bg-white text-stone-700 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                              >
+                                Hủy
+                              </button>
+                              <button
+                                type="button"
+                                disabled={relBusy}
+                                onClick={async () => {
+                                  setRelBusy(true);
+                                  try {
+                                    const res = await onUnlinkParentChild(member.id, role);
+                                    setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
+                                    setConfirmUnlinkKey(null);
+                                  } finally {
+                                    setRelBusy(false);
+                                  }
+                                }}
+                                className="min-h-[30px] px-2.5 py-1 rounded bg-rose-700 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                Xác nhận gỡ
+                              </button>
+                            </div>
                           ) : (
                             <button
                               type="button"
-                              title={`Gỡ liên kết ${role === 'father' ? 'Cha' : 'Mẹ'}`}
+                              title={`Gỡ liên kết ${role === 'father' ? 'Cha' : 'Mẹ'} (không xóa hồ sơ)`}
                               aria-label={`Gỡ liên kết ${person.fullName}`}
                               onClick={() => setConfirmUnlinkKey(unlinkKey)}
-                              className="p-1.5 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0 no-print"
+                              className="p-2 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0 no-print"
                             >
                               <Unlink className="w-3.5 h-3.5" />
                             </button>
@@ -3174,12 +3383,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <SearchableMemberPicker
                       id="profile-link-spouse"
                       label="Gắn hôn phối đã có trong gia phả"
-                      placeholder="Gõ tên Vợ / Chồng để tìm nhanh..."
+                      placeholder="Chọn hoặc gõ tên Vợ / Chồng, cha/mẹ, năm sinh..."
                       members={members}
+                      marriages={marriages}
                       selectedId={pickSpouseId}
                       onSelect={setPickSpouseId}
                       excludeIds={[member.id, ...marriageInfos.map((m) => m.spouse.id)]}
+                      relationContext={{
+                        ...baseProfileRelationContext,
+                        role: 'spouse',
+                      }}
                     />
+                    {pickSpouseWarning.warning && (
+                      <p className="rounded-lg border border-amber-700/25 bg-amber-50 px-2.5 py-1.5 text-[11.5px] text-amber-950">
+                        {pickSpouseWarning.warning}
+                      </p>
+                    )}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <select
@@ -3345,35 +3564,45 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                                 )}
                                 {onUnlinkSpouse && (
                                   confirmUnlinkKey === unlinkKey ? (
-                                    <button
-                                      type="button"
-                                      disabled={relBusy}
-                                      onClick={async () => {
-                                        setRelBusy(true);
-                                        try {
-                                          const res = await onUnlinkSpouse(marriage.id, {
-                                            memberAId: member.id,
-                                            memberBId: spouse.id,
-                                          });
-                                          setRelNotice({
-                                            type: res.ok ? 'ok' : 'err',
-                                            text: res.message,
-                                          });
-                                          setConfirmUnlinkKey(null);
-                                        } finally {
-                                          setRelBusy(false);
-                                        }
-                                      }}
-                                      className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer"
-                                    >
-                                      Gỡ
-                                    </button>
+                                    <div className="flex items-center gap-1 shrink-0 no-print">
+                                      <button
+                                        type="button"
+                                        disabled={relBusy}
+                                        onClick={() => setConfirmUnlinkKey(null)}
+                                        className="min-h-[30px] px-2 py-1 rounded border border-[#D8D1C4] bg-white text-stone-700 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                                      >
+                                        Hủy
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={relBusy}
+                                        onClick={async () => {
+                                          setRelBusy(true);
+                                          try {
+                                            const res = await onUnlinkSpouse(marriage.id, {
+                                              memberAId: member.id,
+                                              memberBId: spouse.id,
+                                            });
+                                            setRelNotice({
+                                              type: res.ok ? 'ok' : 'err',
+                                              text: res.message,
+                                            });
+                                            setConfirmUnlinkKey(null);
+                                          } finally {
+                                            setRelBusy(false);
+                                          }
+                                        }}
+                                        className="min-h-[30px] px-2.5 py-1 rounded bg-rose-700 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                      >
+                                        Xác nhận gỡ
+                                      </button>
+                                    </div>
                                   ) : (
                                     <button
                                       type="button"
-                                      title="Gỡ liên kết hôn phối"
+                                      title="Gỡ liên kết hôn phối (không xóa hồ sơ và giữ nguyên con cái)"
                                       onClick={() => setConfirmUnlinkKey(unlinkKey)}
-                                      className="p-1.5 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                                      className="p-2 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
                                     >
                                       <Unlink className="w-3.5 h-3.5" />
                                     </button>
@@ -3535,17 +3764,32 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <SearchableMemberPicker
                       id="profile-link-sibling"
                       label="Gắn Anh / Chị / Em đã có (tự đồng bộ Cha/Mẹ chung)"
-                      placeholder="Gõ tên Anh / Chị / Em để tìm nhanh..."
+                      placeholder="Chọn hoặc gõ tên Anh / Chị / Em, năm sinh..."
                       members={members}
+                      marriages={marriages}
                       selectedId={pickSiblingId}
                       onSelect={setPickSiblingId}
                       excludeIds={[member.id, ...siblings.map((sb) => sb.id)]}
+                      relationContext={{
+                        ...baseProfileRelationContext,
+                        role: 'sibling',
+                      }}
+                      emptyHint={
+                        !member.fatherId && !member.motherId
+                          ? 'Chưa tìm thấy anh/chị/em cùng đời đã có Cha/Mẹ. Hãy gắn Cha hoặc Mẹ trước nếu muốn ghép hồ sơ mồ côi.'
+                          : 'Không có hồ sơ mồ côi / chưa gắn Cha Mẹ nào phù hợp để ghép anh/chị/em.'
+                      }
                     />
+                    {pickSiblingSyncPreview && (
+                      <p className="rounded-lg border border-emerald-900/20 bg-emerald-50/70 px-2.5 py-1.5 text-[11.5px] text-emerald-950">
+                        {pickSiblingSyncPreview}
+                      </p>
+                    )}
                     <div className="flex justify-end gap-1.5">
                       <button
                         type="button"
                         onClick={() => setShowLinkSiblingBox(false)}
-                        className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white cursor-pointer"
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white cursor-pointer whitespace-nowrap shrink-0"
                       >
                         Hủy
                       </button>
@@ -3562,7 +3806,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             setRelBusy(false);
                           }
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         Gắn Anh/Chị/Em
                       </button>
@@ -3601,30 +3845,40 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           </button>
                           {canEditDirectly && onUnlinkSibling && (
                             confirmUnlinkKey === unlinkKey ? (
-                              <button
-                                type="button"
-                                disabled={relBusy}
-                                onClick={async () => {
-                                  setRelBusy(true);
-                                  try {
-                                    const res = await onUnlinkSibling(member.id, sb.id);
-                                    setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
-                                    setConfirmUnlinkKey(null);
-                                  } finally {
-                                    setRelBusy(false);
-                                  }
-                                }}
-                                className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer shrink-0 no-print"
-                              >
-                                Gỡ
-                              </button>
+                              <div className="flex items-center gap-1 shrink-0 no-print">
+                                <button
+                                  type="button"
+                                  disabled={relBusy}
+                                  onClick={() => setConfirmUnlinkKey(null)}
+                                  className="min-h-[30px] px-2 py-1 rounded border border-[#D8D1C4] bg-white text-stone-700 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                                >
+                                  Hủy
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={relBusy}
+                                  onClick={async () => {
+                                    setRelBusy(true);
+                                    try {
+                                      const res = await onUnlinkSibling(member.id, sb.id);
+                                      setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
+                                      setConfirmUnlinkKey(null);
+                                    } finally {
+                                      setRelBusy(false);
+                                    }
+                                  }}
+                                  className="min-h-[30px] px-2.5 py-1 rounded bg-rose-700 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                >
+                                  Xác nhận gỡ
+                                </button>
+                              </div>
                             ) : (
                               <button
                                 type="button"
-                                title="Gỡ liên kết Anh/Chị/Em"
+                                title="Gỡ liên kết Anh/Chị/Em (tách khỏi Cha/Mẹ chung, không xóa hồ sơ)"
                                 aria-label={`Gỡ liên kết ${sb.fullName}`}
                                 onClick={() => setConfirmUnlinkKey(unlinkKey)}
-                                className="p-1.5 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0 no-print"
+                                className="p-2 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0 no-print"
                               >
                                 <Unlink className="w-3.5 h-3.5" />
                               </button>
@@ -3677,43 +3931,126 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <SearchableMemberPicker
                       id="profile-link-child"
                       label="Gắn Con đã có trong gia phả"
-                      placeholder="Gõ tên Con để tìm nhanh..."
+                      placeholder="Chọn hoặc gõ tên Con, năm sinh..."
                       members={members}
+                      marriages={marriages}
                       selectedId={pickChildId}
-                      onSelect={setPickChildId}
+                      onSelect={(cid) => {
+                        setPickChildId(cid);
+                        setConfirmReplaceChildParent(false);
+                        setAutoLinkSpouseForChild(true);
+                      }}
                       excludeIds={[member.id, ...children.map((c) => c.id)]}
+                      relationContext={{
+                        ...baseProfileRelationContext,
+                        role: 'child',
+                      }}
+                      emptyHint={`Không còn hồ sơ chưa gắn ${member.gender === 'female' ? 'Mẹ' : 'Cha'} nào trong thế hệ phù hợp.`}
                     />
-                    <div className="flex justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setShowLinkChildBox(false)}
-                        className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white cursor-pointer"
+                    {pickChildWarning.wouldReplaceParent && (
+                      <label className="flex items-start gap-2 rounded-lg border border-amber-700/35 bg-amber-50 px-2.5 py-2 text-amber-950 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={confirmReplaceChildParent}
+                          onChange={(e) => setConfirmReplaceChildParent(e.target.checked)}
+                          className="mt-0.5 rounded border-amber-700 text-amber-900"
+                        />
+                        <span>
+                          {pickChildWarning.warning}{' '}
+                          <strong>Tôi xác nhận muốn thay thế.</strong>
+                        </span>
+                      </label>
+                    )}
+                    {memberSingleSpouseForChild && (
+                      <label className="flex items-center gap-2 rounded-lg border border-emerald-900/20 bg-emerald-50/70 px-2.5 py-2 text-emerald-950 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={autoLinkSpouseForChild}
+                          onChange={(e) => setAutoLinkSpouseForChild(e.target.checked)}
+                          className="rounded border-emerald-700 text-emerald-900"
+                        />
+                        <span>
+                          Tự động gắn luôn{' '}
+                          {memberSingleSpouseForChild.role === 'mother' ? 'Mẹ' : 'Cha'} cho con là{' '}
+                          <strong>{memberSingleSpouseForChild.spouse.fullName}</strong>
+                        </span>
+                      </label>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <select
+                        value={pickChildRelType}
+                        onChange={(e) => setPickChildRelType(e.target.value as ParentRelationType)}
+                        className="min-h-[38px] px-2.5 rounded-lg border border-[#D8D1C4] bg-white"
                       >
-                        Hủy
-                      </button>
-                      <button
-                        type="button"
-                        disabled={relBusy || !pickChildId}
-                        onClick={async () => {
-                          setRelBusy(true);
-                          try {
-                            const parentRole = member.gender === 'female' ? 'mother' : 'father';
-                            const res = await onLinkParentChild(
-                              member.id,
-                              pickChildId,
-                              parentRole,
-                              'ruot'
-                            );
-                            setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
-                            if (res.ok) setShowLinkChildBox(false);
-                          } finally {
-                            setRelBusy(false);
+                        <option value="ruot">Con ruột</option>
+                        <option value="nuoi">Con nuôi</option>
+                        <option value="ke">Con kế / dượng</option>
+                        <option value="rieng">Con riêng</option>
+                      </select>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowLinkChildBox(false);
+                            setConfirmReplaceChildParent(false);
+                          }}
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            relBusy ||
+                            !pickChildId ||
+                            (Boolean(pickChildWarning.wouldReplaceParent) && !confirmReplaceChildParent)
                           }
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer"
-                      >
-                        Gắn con
-                      </button>
+                          onClick={async () => {
+                            setRelBusy(true);
+                            try {
+                              const parentRole = member.gender === 'female' ? 'mother' : 'father';
+                              const res = await onLinkParentChild(
+                                member.id,
+                                pickChildId,
+                                parentRole,
+                                pickChildRelType,
+                                { allowReplaceExistingParent: confirmReplaceChildParent }
+                              );
+                              if (
+                                res.ok &&
+                                autoLinkSpouseForChild &&
+                                memberSingleSpouseForChild
+                              ) {
+                                const otherRes = await onLinkParentChild(
+                                  memberSingleSpouseForChild.spouse.id,
+                                  pickChildId,
+                                  memberSingleSpouseForChild.role,
+                                  pickChildRelType
+                                );
+                                const otherLabel =
+                                  memberSingleSpouseForChild.role === 'mother' ? 'Mẹ' : 'Cha';
+                                setRelNotice({
+                                  type: 'ok',
+                                  text: otherRes.ok
+                                    ? `Đã gắn con và tự động gắn luôn ${otherLabel} (${memberSingleSpouseForChild.spouse.fullName}).`
+                                    : res.message,
+                                });
+                              } else {
+                                setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
+                              }
+                              if (res.ok) {
+                                setShowLinkChildBox(false);
+                                setConfirmReplaceChildParent(false);
+                              }
+                            } finally {
+                              setRelBusy(false);
+                            }
+                          }}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-emerald-900 text-white font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          Gắn con
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -3750,30 +4087,40 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           </button>
                           {canEditDirectly && onUnlinkParentChild && (
                             confirmUnlinkKey === unlinkKey ? (
-                              <button
-                                type="button"
-                                disabled={relBusy}
-                                onClick={async () => {
-                                  setRelBusy(true);
-                                  try {
-                                    const res = await onUnlinkParentChild(ch.id, roleToUnlink);
-                                    setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
-                                    setConfirmUnlinkKey(null);
-                                  } finally {
-                                    setRelBusy(false);
-                                  }
-                                }}
-                                className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-semibold cursor-pointer shrink-0 no-print"
-                              >
-                                Gỡ
-                              </button>
+                              <div className="flex items-center gap-1 shrink-0 no-print">
+                                <button
+                                  type="button"
+                                  disabled={relBusy}
+                                  onClick={() => setConfirmUnlinkKey(null)}
+                                  className="min-h-[30px] px-2 py-1 rounded border border-[#D8D1C4] bg-white text-stone-700 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                                >
+                                  Hủy
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={relBusy}
+                                  onClick={async () => {
+                                    setRelBusy(true);
+                                    try {
+                                      const res = await onUnlinkParentChild(ch.id, roleToUnlink);
+                                      setRelNotice({ type: res.ok ? 'ok' : 'err', text: res.message });
+                                      setConfirmUnlinkKey(null);
+                                    } finally {
+                                      setRelBusy(false);
+                                    }
+                                  }}
+                                  className="min-h-[30px] px-2.5 py-1 rounded bg-rose-700 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                >
+                                  Xác nhận gỡ
+                                </button>
+                              </div>
                             ) : (
                               <button
                                 type="button"
-                                title="Gỡ liên kết con"
+                                title="Gỡ liên kết con (không xóa hồ sơ)"
                                 aria-label={`Gỡ liên kết ${ch.fullName}`}
                                 onClick={() => setConfirmUnlinkKey(unlinkKey)}
-                                className="p-1.5 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0 no-print"
+                                className="p-2 rounded text-stone-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0 no-print"
                               >
                                 <Unlink className="w-3.5 h-3.5" />
                               </button>
@@ -4903,8 +5250,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           aria-label={`Chỉnh sửa hồ sơ ${member.fullName}`}
           className="fixed inset-0 mt-0! z-70 bg-stone-950/65 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5 no-print"
         >
-          <div className="bg-white border border-[#DFD8CA] rounded-2xl w-full max-w-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 border-b border-[#EFECE4] bg-[#FAF8F4] flex items-center justify-between gap-3">
+          <div className="bg-white border border-[#DFD8CA] rounded-2xl w-full max-w-[740px] max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-4 sm:px-5 py-3 border-b border-[#EFECE4] bg-[#FAF8F4] flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <h3 className="font-serif text-lg sm:text-xl font-semibold text-stone-900 truncate">
@@ -4919,7 +5266,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     ? 'Đang mở phân khu Liên hệ riêng tư (SĐT, Zalo, Email, CCCD)'
                     : editFocusSection === 'extended'
                       ? 'Đang mở Thông tin lý lịch & mở rộng'
-                      : 'Biểu mẫu thống nhất · Đồng bộ với cấu trúc Thêm thành viên mới'}
+                      : 'Hỗ trợ nhập song song Dương lịch & Âm lịch · Tự động đồng bộ gia phả'}
                   {isEditDirty ? ' · Có thay đổi chưa lưu' : ''}
                 </p>
               </div>
@@ -4938,7 +5285,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               id="profile-comprehensive-edit-form"
               onSubmit={handleSaveProfileModal}
               noValidate
-              className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4"
+              className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3.5"
             >
               {/* Smart Version Conflict Resolution Banner */}
               {versionConflict && (
@@ -5299,12 +5646,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       <SearchableMemberPicker
                         id="profile-edit-father"
                         label="Cha (Liên kết nhanh)"
-                        placeholder="Tìm hồ sơ Cha..."
+                        placeholder="Chọn hoặc tìm Cha theo tên, năm sinh..."
                         members={members}
+                        marriages={marriages}
                         selectedId={draftFatherId}
                         onSelect={handleDraftFatherChange}
                         gender="male"
                         excludeIds={[member.id, ...(draftMotherId ? [draftMotherId] : [])]}
+                        relationContext={{
+                          role: 'father',
+                          subjectId: member.id,
+                          subjectGender: draftGender,
+                          subjectGeneration: Number(draftGeneration) || member.generation,
+                          subjectBirthYear:
+                            parseFlexibleDateInput(draftBirthInput).year ?? member.birthYear,
+                          subjectBranch: draftBranch || member.branch,
+                          subjectFatherId: draftFatherId || undefined,
+                          subjectMotherId: draftMotherId || undefined,
+                          subjectSpouseIds: marriageInfos.map((info) => info.spouse.id),
+                          subjectChildIds: children.map((c) => c.id),
+                        }}
                       />
                       {draftFatherId && (
                         <div className="flex items-center gap-2">
@@ -5347,12 +5708,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       <SearchableMemberPicker
                         id="profile-edit-mother"
                         label="Mẹ (Liên kết nhanh)"
-                        placeholder="Tìm hồ sơ Mẹ..."
+                        placeholder="Chọn hoặc tìm Mẹ theo tên, năm sinh..."
                         members={members}
+                        marriages={marriages}
                         selectedId={draftMotherId}
                         onSelect={handleDraftMotherChange}
                         gender="female"
                         excludeIds={[member.id, ...(draftFatherId ? [draftFatherId] : [])]}
+                        relationContext={{
+                          role: 'mother',
+                          subjectId: member.id,
+                          subjectGender: draftGender,
+                          subjectGeneration: Number(draftGeneration) || member.generation,
+                          subjectBirthYear:
+                            parseFlexibleDateInput(draftBirthInput).year ?? member.birthYear,
+                          subjectBranch: draftBranch || member.branch,
+                          subjectFatherId: draftFatherId || undefined,
+                          subjectMotherId: draftMotherId || undefined,
+                          subjectSpouseIds: marriageInfos.map((info) => info.spouse.id),
+                          subjectChildIds: children.map((c) => c.id),
+                        }}
                       />
                       {draftMotherId && (
                         <div className="flex items-center gap-2">
@@ -5393,16 +5768,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
-                  <label className="sm:col-span-3 space-y-1">
+                {/* Bidirectional Birth Solar & Lunar + Living Status */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 sm:gap-3">
+                  <label className="sm:col-span-4 space-y-1">
                     <span className="font-medium text-stone-700">
-                      Ngày hoặc Năm sinh (Dương lịch)
+                      Ngày / Năm sinh (Dương)
                     </span>
                     <input
                       type="text"
                       value={draftBirthInput}
                       onChange={(e) => {
-                        setDraftBirthInput(e.target.value);
+                        handleDraftBirthInputChange(e.target.value);
                         if (modalFieldErrors.birthDate || modalFieldErrors.birthYear) {
                           setModalFieldErrors((prev) => {
                             const next = { ...prev };
@@ -5412,7 +5788,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           });
                         }
                       }}
-                      placeholder="VD: 15/08/1986 hoặc 1986"
+                      placeholder="DD/MM/YYYY hoặc 1986"
                       className={`w-full min-h-[38px] px-3 rounded-lg border text-sm ${
                         modalFieldErrors.birthDate || modalFieldErrors.birthYear
                           ? 'border-rose-400 bg-rose-50/40'
@@ -5426,8 +5802,55 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     )}
                   </label>
 
-                  <div className="sm:col-span-3 flex flex-col justify-end">
-                    <span className="font-medium text-stone-700 mb-1">Tình trạng hiện tại</span>
+                  <div className="sm:col-span-4 space-y-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <label htmlFor="profile-edit-birth-lunar" className="font-medium text-stone-700">
+                        Ngày sinh (Âm lịch)
+                      </label>
+                      <label className="inline-flex items-center gap-1 text-[11px] text-stone-600 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={draftBirthLunarLeap}
+                          onChange={(e) => {
+                            const nextLeap = e.target.checked;
+                            setDraftBirthLunarLeap(nextLeap);
+                            if (draftBirthLunarInput.trim()) {
+                              handleDraftBirthLunarChange(draftBirthLunarInput, nextLeap);
+                            }
+                          }}
+                          className="w-3.5 h-3.5 accent-emerald-900"
+                        />
+                        <span>Nhuận</span>
+                      </label>
+                    </div>
+                    <input
+                      id="profile-edit-birth-lunar"
+                      type="text"
+                      value={draftBirthLunarInput}
+                      onChange={(e) => {
+                        handleDraftBirthLunarChange(e.target.value);
+                        if (modalFieldErrors.birthLunar) {
+                          setModalFieldErrors((prev) => {
+                            const next = { ...prev };
+                            delete next.birthLunar;
+                            return next;
+                          });
+                        }
+                      }}
+                      placeholder="VD: 15/08/1940 ÂL"
+                      className={`w-full min-h-[38px] px-3 rounded-lg border text-sm ${
+                        modalFieldErrors.birthLunar
+                          ? 'border-rose-400 bg-rose-50/40'
+                          : 'border-[#D8D1C4]'
+                      }`}
+                    />
+                    {modalFieldErrors.birthLunar && (
+                      <p className="text-[11px] text-rose-700">{modalFieldErrors.birthLunar}</p>
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-4 flex flex-col justify-end">
+                    <span className="font-medium text-stone-700 mb-1">Tình trạng</span>
                     <div className="w-full grid grid-cols-2 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] p-0.5 text-xs font-medium">
                       <button
                         type="button"
@@ -5445,7 +5868,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         onClick={() => setDraftIsLiving(false)}
                         className={`min-h-[34px] rounded-md transition-colors cursor-pointer ${
                           !draftIsLiving
-                            ? 'bg-stone-800 text-white font-semibold'
+                            ? 'bg-amber-900 text-white font-semibold'
                             : 'text-stone-600 hover:text-stone-900'
                         }`}
                       >
@@ -5455,9 +5878,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </div>
                 </div>
 
+                {draftBirthLunarHint && (
+                  <p className="text-[11px] font-medium text-emerald-900 bg-emerald-50 border border-emerald-900/20 rounded-lg px-2.5 py-1 inline-flex items-center gap-1">
+                    <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>{draftBirthLunarHint}</span>
+                  </p>
+                )}
+
                 {!draftIsLiving && (
-                  <div className="pt-3 border-t border-[#F0ECE4] space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="pt-3 border-t border-[#F0ECE4] space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
                       <label className="space-y-1">
                         <span className="font-medium text-stone-700">
                           Ngày / Năm mất (Dương lịch)
@@ -5476,7 +5906,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                               });
                             }
                           }}
-                          placeholder="VD: 20/08/2018 hoặc 2018"
+                          placeholder="DD/MM/YYYY (tự đổi ÂL) hoặc 2018"
                           className={`w-full min-h-[38px] px-3 rounded-lg border text-sm ${
                             modalFieldErrors.deathDate || modalFieldErrors.deathYear
                               ? 'border-rose-400 bg-rose-50/40'
@@ -5489,13 +5919,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           </p>
                         )}
                       </label>
-                      <label className="space-y-1">
-                        <span className="font-medium text-stone-700">Ngày giỗ Âm lịch</span>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label htmlFor="profile-edit-death-lunar" className="font-medium text-stone-700">
+                            Ngày mất / Giỗ (Âm lịch)
+                          </label>
+                          <label className="inline-flex items-center gap-1 text-[11px] text-stone-600 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={draftIsLunarLeapDeath}
+                              onChange={(e) => {
+                                const nextLeap = e.target.checked;
+                                setDraftIsLunarLeapDeath(nextLeap);
+                                if (draftLunarMemorial.trim()) {
+                                  handleDraftDeathLunarChange(draftLunarMemorial, nextLeap);
+                                }
+                              }}
+                              className="w-3.5 h-3.5 accent-emerald-900"
+                            />
+                            <span>Nhuận</span>
+                          </label>
+                        </div>
                         <input
+                          id="profile-edit-death-lunar"
                           type="text"
                           value={draftLunarMemorial}
                           onChange={(e) => {
-                            setDraftLunarMemorial(e.target.value);
+                            handleDraftDeathLunarChange(e.target.value);
                             if (modalFieldErrors.lunarMemorialDate) {
                               setModalFieldErrors((prev) => {
                                 const next = { ...prev };
@@ -5504,7 +5954,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                               });
                             }
                           }}
-                          placeholder="VD: 10/07 ÂL"
+                          placeholder="VD: 10/07 ÂL hoặc 10/07/2018 ÂL"
                           className={`w-full min-h-[38px] px-3 rounded-lg border text-sm ${
                             modalFieldErrors.lunarMemorialDate
                               ? 'border-rose-400 bg-rose-50/40'
@@ -5516,7 +5966,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             {modalFieldErrors.lunarMemorialDate}
                           </p>
                         )}
-                      </label>
+                      </div>
                     </div>
 
                     {/* Full-width row for Burial Place + GPS Satellite Pin button */}
@@ -5551,21 +6001,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </div>
 
                     {draftAutoLunarHint && (
-                      <p className="text-[11.5px] font-medium text-emerald-900 bg-emerald-50 border border-emerald-900/20 rounded-lg px-3 py-1.5">
-                        {draftAutoLunarHint}
+                      <p className="text-[11.5px] font-medium text-emerald-900 bg-emerald-50 border border-emerald-900/20 rounded-lg px-3 py-1.5 inline-flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{draftAutoLunarHint}</span>
                       </p>
                     )}
 
                     <div className="flex flex-wrap items-center gap-4">
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-stone-700">
-                        <input
-                          type="checkbox"
-                          checked={draftIsLunarLeapDeath}
-                          onChange={(e) => setDraftIsLunarLeapDeath(e.target.checked)}
-                          className="rounded border-[#D8D1C4]"
-                        />
-                        <span>Tháng nhuận Âm lịch</span>
-                      </label>
                       <label className="inline-flex items-center gap-1.5 cursor-pointer text-stone-700">
                         <input
                           type="checkbox"

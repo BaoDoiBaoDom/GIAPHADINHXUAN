@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Camera,
   Check,
   ChevronDown,
@@ -56,6 +57,7 @@ import type {
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   PRIMARY_OWNER_EMAIL,
+  VersionConflictError,
   formatFriendlyCloudError,
 } from '../lib/firebase';
 import { APPS_SCRIPT_V42_EXPORT_SNIPPET, parseSchemaV42Bundle } from '../utils/importer';
@@ -67,6 +69,9 @@ import {
 } from '../utils/syncEngine';
 import {
   sanitizeId,
+  validateFlexibleDateText,
+  validateLunarDateText,
+  validateLunarMemorialDateText,
   validateMemberGraphIntegrity,
   validatePrivatePiiInput,
 } from '../utils/validation';
@@ -86,15 +91,25 @@ import {
   sanitizeImageOrMediaUrl,
   type MediaStorageConfig,
 } from '../utils/mediaTools';
-import type { RelativeCreationDraft } from '../utils/relationshipEngine';
 import {
+  validateMarriageYears,
+  type RelativeCreationDraft,
+} from '../utils/relationshipEngine';
+import {
+  autoConvertLunarToSolar,
   autoConvertSolarDeathToLunar,
+  autoConvertSolarToLunarText,
   computeRelativeAutoInference,
+  findPotentialDuplicateMembers,
+  inferDefaultLivingStatus,
   packAcademicAndOccupation,
+  packBirthDateSolarAndLunar,
   packOtherNameAndCourtesy,
   packZaloAndNotes,
   parseFlexibleDateInput,
+  parseFlexibleLunarInput,
   unpackAcademicAndOccupation,
+  unpackBirthDateSolarAndLunar,
   unpackOtherNameAndCourtesy,
   unpackZaloAndNotes,
   type MemberFormFamilyOps,
@@ -168,8 +183,10 @@ interface AdminPortalModalProps {
     pii?: MemberPrivatePii,
     newMarriage?: Marriage,
     removedMarriageIds?: string[],
-    familyOps?: MemberFormFamilyOps
+    familyOps?: MemberFormFamilyOps,
+    options?: { forceOverwrite?: boolean; suppressConflictToast?: boolean }
   ) => Promise<void>;
+  onReloadLatestData?: () => Promise<void>;
   onDeleteMember: (memberId: string) => Promise<void>;
   onRestoreMember: (memberId: string) => Promise<void>;
   onPurgeMember: (memberId: string) => Promise<void>;
@@ -235,6 +252,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   onSubmitVerificationRequest,
   onReviewVerificationRequest,
   onSaveMember,
+  onReloadLatestData,
   onDeleteMember,
   onRestoreMember,
   onPurgeMember,
@@ -298,10 +316,14 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   const [verifyMemberId, setVerifyMemberId] = useState<string>(verifiedMemberId ?? '');
   const [verifyNote, setVerifyNote] = useState<string>('');
 
-  // Full Schema v4.2 ThanhVien editor state (grouped & smart-assisted)
+  // Full ThanhVien editor state (grouped & smart-assisted)
   const initialOtherUnpacked = unpackOtherNameAndCourtesy(editingMember?.otherName);
   const initialOccUnpacked = unpackAcademicAndOccupation(editingMember?.occupation);
   const initialZaloUnpacked = unpackZaloAndNotes(editingPrivatePii?.internalNotes);
+  const initialBirthUnpacked = unpackBirthDateSolarAndLunar(
+    editingMember?.birthDate,
+    editingMember?.birthYear
+  );
 
   const [id, setId] = useState(editingMember?.id ?? '');
   const [fullName, setFullName] = useState(editingMember?.fullName ?? '');
@@ -313,7 +335,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     editingMember?.generationOverride ? String(editingMember.generationOverride) : ''
   );
   const [surnameOverride, setSurnameOverride] = useState(editingMember?.surnameOverride ?? '');
-  const [branch, setBranch] = useState(editingMember?.branch ?? 'Chi Trưởng');
+  const [branch, setBranch] = useState(editingMember?.branch ?? 'Đinh Xuân');
   const [birthOrder, setBirthOrder] = useState(
     editingMember?.birthOrder ? String(editingMember.birthOrder) : ''
   );
@@ -321,9 +343,10 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   const [birthYear, setBirthYear] = useState(
     editingMember?.birthYear ? String(editingMember.birthYear) : ''
   );
-  const [birthInput, setBirthInput] = useState(
-    editingMember?.birthDate || (editingMember?.birthYear ? String(editingMember.birthYear) : '')
-  );
+  const [birthInput, setBirthInput] = useState(initialBirthUnpacked.solarText);
+  const [birthLunarInput, setBirthLunarInput] = useState(initialBirthUnpacked.lunarText);
+  const [birthLunarLeap, setBirthLunarLeap] = useState(initialBirthUnpacked.isLunarLeap);
+  const [birthLunarHint, setBirthLunarHint] = useState<string | null>(null);
   const [deathDateSolar, setDeathDateSolar] = useState(editingMember?.deathDateSolar ?? '');
   const [deathYear, setDeathYear] = useState(
     editingMember?.deathYear ? String(editingMember.deathYear) : ''
@@ -333,6 +356,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   );
   const [autoLunarHint, setAutoLunarHint] = useState<string | null>(null);
   const [isLiving, setIsLiving] = useState(editingMember ? editingMember.isLiving : true);
+  const [manualLivingTouched, setManualLivingTouched] = useState(Boolean(editingMember));
+  const [livingAutoHint, setLivingAutoHint] = useState<string | null>(null);
   const [lunarMemorialDate, setLunarMemorialDate] = useState(
     editingMember?.lunarMemorialDate ?? ''
   );
@@ -357,6 +382,12 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     Boolean(editingMember?.birthOrder)
   );
   const advancedSectionRef = useRef<HTMLDivElement | null>(null);
+  const modalBodyRef = useRef<HTMLDivElement | null>(null);
+  const formTopRef = useRef<HTMLDivElement | null>(null);
+  const piiDirtyRef = useRef(false);
+  const [versionConflict, setVersionConflict] = useState<{ message: string } | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [reloadingLatest, setReloadingLatest] = useState(false);
   const [spouseId, setSpouseId] = useState('');
   const [pendingRemovedMarriageIds, setPendingRemovedMarriageIds] = useState<string[]>([]);
   const [marriageStatus, setMarriageStatus] = useState<MarriageStatus>('married');
@@ -444,10 +475,15 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
-  // LOW-01: Sync form state whenever editingMember or async editingPrivatePii updates
+  // Sync form state whenever editingMember updates
   useEffect(() => {
     const unpackedOther = unpackOtherNameAndCourtesy(editingMember?.otherName);
     const unpackedOcc = unpackAcademicAndOccupation(editingMember?.occupation);
+    const unpackedBirth = unpackBirthDateSolarAndLunar(
+      editingMember?.birthDate,
+      editingMember?.birthYear
+    );
+    piiDirtyRef.current = false;
     setId(editingMember?.id ?? '');
     setFullName(editingMember?.fullName ?? '');
     setOtherName(unpackedOther.otherName);
@@ -461,13 +497,14 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     setManualBranchTouched(false);
     setManualBirthOrderTouched(Boolean(editingMember?.birthOrder));
     setSurnameOverride(editingMember?.surnameOverride ?? '');
-    setBranch(editingMember?.branch ?? 'Chi Trưởng');
+    setBranch(editingMember?.branch ?? 'Đinh Xuân');
     setBirthOrder(editingMember?.birthOrder ? String(editingMember.birthOrder) : '');
     setBirthDate(editingMember?.birthDate ?? '');
     setBirthYear(editingMember?.birthYear ? String(editingMember.birthYear) : '');
-    setBirthInput(
-      editingMember?.birthDate || (editingMember?.birthYear ? String(editingMember.birthYear) : '')
-    );
+    setBirthInput(unpackedBirth.solarText);
+    setBirthLunarInput(unpackedBirth.lunarText);
+    setBirthLunarLeap(unpackedBirth.isLunarLeap);
+    setBirthLunarHint(null);
     setDeathDateSolar(editingMember?.deathDateSolar ?? '');
     setDeathYear(editingMember?.deathYear ? String(editingMember.deathYear) : '');
     setDeathSolarInput(
@@ -475,6 +512,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     );
     setAutoLunarHint(null);
     setIsLiving(editingMember ? editingMember.isLiving : true);
+    setManualLivingTouched(Boolean(editingMember));
+    setLivingAutoHint(null);
     setLunarMemorialDate(editingMember?.lunarMemorialDate ?? '');
     setIsLunarLeapDeath(Boolean(editingMember?.isLunarLeapDeath));
     setIsClanMemorial(Boolean(editingMember?.isClanMemorial));
@@ -518,12 +557,15 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     setPhotoUrl(editingMember?.photoUrl ?? '');
     setFamilyCoverUrl(editingMember?.familyCoverUrl ?? '');
     setFormErrors({});
+    setVersionConflict(null);
+    setConfirmDiscard(false);
     setConfirmDeleteMember(false);
   }, [editingMember]);
 
   // Apply prefilled relative creation draft when creating a relative directly from a member profile
   useEffect(() => {
     if (!editingMember && initialRelativeDraft) {
+      piiDirtyRef.current = false;
       setTab('member');
       setId('');
       setFullName('');
@@ -536,12 +578,25 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       setManualBranchTouched(false);
       setManualBirthOrderTouched(false);
       setSurnameOverride('');
-      setBranch(initialRelativeDraft.suggestedBranch || 'Chi Trưởng');
+      setBranch(initialRelativeDraft.suggestedBranch || 'Đinh Xuân');
       setBirthOrder(
         initialRelativeDraft.suggestedBirthOrder
           ? String(initialRelativeDraft.suggestedBirthOrder)
           : ''
       );
+      setBirthInput('');
+      setBirthLunarInput('');
+      setBirthLunarLeap(false);
+      setBirthLunarHint(null);
+      setBirthDate('');
+      setBirthYear('');
+      setDeathSolarInput('');
+      setDeathDateSolar('');
+      setDeathYear('');
+      setLunarMemorialDate('');
+      setIsLunarLeapDeath(false);
+      setIsClanMemorial(false);
+      setAutoLunarHint(null);
       setFatherId(initialRelativeDraft.suggestedFatherId ?? '');
       setMotherId(initialRelativeDraft.suggestedMotherId ?? '');
       setFatherRelation('ruot');
@@ -556,10 +611,33 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       setPhotoUrl('');
       setFamilyCoverUrl('');
       setFormErrors({});
+      setVersionConflict(null);
+      setConfirmDiscard(false);
+
+      // Smart default Living/Deceased inference from linked historical relatives
+      const memberLookup = new Map(members.map((m) => [m.id, m]));
+      const inferredLiving = inferDefaultLivingStatus({
+        father: initialRelativeDraft.suggestedFatherId
+          ? memberLookup.get(initialRelativeDraft.suggestedFatherId)
+          : undefined,
+        mother: initialRelativeDraft.suggestedMotherId
+          ? memberLookup.get(initialRelativeDraft.suggestedMotherId)
+          : undefined,
+        spouse: initialRelativeDraft.suggestedSpouseId
+          ? memberLookup.get(initialRelativeDraft.suggestedSpouseId)
+          : undefined,
+        child: initialRelativeDraft.attachAsParentOfId
+          ? memberLookup.get(initialRelativeDraft.attachAsParentOfId)
+          : undefined,
+      });
+      setIsLiving(inferredLiving.isLiving);
+      setManualLivingTouched(false);
+      setLivingAutoHint(inferredLiving.reason ?? null);
     }
-  }, [editingMember, initialRelativeDraft]);
+  }, [editingMember, initialRelativeDraft, members]);
 
   useEffect(() => {
+    if (piiDirtyRef.current) return;
     const unpackedZalo = unpackZaloAndNotes(editingPrivatePii?.internalNotes);
     setPhone(editingPrivatePii?.phone ?? '');
     setZalo(unpackedZalo.zalo);
@@ -680,6 +758,49 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       mr.husbandId === editingMember.id ? mr.wifeId : mr.husbandId
     );
   }, [editingMember, existingMemberMarriages]);
+
+  const baseDraftRelationContext = useMemo(() => {
+    const effectiveBirthYear =
+      birthYear.trim() && /^\d{4}$/.test(birthYear.trim())
+        ? Number(birthYear.trim())
+        : parseFlexibleDateInput(birthInput).year;
+    const effectiveSpouseIds = Array.from(
+      new Set([...existingPartnerIds, ...(spouseId ? [spouseId] : [])])
+    );
+    const effectiveChildIds = Array.from(
+      new Set([
+        ...currentLinkedChildren.map((c) => c.id),
+        ...(!editingMember && initialRelativeDraft?.attachAsParentOfId
+          ? [initialRelativeDraft.attachAsParentOfId]
+          : []),
+      ])
+    );
+    return {
+      subjectId: editingMember?.id,
+      subjectGender: gender,
+      subjectGeneration: Number(generationOverride || generation) || undefined,
+      subjectBirthYear: effectiveBirthYear,
+      subjectBranch: branch.trim() || undefined,
+      subjectFatherId: fatherId || undefined,
+      subjectMotherId: motherId || undefined,
+      subjectSpouseIds: effectiveSpouseIds,
+      subjectChildIds: effectiveChildIds,
+    };
+  }, [
+    editingMember,
+    gender,
+    generationOverride,
+    generation,
+    birthYear,
+    birthInput,
+    branch,
+    fatherId,
+    motherId,
+    existingPartnerIds,
+    spouseId,
+    currentLinkedChildren,
+    initialRelativeDraft,
+  ]);
 
   const liveAutoInference = useMemo(
     () =>
@@ -833,6 +954,34 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     }
   };
 
+  const maybeInferLivingFromLinks = (overrides: {
+    nextFatherId?: string;
+    nextMotherId?: string;
+    nextSpouseId?: string;
+    nextChildId?: string;
+  }) => {
+    if (editingMember || manualLivingTouched) return;
+    const fId = overrides.nextFatherId !== undefined ? overrides.nextFatherId : fatherId;
+    const mId = overrides.nextMotherId !== undefined ? overrides.nextMotherId : motherId;
+    const spId = overrides.nextSpouseId !== undefined ? overrides.nextSpouseId : spouseId;
+    const cId =
+      overrides.nextChildId ??
+      currentLinkedChildren[0]?.id ??
+      initialRelativeDraft?.attachAsParentOfId;
+    const inferred = inferDefaultLivingStatus({
+      father: fId ? activeMembers.find((m) => m.id === fId) : undefined,
+      mother: mId ? activeMembers.find((m) => m.id === mId) : undefined,
+      spouse: spId ? activeMembers.find((m) => m.id === spId) : undefined,
+      child: cId ? activeMembers.find((m) => m.id === cId) : undefined,
+    });
+    if (!inferred.isLiving) {
+      setIsLiving(false);
+      setLivingAutoHint(inferred.reason ?? null);
+    } else if (!fId && !mId && !spId && !cId) {
+      setLivingAutoHint(null);
+    }
+  };
+
   const handleBirthInputChange = (val: string) => {
     setBirthInput(val);
     const parsed = parseFlexibleDateInput(val);
@@ -841,22 +990,72 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       setBirthDate(parsed.normalizedDate);
       setBirthYear(parsed.year ? String(parsed.year) : '');
       nextYearNum = parsed.year;
+      const lunarConverted = autoConvertSolarToLunarText(val);
+      if (lunarConverted) {
+        setBirthLunarInput(lunarConverted.lunarFull);
+        setBirthLunarLeap(lunarConverted.isLeap);
+        setBirthLunarHint(
+          `Tự đổi Âm lịch: ${lunarConverted.lunarFull}`
+        );
+      } else {
+        setBirthLunarHint(null);
+      }
     } else if (/^\d{4}$/.test(val.trim()) && parsed.year) {
       setBirthDate('');
       setBirthYear(String(parsed.year));
       nextYearNum = parsed.year;
+      setBirthLunarHint(null);
     } else {
       setBirthDate(val.trim());
       if (parsed.year) {
         setBirthYear(String(parsed.year));
         nextYearNum = parsed.year;
-      } else if (!val.trim()) {
+      } else if (!val.trim() && !birthLunarInput.trim()) {
         setBirthYear('');
       }
+      setBirthLunarHint(null);
     }
     if (!editingMember && !manualBirthOrderTouched && (fatherId || motherId)) {
       applyAutoInferenceFromLinks({ nextBirthYear: nextYearNum }, { silentNotice: true });
     }
+  };
+
+  const handleBirthLunarInputChange = (val: string, leapOverride?: boolean) => {
+    const useLeap = leapOverride ?? birthLunarLeap;
+    setBirthLunarInput(val);
+    const parsed = parseFlexibleLunarInput(val, useLeap);
+    if (parsed.isLeap && leapOverride === undefined) {
+      setBirthLunarLeap(true);
+    }
+    const fallbackYear =
+      parsed.year ??
+      (birthYear.trim() && /^\d{4}$/.test(birthYear.trim()) ? Number(birthYear.trim()) : undefined);
+
+    if (parsed.day && parsed.month && fallbackYear) {
+      const solar = autoConvertLunarToSolar(val, {
+        isLeap: parsed.isLeap || useLeap,
+        fallbackYear,
+      });
+      if (solar) {
+        setBirthInput(solar.solarDate);
+        setBirthDate(solar.solarDate);
+        setBirthYear(String(solar.solarYear));
+        setBirthLunarHint(`Tự đổi Dương lịch: ${solar.solarDate}`);
+        if (!editingMember && !manualBirthOrderTouched && (fatherId || motherId)) {
+          applyAutoInferenceFromLinks({ nextBirthYear: solar.solarYear }, { silentNotice: true });
+        }
+        return;
+      }
+    }
+    if (parsed.year && !birthInput.trim()) {
+      setBirthYear(String(parsed.year));
+      if (!editingMember && !manualBirthOrderTouched && (fatherId || motherId)) {
+        applyAutoInferenceFromLinks({ nextBirthYear: parsed.year }, { silentNotice: true });
+      }
+    } else if (!val.trim() && !birthInput.trim()) {
+      setBirthYear('');
+    }
+    setBirthLunarHint(null);
   };
 
   const handleDeathSolarInputChange = (val: string) => {
@@ -870,7 +1069,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
         setLunarMemorialDate(lunar.lunarMemorialDate);
         setIsLunarLeapDeath(lunar.isLunarLeapDeath);
         setAutoLunarHint(
-          `Tự quy đổi: ${lunar.lunarMemorialDate}${lunar.isLunarLeapDeath ? ' (Tháng nhuận)' : ''}`
+          `Tự đổi Âm lịch: ${lunar.lunarMemorialDate}${lunar.isLunarLeapDeath ? ' (Tháng nhuận)' : ''}`
         );
       } else {
         setAutoLunarHint(null);
@@ -883,11 +1082,41 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       setDeathDateSolar(val.trim());
       if (parsed.year) {
         setDeathYear(String(parsed.year));
-      } else if (!val.trim()) {
+      } else if (!val.trim() && !lunarMemorialDate.trim()) {
         setDeathYear('');
       }
       setAutoLunarHint(null);
     }
+  };
+
+  const handleDeathLunarInputChange = (val: string, leapOverride?: boolean) => {
+    const useLeap = leapOverride ?? isLunarLeapDeath;
+    setLunarMemorialDate(val);
+    const parsed = parseFlexibleLunarInput(val, useLeap);
+    if (parsed.isLeap && leapOverride === undefined) {
+      setIsLunarLeapDeath(true);
+    }
+    const fallbackYear =
+      parsed.year ??
+      (deathYear.trim() && /^\d{4}$/.test(deathYear.trim()) ? Number(deathYear.trim()) : undefined);
+
+    if (parsed.day && parsed.month && fallbackYear) {
+      const solar = autoConvertLunarToSolar(val, {
+        isLeap: parsed.isLeap || useLeap,
+        fallbackYear,
+      });
+      if (solar) {
+        setDeathSolarInput(solar.solarDate);
+        setDeathDateSolar(solar.solarDate);
+        setDeathYear(String(solar.solarYear));
+        setAutoLunarHint(`Tự đổi Dương lịch: ${solar.solarDate}`);
+        return;
+      }
+    }
+    if (parsed.year && !deathSolarInput.trim()) {
+      setDeathYear(String(parsed.year));
+    }
+    setAutoLunarHint(null);
   };
 
   const handleSelectFather = (newFatherId: string) => {
@@ -900,6 +1129,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       { nextFatherId: newFatherId },
       { allowPairedParent: newFatherId ? 'mother' : undefined }
     );
+    maybeInferLivingFromLinks({ nextFatherId: newFatherId });
   };
 
   const handleSelectMother = (newMotherId: string) => {
@@ -912,6 +1142,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       { nextMotherId: newMotherId },
       { allowPairedParent: newMotherId && !fatherId ? 'father' : undefined }
     );
+    maybeInferLivingFromLinks({ nextMotherId: newMotherId });
   };
 
   const handleSelectSpouse = (newSpouseId: string) => {
@@ -921,6 +1152,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       setQuickSpouseName('');
     }
     applyAutoInferenceFromLinks({ nextSpouseId: newSpouseId });
+    maybeInferLivingFromLinks({ nextSpouseId: newSpouseId });
   };
 
   const handleLinkExistingChild = (cid: string) => {
@@ -929,6 +1161,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     setPendingLinkedChildIds((prev) => (prev.includes(cid) ? prev : [...prev, cid]));
     const nextChildIds = Array.from(new Set([...currentLinkedChildren.map((c) => c.id), cid]));
     applyAutoInferenceFromLinks({ nextLinkedChildIds: nextChildIds });
+    maybeInferLivingFromLinks({ nextChildId: cid });
   };
 
   const handleUnlinkExistingChild = (childId: string) => {
@@ -965,89 +1198,341 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     setQuickChildOpen(false);
   };
 
-  const handleMemberSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const canEditPii =
+    canManage ||
+    (effectiveRoleTier === 'verified_member' &&
+      Boolean(editingMember && verifiedMemberId && editingMember.id === verifiedMemberId));
+
+  const potentialDuplicates = useMemo(
+    () =>
+      findPotentialDuplicateMembers({
+        fullName,
+        fatherId: fatherId || undefined,
+        motherId: motherId || undefined,
+        generation: Number(generationOverride || generation) || undefined,
+        birthYear: birthYear ? Number(birthYear) : undefined,
+        editingMemberId: editingMember?.id,
+        members: activeMembers,
+      }),
+    [fullName, fatherId, motherId, generationOverride, generation, birthYear, editingMember, activeMembers]
+  );
+
+  const memberByIdMap = useMemo(
+    () => new Map(activeMembers.map((m) => [m.id, m])),
+    [activeMembers]
+  );
+
+  const isMemberFormDirty = useMemo(() => {
+    if (!editingMember) {
+      return Boolean(
+        fullName.trim() ||
+          otherName.trim() ||
+          courtesyName.trim() ||
+          birthInput.trim() ||
+          birthLunarInput.trim() ||
+          deathSolarInput.trim() ||
+          lunarMemorialDate.trim() ||
+          occupation.trim() ||
+          academicTitle.trim() ||
+          province.trim() ||
+          hometown.trim() ||
+          birthPlace.trim() ||
+          burialPlace.trim() ||
+          careerHistory.trim() ||
+          biography.trim() ||
+          photoUrl.trim() ||
+          familyCoverUrl.trim() ||
+          quickFatherName.trim() ||
+          quickMotherName.trim() ||
+          quickSpouseName.trim() ||
+          quickChildName.trim() ||
+          queuedQuickChildren.length > 0 ||
+          phone.trim() ||
+          zalo.trim() ||
+          email.trim() ||
+          cccd.trim() ||
+          detailedAddress.trim() ||
+          internalNotes.trim()
+      );
+    }
+    const baseOther = unpackOtherNameAndCourtesy(editingMember.otherName);
+    const baseOcc = unpackAcademicAndOccupation(editingMember.occupation);
+    const baseBirth = unpackBirthDateSolarAndLunar(editingMember.birthDate, editingMember.birthYear);
+    return (
+      fullName.trim() !== editingMember.fullName.trim() ||
+      otherName.trim() !== baseOther.otherName.trim() ||
+      courtesyName.trim() !== baseOther.courtesyName.trim() ||
+      gender !== editingMember.gender ||
+      isLiving !== editingMember.isLiving ||
+      birthInput.trim() !== baseBirth.solarText.trim() ||
+      birthLunarInput.trim() !== baseBirth.lunarText.trim() ||
+      deathSolarInput.trim() !==
+        (editingMember.deathDateSolar || (editingMember.deathYear ? String(editingMember.deathYear) : '')) ||
+      lunarMemorialDate.trim() !== (editingMember.lunarMemorialDate ?? '').trim() ||
+      (fatherId || '') !== (editingMember.fatherId ?? '') ||
+      (motherId || '') !== (editingMember.motherId ?? '') ||
+      Boolean(spouseId) ||
+      pendingRemovedMarriageIds.length > 0 ||
+      pendingLinkedChildIds.length > 0 ||
+      pendingUnlinkedChildIds.length > 0 ||
+      queuedQuickChildren.length > 0 ||
+      occupation.trim() !== baseOcc.occupation.trim() ||
+      academicTitle.trim() !== baseOcc.academicTitle.trim() ||
+      province.trim() !== (editingMember.province ?? '').trim() ||
+      burialPlace.trim() !== (editingMember.burialPlace ?? '').trim() ||
+      biography.trim() !== (editingMember.biography ?? '').trim() ||
+      piiDirtyRef.current
+    );
+  }, [
+    editingMember,
+    fullName,
+    otherName,
+    courtesyName,
+    gender,
+    isLiving,
+    birthInput,
+    birthLunarInput,
+    deathSolarInput,
+    lunarMemorialDate,
+    fatherId,
+    motherId,
+    spouseId,
+    pendingRemovedMarriageIds,
+    pendingLinkedChildIds,
+    pendingUnlinkedChildIds,
+    queuedQuickChildren,
+    occupation,
+    academicTitle,
+    province,
+    hometown,
+    birthPlace,
+    burialPlace,
+    careerHistory,
+    biography,
+    photoUrl,
+    familyCoverUrl,
+    quickFatherName,
+    quickMotherName,
+    quickSpouseName,
+    quickChildName,
+    phone,
+    zalo,
+    email,
+    cccd,
+    detailedAddress,
+    internalNotes,
+  ]);
+
+  const scrollFormToTop = () => {
+    window.setTimeout(() => {
+      if (formTopRef.current) {
+        formTopRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (modalBodyRef.current) {
+        modalBodyRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }, 30);
+  };
+
+  const executeMemberSave = async (
+    saveMode: 'close' | 'continue',
+    forceOverwrite = false
+  ) => {
+    const currentYear = new Date().getFullYear();
+    const extraErrors: Record<string, string> = {};
+
     const cleanId = id.trim()
       ? sanitizeId(id.trim())
       : sanitizeId(`DX0${generation}${Date.now().toString(36).slice(-4).toUpperCase()}`);
 
     const effectiveGen = Number(generationOverride || generation) || 1;
-    const cleanBranch = branch.trim() || 'Chi Trưởng';
+    const cleanBranch = branch.trim() || 'Đinh Xuân';
 
-    // Build inline quick-created relatives (Father, Mother, Spouse, Children)
+    // Validate Solar & Lunar Birth / Death dates synchronously with Edit Profile modal
+    const birthSolarErr = validateFlexibleDateText(birthInput, 'Ngày / Năm sinh (Dương lịch)');
+    if (birthSolarErr) extraErrors.birthInput = birthSolarErr;
+
+    const birthLunarErr = validateLunarDateText(birthLunarInput, 'Ngày sinh (Âm lịch)', {
+      allowYearOnly: true,
+    });
+    if (birthLunarErr) extraErrors.birthLunarInput = birthLunarErr;
+
+    if (!isLiving) {
+      const deathSolarErr = validateFlexibleDateText(deathSolarInput, 'Ngày / Năm mất (Dương lịch)');
+      if (deathSolarErr) extraErrors.deathSolarInput = deathSolarErr;
+      const deathLunarErr = validateLunarMemorialDateText(lunarMemorialDate);
+      if (deathLunarErr) extraErrors.lunarMemorialDate = deathLunarErr;
+    }
+
+    // Pack Solar & Lunar Birth Date into Firestore-rules-safe birthDate (<= 40 chars) + birthYear
+    const packedBirth = packBirthDateSolarAndLunar(birthInput, birthLunarInput, birthLunarLeap);
+    const resolvedBirthYear =
+      packedBirth.birthYear ??
+      (birthYear.trim() && /^\d{4}$/.test(birthYear.trim()) ? Number(birthYear.trim()) : undefined);
+
+    // Resolve Death Date Solar, Death Year & normalized Lunar Memorial (DD/MM ÂL)
+    const parsedDeathLunar = parseFlexibleLunarInput(
+      !isLiving ? lunarMemorialDate : '',
+      !isLiving ? isLunarLeapDeath : false
+    );
+    const normalizedLunarMemorial = !isLiving
+      ? parsedDeathLunar.day && parsedDeathLunar.month
+        ? `${String(parsedDeathLunar.day).padStart(2, '0')}/${String(parsedDeathLunar.month).padStart(2, '0')} ÂL`
+        : lunarMemorialDate.trim()
+      : '';
+    const parsedDeathSolar = parseFlexibleDateInput(!isLiving ? deathSolarInput : '');
+    const resolvedDeathYear = !isLiving
+      ? parsedDeathSolar.year ??
+        (deathYear.trim() && /^\d{4}$/.test(deathYear.trim()) ? Number(deathYear.trim()) : undefined) ??
+        parsedDeathLunar.year
+      : undefined;
+    const resolvedDeathSolarText = !isLiving
+      ? parsedDeathSolar.isFullDate
+        ? parsedDeathSolar.normalizedDate
+        : /^\d{4}$/.test(deathSolarInput.trim())
+          ? ''
+          : deathSolarInput.trim()
+      : '';
+
+    // Auto-flush unsaved quickChildName if the user filled it out without pressing "Đưa vào danh sách con"
+    const effectiveQuickChildren = [...queuedQuickChildren];
+    if (quickChildOpen && quickChildName.trim().length > 0) {
+      if (quickChildName.trim().length < 2) {
+        extraErrors.quickChild = 'Họ tên con tạo nhanh phải có ít nhất 2 ký tự.';
+      } else {
+        const flushedBy = quickChildBirthYear.trim()
+          ? Number(quickChildBirthYear.trim())
+          : undefined;
+        effectiveQuickChildren.push({
+          tempId: `QC_FLUSH_${Date.now().toString(36)}`,
+          fullName: quickChildName.trim(),
+          gender: quickChildGender,
+          birthYear: flushedBy && Number.isInteger(flushedBy) ? flushedBy : undefined,
+          isLiving: quickChildLiving,
+        });
+      }
+    }
+
+    // Validate quick-created relatives (Father, Mother, Spouse, Children)
     const quickCreatedRelatives: QuickCreatedRelativePayload[] = [];
     let resolvedFatherId = fatherId;
     let resolvedMotherId = motherId;
     let resolvedSpouseId = spouseId;
     const stamp = Date.now().toString(36).slice(-4).toUpperCase();
 
-    if (!resolvedFatherId && quickFatherOpen && quickFatherName.trim().length >= 2) {
-      const fGen = Math.max(1, effectiveGen - 1);
-      const fId = sanitizeId(`DX0${fGen}F${stamp}`);
-      const fBy = quickFatherBirthYear.trim() ? Number(quickFatherBirthYear.trim()) : undefined;
-      quickCreatedRelatives.push({
-        role: 'father',
-        member: {
-          id: fId,
-          fullName: quickFatherName.trim(),
-          gender: 'male',
-          generation: fGen,
-          branch: cleanBranch,
-          birthYear: fBy && Number.isInteger(fBy) ? fBy : undefined,
-          isLiving: quickFatherLiving,
-          spouseIds: [],
-          version: 1,
-          visibility: 'public',
-        },
-      });
-      resolvedFatherId = fId;
+    if (!resolvedFatherId && quickFatherOpen && quickFatherName.trim().length > 0) {
+      if (quickFatherName.trim().length < 2) {
+        extraErrors.quickFather = 'Họ tên Cha tạo nhanh phải có ít nhất 2 ký tự.';
+      } else {
+        const fBy = quickFatherBirthYear.trim() ? Number(quickFatherBirthYear.trim()) : undefined;
+        if (
+          quickFatherBirthYear.trim() &&
+          (!fBy || !Number.isInteger(fBy) || fBy < 1500 || fBy > currentYear)
+        ) {
+          extraErrors.quickFather = `Năm sinh Cha tạo nhanh phải nằm trong khoảng 1500–${currentYear}.`;
+        } else if (fBy && resolvedBirthYear && resolvedBirthYear - fBy < 12) {
+          extraErrors.quickFather = `Năm sinh Cha tạo nhanh (${fBy}) phải nhỏ hơn năm sinh con (${resolvedBirthYear}) ít nhất 12 năm.`;
+        } else {
+          const fGen = Math.max(1, effectiveGen - 1);
+          const fId = sanitizeId(`DX0${fGen}F${stamp}`);
+          quickCreatedRelatives.push({
+            role: 'father',
+            member: {
+              id: fId,
+              fullName: quickFatherName.trim(),
+              gender: 'male',
+              generation: fGen,
+              branch: cleanBranch,
+              birthYear: fBy,
+              isLiving: quickFatherLiving,
+              spouseIds: [],
+              version: 1,
+              visibility: 'public',
+            },
+          });
+          resolvedFatherId = fId;
+        }
+      }
     }
 
-    if (!resolvedMotherId && quickMotherOpen && quickMotherName.trim().length >= 2) {
-      const mGen = Math.max(1, effectiveGen - 1);
-      const mId = sanitizeId(`DX0${mGen}M${stamp}`);
-      const mBy = quickMotherBirthYear.trim() ? Number(quickMotherBirthYear.trim()) : undefined;
-      quickCreatedRelatives.push({
-        role: 'mother',
-        member: {
-          id: mId,
-          fullName: quickMotherName.trim(),
-          gender: 'female',
-          generation: mGen,
-          branch: cleanBranch,
-          birthYear: mBy && Number.isInteger(mBy) ? mBy : undefined,
-          isLiving: quickMotherLiving,
-          spouseIds: [],
-          version: 1,
-          visibility: 'public',
-        },
-      });
-      resolvedMotherId = mId;
+    if (!resolvedMotherId && quickMotherOpen && quickMotherName.trim().length > 0) {
+      if (quickMotherName.trim().length < 2) {
+        extraErrors.quickMother = 'Họ tên Mẹ tạo nhanh phải có ít nhất 2 ký tự.';
+      } else {
+        const mBy = quickMotherBirthYear.trim() ? Number(quickMotherBirthYear.trim()) : undefined;
+        if (
+          quickMotherBirthYear.trim() &&
+          (!mBy || !Number.isInteger(mBy) || mBy < 1500 || mBy > currentYear)
+        ) {
+          extraErrors.quickMother = `Năm sinh Mẹ tạo nhanh phải nằm trong khoảng 1500–${currentYear}.`;
+        } else if (mBy && resolvedBirthYear && resolvedBirthYear - mBy < 12) {
+          extraErrors.quickMother = `Năm sinh Mẹ tạo nhanh (${mBy}) phải nhỏ hơn năm sinh con (${resolvedBirthYear}) ít nhất 12 năm.`;
+        } else {
+          const mGen = Math.max(1, effectiveGen - 1);
+          const mId = sanitizeId(`DX0${mGen}M${stamp}`);
+          quickCreatedRelatives.push({
+            role: 'mother',
+            member: {
+              id: mId,
+              fullName: quickMotherName.trim(),
+              gender: 'female',
+              generation: mGen,
+              branch: cleanBranch,
+              birthYear: mBy,
+              isLiving: quickMotherLiving,
+              spouseIds: [],
+              version: 1,
+              visibility: 'public',
+            },
+          });
+          resolvedMotherId = mId;
+        }
+      }
     }
 
-    if (!resolvedSpouseId && quickSpouseOpen && quickSpouseName.trim().length >= 2) {
-      const spId = sanitizeId(`DX0${effectiveGen}S${stamp}`);
-      const spGender: Gender = gender === 'male' ? 'female' : 'male';
-      const spBy = quickSpouseBirthYear.trim() ? Number(quickSpouseBirthYear.trim()) : undefined;
-      quickCreatedRelatives.push({
-        role: 'spouse',
-        member: {
-          id: spId,
-          fullName: quickSpouseName.trim(),
-          gender: spGender,
-          generation: effectiveGen,
-          branch: cleanBranch,
-          birthYear: spBy && Number.isInteger(spBy) ? spBy : undefined,
-          isLiving: quickSpouseLiving,
-          spouseIds: [cleanId],
-          version: 1,
-          visibility: 'public',
-        },
-      });
-      resolvedSpouseId = spId;
+    if (!resolvedSpouseId && quickSpouseOpen && quickSpouseName.trim().length > 0) {
+      if (quickSpouseName.trim().length < 2) {
+        extraErrors.quickSpouse = 'Họ tên Vợ/Chồng tạo nhanh phải có ít nhất 2 ký tự.';
+      } else {
+        const spBy = quickSpouseBirthYear.trim() ? Number(quickSpouseBirthYear.trim()) : undefined;
+        if (
+          quickSpouseBirthYear.trim() &&
+          (!spBy || !Number.isInteger(spBy) || spBy < 1500 || spBy > currentYear)
+        ) {
+          extraErrors.quickSpouse = `Năm sinh Vợ/Chồng tạo nhanh phải nằm trong khoảng 1500–${currentYear}.`;
+        } else {
+          const spId = sanitizeId(`DX0${effectiveGen}S${stamp}`);
+          const spGender: Gender = gender === 'male' ? 'female' : 'male';
+          quickCreatedRelatives.push({
+            role: 'spouse',
+            member: {
+              id: spId,
+              fullName: quickSpouseName.trim(),
+              gender: spGender,
+              generation: effectiveGen,
+              branch: cleanBranch,
+              birthYear: spBy,
+              isLiving: quickSpouseLiving,
+              spouseIds: [cleanId],
+              version: 1,
+              visibility: 'public',
+            },
+          });
+          resolvedSpouseId = spId;
+        }
+      }
     }
 
-    queuedQuickChildren.forEach((qc, idx) => {
+    effectiveQuickChildren.forEach((qc, idx) => {
+      if (qc.birthYear !== undefined) {
+        if (!Number.isInteger(qc.birthYear) || qc.birthYear < 1500 || qc.birthYear > currentYear) {
+          extraErrors[`quickChild_${idx}`] = `Năm sinh của con "${qc.fullName}" phải từ 1500 đến ${currentYear}.`;
+          return;
+        }
+        if (resolvedBirthYear && qc.birthYear - resolvedBirthYear < 12) {
+          extraErrors[`quickChild_${idx}`] = `Năm sinh của con "${qc.fullName}" (${qc.birthYear}) phải lớn hơn năm sinh cha/mẹ (${resolvedBirthYear}) ít nhất 12 năm.`;
+          return;
+        }
+      }
       const cGen = Math.min(30, effectiveGen + 1);
       const cId = sanitizeId(`DX0${cGen}C${stamp}${idx + 1}`);
       quickCreatedRelatives.push({
@@ -1071,6 +1556,22 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
         },
       });
     });
+
+    // Validate marriage year if spouse is linked
+    const parsedMarriageYear =
+      resolvedSpouseId && marriageYear.trim() ? Number(marriageYear.trim()) : undefined;
+    if (resolvedSpouseId && marriageYear.trim()) {
+      const mYearErr = validateMarriageYears(parsedMarriageYear, undefined, currentYear);
+      if (mYearErr) {
+        extraErrors.marriageYear = mYearErr;
+      } else if (parsedMarriageYear) {
+        if (resolvedBirthYear && parsedMarriageYear < resolvedBirthYear + 10) {
+          extraErrors.marriageYear = `Năm kết hôn (${parsedMarriageYear}) phải lớn hơn năm sinh (${resolvedBirthYear}) ít nhất 10 năm.`;
+        } else if (resolvedDeathYear && parsedMarriageYear > resolvedDeathYear) {
+          extraErrors.marriageYear = `Năm kết hôn (${parsedMarriageYear}) không thể sau năm mất (${resolvedDeathYear}).`;
+        }
+      }
+    }
 
     const removedSpouseSet = new Set(
       marriages
@@ -1107,12 +1608,12 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       surnameOverride: surnameOverride.trim() || undefined,
       branch: cleanBranch,
       birthOrder: birthOrder ? Number(birthOrder) : undefined,
-      birthDate: birthDate.trim() || undefined,
-      birthYear: birthYear ? Number(birthYear) : undefined,
-      deathDateSolar: !isLiving ? deathDateSolar.trim() || undefined : undefined,
-      deathYear: !isLiving && deathYear ? Number(deathYear) : undefined,
-      lunarMemorialDate: !isLiving ? lunarMemorialDate.trim() || undefined : undefined,
-      isLunarLeapDeath: !isLiving ? isLunarLeapDeath : false,
+      birthDate: packedBirth.birthDate || undefined,
+      birthYear: resolvedBirthYear,
+      deathDateSolar: !isLiving ? resolvedDeathSolarText || undefined : undefined,
+      deathYear: !isLiving ? resolvedDeathYear : undefined,
+      lunarMemorialDate: !isLiving ? normalizedLunarMemorial || undefined : undefined,
+      isLunarLeapDeath: !isLiving ? isLunarLeapDeath || parsedDeathLunar.isLeap : false,
       isClanMemorial: !isLiving ? isClanMemorial : false,
       isLiving,
       fatherId: resolvedFatherId || undefined,
@@ -1130,7 +1631,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       photoUrl: normalizedAvatar || undefined,
       familyCoverUrl: normalizedCover || undefined,
       version: (editingMember?.version ?? 0) + 1,
-      visibility: 'public',
+      visibility: editingMember?.visibility ?? 'public',
     };
 
     const virtualExistingForValidation = [
@@ -1142,7 +1643,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
       spouseIds: nextSpouseIds,
     });
     const piiCandidate: MemberPrivatePii | undefined =
-      phone.trim() || email.trim() || cccd.trim() || detailedAddress.trim() || packedInternalNotes
+      canEditPii &&
+      (phone.trim() || email.trim() || cccd.trim() || detailedAddress.trim() || packedInternalNotes)
         ? {
             memberId: cleanId,
             phone: phone.trim() || undefined,
@@ -1152,10 +1654,28 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
             internalNotes: packedInternalNotes || undefined,
           }
         : undefined;
-    const piiValidation = piiCandidate ? validatePrivatePiiInput(piiCandidate) : { valid: true, errors: {} };
+    const piiValidation = piiCandidate
+      ? validatePrivatePiiInput(piiCandidate)
+      : { valid: true, errors: {} };
 
-    if (!validation.valid || !piiValidation.valid) {
-      setFormErrors({ ...validation.errors, ...piiValidation.errors });
+    const mergedErrors: Record<string, string> = {
+      ...extraErrors,
+      ...validation.errors,
+      ...piiValidation.errors,
+    };
+
+    if (Object.keys(mergedErrors).length > 0) {
+      setFormErrors(mergedErrors);
+      // Auto-expand collapsed accordion containing validation error so user never wonders where it is
+      setOpenSections((prev) => ({
+        ...prev,
+        privatePii:
+          prev.privatePii ||
+          Boolean(piiValidation.errors && Object.keys(piiValidation.errors).length > 0),
+        advanced:
+          prev.advanced || Boolean(mergedErrors.id || mergedErrors.generation || mergedErrors.branch),
+      }));
+      scrollFormToTop();
       return;
     }
 
@@ -1165,7 +1685,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
           husbandId: gender === 'male' ? cleanId : resolvedSpouseId,
           wifeId: gender === 'female' ? cleanId : resolvedSpouseId,
           status: marriageStatus,
-          marriageYear: marriageYear ? Number(marriageYear) : undefined,
+          marriageYear: parsedMarriageYear,
           order: existingMemberMarriages.length + 1,
           visibility: 'public',
         }
@@ -1187,69 +1707,128 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
     setBusy(true);
     setFormErrors({});
+    setVersionConflict(null);
     try {
-      await onSaveMember(candidate, piiCandidate, newMarriage, pendingRemovedMarriageIds, familyOps);
+      await onSaveMember(
+        candidate,
+        piiCandidate,
+        newMarriage,
+        pendingRemovedMarriageIds,
+        familyOps,
+        {
+          forceOverwrite,
+          suppressConflictToast: true,
+        }
+      );
+
+      // Save & Close (default UX): close modal immediately, App.tsx focuses the saved member & shows toast
+      if (saveMode === 'close') {
+        setConfirmDiscard(false);
+        onClose();
+        return;
+      }
+
+      // Save & Add Another (Add mode only): preserve Father/Mother/Branch/Hometown for rapid sibling entry
+      const createdNote =
+        quickCreatedRelatives.length > 0
+          ? ` (kèm ${quickCreatedRelatives.length} người thân tạo nhanh)`
+          : '';
+      const nextSiblingOrder =
+        birthOrder && Number.isFinite(Number(birthOrder))
+          ? String(Number(birthOrder) + 1)
+          : fatherId || motherId
+            ? '2'
+            : '';
+
+      onClearRelativeDraft?.();
+      piiDirtyRef.current = false;
+      setId('');
+      setFullName('');
+      setOtherName('');
+      setCourtesyName('');
+      setGenerationOverride('');
+      setManualGenOverride(false);
+      setManualBirthOrderTouched(Boolean(nextSiblingOrder));
+      setSurnameOverride('');
+      setBirthOrder(nextSiblingOrder);
+      setBirthInput('');
+      setBirthLunarInput('');
+      setBirthLunarLeap(false);
+      setBirthLunarHint(null);
+      setBirthDate('');
+      setBirthYear('');
+      setDeathSolarInput('');
+      setDeathDateSolar('');
+      setDeathYear('');
+      setLunarMemorialDate('');
+      setIsLunarLeapDeath(false);
+      setIsClanMemorial(false);
+      setAutoLunarHint(null);
+      setBurialPlace('');
+      setBirthPlace('');
+      setProvince('');
+      setAcademicTitle('');
+      setOccupation('');
+      setCareerHistory('');
+      setBiography('');
+      setPhotoUrl('');
+      setFamilyCoverUrl('');
       setSpouseId('');
       setPendingRemovedMarriageIds([]);
       setPendingLinkedChildIds([]);
       setPendingUnlinkedChildIds([]);
       setQuickFatherOpen(false);
       setQuickFatherName('');
+      setQuickFatherBirthYear('');
+      setQuickFatherLiving(true);
       setQuickMotherOpen(false);
       setQuickMotherName('');
+      setQuickMotherBirthYear('');
+      setQuickMotherLiving(true);
       setQuickSpouseOpen(false);
       setQuickSpouseName('');
+      setQuickSpouseBirthYear('');
+      setQuickSpouseLiving(true);
+      setQuickChildOpen(false);
+      setQuickChildName('');
+      setQuickChildBirthYear('');
+      setQuickChildLiving(true);
       setQueuedQuickChildren([]);
+      setMarriageStatus('married');
       setMarriageYear('');
-      const createdNote =
-        quickCreatedRelatives.length > 0
-          ? ` (kèm ${quickCreatedRelatives.length} người thân tạo nhanh)`
-          : '';
+      setPhone('');
+      setZalo('');
+      setZaloSameAsPhone(false);
+      setEmail('');
+      setCccd('');
+      setDetailedAddress('');
+      setInternalNotes('');
+      setConfirmDiscard(false);
       setStatusMessage(
-        canManage || effectiveRoleTier === 'verified_member'
-          ? `Đã lưu hồ sơ ${candidate.fullName}${createdNote} và đồng bộ Cloud Firestore.`
-          : `Đã lưu hồ sơ ${candidate.fullName}${createdNote} trên trình duyệt hiện tại (đăng nhập tài khoản đã xác thực hoặc Quản lý để đồng bộ Cloud).`
+        `Đã lưu hồ sơ ${candidate.fullName}${createdNote}. Biểu mẫu đã sẵn sàng để thêm người tiếp theo${
+          fatherId || motherId ? ' (giữ nguyên Cha/Mẹ & Chi nhánh)' : ''
+        }.`
       );
-      if (!editingMember) {
-        onClearRelativeDraft?.();
-        setId('');
-        setFullName('');
-        setOtherName('');
-        setCourtesyName('');
-        setGenerationOverride('');
-        setManualGenOverride(false);
-        setManualBranchTouched(false);
-        setManualBirthOrderTouched(false);
-        setBirthOrder('');
-        setBirthInput('');
-        setBirthDate('');
-        setBirthYear('');
-        setDeathSolarInput('');
-        setDeathDateSolar('');
-        setDeathYear('');
-        setLunarMemorialDate('');
-        setAutoLunarHint(null);
-        setAutoSuggestNotice(null);
-        setAcademicTitle('');
-        setOccupation('');
-        setProvince('');
-        setCareerHistory('');
-        setBiography('');
-        setPhotoUrl('');
-        setFamilyCoverUrl('');
-        setPhone('');
-        setZalo('');
-        setZaloSameAsPhone(false);
-        setEmail('');
-        setCccd('');
-        setDetailedAddress('');
-        setInternalNotes('');
+      scrollFormToTop();
+    } catch (err) {
+      if (err instanceof VersionConflictError) {
+        setVersionConflict({ message: err.message });
+      } else {
+        const friendly = formatFriendlyCloudError(
+          err,
+          'Không thể lưu hồ sơ lên Cloud Firestore. Dữ liệu đã được hoàn tác an toàn.'
+        );
+        setFormErrors({ submit: friendly });
       }
-    } catch {
-      setStatusMessage('Không thể lưu hồ sơ lên Cloud Firestore. Dữ liệu đã được hoàn tác an toàn.');
+      scrollFormToTop();
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleMemberSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeMemberSave('close', false);
   };
 
   const handleFetchFromAppsScript = async () => {
@@ -1331,16 +1910,44 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     }
   };
 
-  // Strict security gate: Guests NEVER render AdminPortalModal; non-managers only see Standalone Member Editor
-  if (!user) return null;
   const isStandaloneMemberEditor = initialTab === 'member' || !canManage;
-  if (!canManage && initialTab !== 'member') return null;
-
   const activeAdminTab: AdminModalTab = isStandaloneMemberEditor
     ? 'member'
     : tab === 'system' && !isAdmin
       ? 'account'
       : tab;
+
+  const requestCloseModal = () => {
+    if (busy) return;
+    if (activeAdminTab === 'member' && isMemberFormDirty) {
+      setConfirmDiscard(true);
+      scrollFormToTop();
+      return;
+    }
+    onClose();
+  };
+
+  useEffect(() => {
+    if (!user) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (photoPickerTarget || locationPickerTarget) return;
+      e.preventDefault();
+      if (busy) return;
+      if (activeAdminTab === 'member' && isMemberFormDirty) {
+        setConfirmDiscard(true);
+        scrollFormToTop();
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [user, photoPickerTarget, locationPickerTarget, busy, activeAdminTab, isMemberFormDirty, onClose]);
+
+  // Strict security gate: Guests NEVER render AdminPortalModal; non-managers only see Standalone Member Editor
+  if (!user) return null;
+  if (!canManage && initialTab !== 'member') return null;
 
   const handleSaveSystemConfig = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1388,33 +1995,42 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/55 backdrop-blur-xs p-3 sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/55 backdrop-blur-xs p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="admin-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          requestCloseModal();
+        }
+      }}
     >
-      <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl bg-[#F9F7F2] border border-[#E6E1D6] shadow-2xl overflow-hidden">
+      <div
+        className={`w-full ${
+          isStandaloneMemberEditor ? 'max-w-3xl' : 'max-w-5xl'
+        } max-h-[92vh] flex flex-col rounded-2xl bg-[#F9F7F2] border border-[#E6E1D6] shadow-2xl overflow-hidden`}
+      >
         {/* Header */}
-        <div className="flex items-center justify-between gap-4 px-6 py-4 bg-white border-b border-[#E6E1D6]">
+        <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 bg-white border-b border-[#E6E1D6]">
           <div className="min-w-0">
             <h2
               id="admin-modal-title"
-              className="font-serif text-xl sm:text-2xl font-semibold text-stone-900 truncate"
+              className="font-serif text-lg sm:text-xl font-semibold text-stone-900 truncate"
             >
               {isStandaloneMemberEditor
                 ? editingMember
-                  ? `Chỉnh sửa Hồ sơ: ${editingMember.fullName}`
-                  : 'Thêm Hồ sơ Thành viên mới'
-                : 'Cổng Quản trị & Đồng bộ Dữ liệu (v5.5)'}
+                  ? `Chỉnh sửa hồ sơ · ${editingMember.fullName}`
+                  : 'Thêm thành viên mới'
+                : 'Cổng Quản trị & Đồng bộ Dữ liệu'}
             </h2>
-            <p className="text-xs text-stone-500">
+            <p className="text-xs text-stone-500 truncate">
               {isStandaloneMemberEditor
                 ? canManage
-                  ? 'Cập nhật thông tin phả hệ, quan hệ gia đình và hồ sơ liên hệ bảo mật chuẩn Schema v4.2'
-                  : 'Chỉnh sửa thông tin thành viên trong phạm vi gia đình 5 đời được phép'
+                  ? 'Nhập thông tin cốt lõi, ngày Dương/Âm lịch và liên kết người thân trong phả hệ'
+                  : 'Cập nhật hồ sơ thành viên trong phạm vi gia đình 5 đời được phép'
                 : isAdmin
-                  ? 'Quản trị viên (Admin) · Toàn quyền phân quyền 4 cấp, biên tập gia phả, sao lưu & cấu hình hệ thống'
-                  : 'Quản lý (Manager) · Biên tập gia phả, duyệt xác thực, quản lý thẻ, thùng rác & kiểm tra dữ liệu'}
+                  ? 'Quản trị viên · Toàn quyền phân quyền 4 cấp, biên tập gia phả, sao lưu & cấu hình hệ thống'
+                  : 'Quản lý · Biên tập gia phả, duyệt xác thực, quản lý thẻ, thùng rác & kiểm tra dữ liệu'}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -1425,7 +2041,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   setTab('member');
                   setStatusMessage(null);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
               >
                 <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">Thêm thành viên</span>
@@ -1433,7 +2049,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
             )}
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestCloseModal}
               aria-label="Đóng cửa sổ"
               className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 cursor-pointer"
             >
@@ -1444,7 +2060,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
         {/* Tab Bar (Strictly for Admin Portal mode, never shown in Standalone Member Editor) */}
         {!isStandaloneMemberEditor && canManage && (
-          <div className="px-4 sm:px-6 py-2.5 bg-white border-b border-[#E6E1D6] flex items-center gap-1.5 overflow-x-auto">
+          <div className="px-4 sm:px-5 py-2 bg-white border-b border-[#E6E1D6] flex items-center gap-1.5 overflow-x-auto">
             {adminTabs.map((t) => {
               const Icon = t.icon;
               const active = activeAdminTab === t.id;
@@ -1480,13 +2096,59 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
         )}
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
+        <div
+          ref={modalBodyRef}
+          className={`flex-1 overflow-y-auto ${
+            isStandaloneMemberEditor ? 'p-3 sm:p-4 space-y-3.5' : 'p-4 sm:p-5 space-y-4'
+          }`}
+        >
+          {confirmDiscard && activeAdminTab === 'member' && (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-800/30 bg-amber-50 px-3.5 py-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2.5"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-800 shrink-0" aria-hidden="true" />
+                <span className="font-medium">
+                  Bạn đang có dữ liệu chưa lưu. Bạn có chắc muốn đóng cửa sổ không?
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscard(false)}
+                  className="px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
+                >
+                  Tiếp tục nhập
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDiscard(false);
+                    onClose();
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-900 text-white text-xs font-semibold hover:bg-amber-800 cursor-pointer"
+                >
+                  Bỏ thay đổi &amp; Đóng
+                </button>
+              </div>
+            </div>
+          )}
+
           {statusMessage && (
             <div
               role="status"
-              className="rounded-xl border border-emerald-900/25 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-950 font-medium"
+              className="rounded-xl border border-emerald-900/25 bg-emerald-50/75 px-3.5 py-2.5 text-xs sm:text-sm text-emerald-950 font-medium flex items-center justify-between gap-2"
             >
-              {statusMessage}
+              <span>{statusMessage}</span>
+              <button
+                type="button"
+                onClick={() => setStatusMessage(null)}
+                aria-label="Ẩn thông báo"
+                className="text-emerald-900/70 hover:text-emerald-950 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           )}
 
@@ -1872,7 +2534,6 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
           {/* TAB 2: SMART GROUPED MEMBER & ISOLATED PII EDITOR */}
           {activeAdminTab === 'member' && (() => {
             const identityExtraCount = [
-              birthOrder.trim(),
               courtesyName.trim(),
               academicTitle.trim(),
               careerHistory.trim(),
@@ -1881,7 +2542,6 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
             const geoBurialCount = [
               hometown.trim(),
               birthPlace.trim(),
-              !isLiving ? burialPlace.trim() : '',
             ].filter(Boolean).length;
             const mediaPhotoCount = [
               photoUrl.trim(),
@@ -1892,7 +2552,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
             ).length;
             const privatePiiCount = [
               phone.trim(),
-              (zaloSameAsPhone ? phone.trim() : zalo.trim()),
+              zaloSameAsPhone ? phone.trim() : zalo.trim(),
               email.trim(),
               cccd.trim(),
               detailedAddress.trim(),
@@ -1905,77 +2565,111 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
               surnameOverride.trim(),
             ].filter(Boolean).length;
             const displayGenNum = Number(generationOverride || generation) || 1;
-            const displayBranchLabel = branch.trim() || 'Chi Trưởng';
+            const displayBranchLabel = branch.trim() || 'Đinh Xuân';
             const editingLineageBadge =
               editingMember && !manualGenOverride && lineageMap[editingMember.id]?.doiLabel
                 ? lineageMap[editingMember.id].doiLabel
                 : `Đời ${displayGenNum}`;
 
             const excludeSelf = editingMember ? [editingMember.id] : [];
+            const linkedChildIds = currentLinkedChildren.map((c) => c.id);
+            const excludeFatherIds = [
+              ...excludeSelf,
+              ...(motherId ? [motherId] : []),
+              ...(spouseId ? [spouseId] : []),
+              ...existingPartnerIds,
+              ...linkedChildIds,
+            ];
+            const excludeMotherIds = [
+              ...excludeSelf,
+              ...(fatherId ? [fatherId] : []),
+              ...(spouseId ? [spouseId] : []),
+              ...existingPartnerIds,
+              ...linkedChildIds,
+            ];
+            const excludeSpouseIds = [
+              ...excludeSelf,
+              ...(fatherId ? [fatherId] : []),
+              ...(motherId ? [motherId] : []),
+              ...existingPartnerIds,
+              ...linkedChildIds,
+            ];
             const excludeChildPickerIds = [
               ...excludeSelf,
               ...(fatherId ? [fatherId] : []),
               ...(motherId ? [motherId] : []),
               ...(spouseId ? [spouseId] : []),
-              ...currentLinkedChildren.map((c) => c.id),
+              ...existingPartnerIds,
+              ...linkedChildIds,
             ];
 
             return (
               <form
                 onSubmit={handleMemberSubmit}
-                className="bg-white border border-[#E6E1D6] rounded-xl p-4 sm:p-6 space-y-5"
+                className="bg-white border border-[#E6E1D6] rounded-xl p-3.5 sm:p-5 space-y-4"
               >
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFECE4] pb-3">
-                  <div>
-                    <h3 className="font-serif text-lg font-semibold text-stone-900">
-                      {editingMember
-                        ? `Chỉnh sửa hồ sơ ${editingMember.fullName}`
-                        : 'Thêm thành viên mới'}
-                    </h3>
-                    <p className="text-xs text-stone-500">
-                      Nhập thông tin cốt lõi và liên kết gia đình ở trên; thông tin chi tiết gom gọn trong các mục mở rộng bên dưới.
-                    </p>
-                  </div>
-                  {editingMember && canManage && (
-                    confirmDeleteMember ? (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await onDeleteMember(editingMember.id);
-                            onClose();
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-amber-900 text-white text-xs font-medium hover:bg-amber-800 cursor-pointer"
-                        >
-                          Chuyển vào Thùng rác ({retentionDays} ngày)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteMember(false)}
-                          className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] text-xs font-medium text-stone-700 cursor-pointer"
-                        >
-                          Hủy
-                        </button>
+                <div ref={formTopRef} />
+
+                {/* Only render inner bar when in Admin Portal sub-tab OR when Manager is editing an existing member (for Delete action) */}
+                {(!isStandaloneMemberEditor || (editingMember && canManage)) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#EFECE4] pb-2.5">
+                    {!isStandaloneMemberEditor ? (
+                      <div>
+                        <h3 className="font-serif text-base font-semibold text-stone-900">
+                          {editingMember
+                            ? `Chỉnh sửa hồ sơ ${editingMember.fullName}`
+                            : 'Thêm thành viên mới'}
+                        </h3>
+                        <p className="text-xs text-stone-500">
+                          Nhập thông tin cốt lõi và liên kết gia đình ở trên; thông tin bổ sung thu gọn bên dưới.
+                        </p>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteMember(true)}
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 hover:underline cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Chuyển vào Thùng rác</span>
-                      </button>
-                    )
-                  )}
-                </div>
+                      <span className="text-xs text-stone-500 font-mono">
+                        Mã hồ sơ: {editingMember?.id} · v{editingMember?.version ?? 1}
+                      </span>
+                    )}
+                    {editingMember && canManage && (
+                      confirmDeleteMember ? (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onDeleteMember(editingMember.id);
+                              onClose();
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-amber-900 text-white text-xs font-medium hover:bg-amber-800 cursor-pointer"
+                          >
+                            Chuyển vào Thùng rác ({retentionDays} ngày)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteMember(false)}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] text-xs font-medium text-stone-700 cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteMember(true)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 hover:underline cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Chuyển vào Thùng rác</span>
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
 
                 {!editingMember && initialRelativeDraft && (
                   <div
                     data-testid="relative-draft-banner"
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-900/25 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-900/25 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-950"
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
                       <Link2 className="w-4 h-4 text-emerald-800 shrink-0" aria-hidden="true" />
                       <span>
                         Đang tạo{' '}
@@ -1992,7 +2686,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                         </strong>{' '}
                         liên kết tự động với hồ sơ <strong>{initialRelativeDraft.anchorMemberName}</strong>.
                         {initialRelativeDraft.attachAsParentOfId
-                          ? ' Sau khi lưu, hệ thống tự động gán làm Cha/Mẹ cho hồ sơ gốc.'
+                          ? ' Sau khi lưu sẽ tự gắn làm Cha/Mẹ.'
                           : ''}
                       </span>
                     </div>
@@ -2000,7 +2694,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       <button
                         type="button"
                         onClick={onClearRelativeDraft}
-                        className="text-emerald-900 font-semibold hover:underline cursor-pointer"
+                        className="text-emerald-900 font-semibold hover:underline cursor-pointer shrink-0"
                       >
                         Hủy liên kết sẵn
                       </button>
@@ -2008,13 +2702,55 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   </div>
                 )}
 
+                {versionConflict && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-amber-800/35 bg-amber-50 px-3.5 py-3 text-xs text-amber-950 space-y-2.5"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
+                      <p className="leading-relaxed font-medium">{versionConflict.message}</p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onReloadLatestData && (
+                        <button
+                          type="button"
+                          disabled={reloadingLatest || busy}
+                          onClick={async () => {
+                            setReloadingLatest(true);
+                            try {
+                              await onReloadLatestData();
+                              setVersionConflict(null);
+                              setStatusMessage('Đã tải lại dữ liệu mới nhất từ máy chủ.');
+                            } finally {
+                              setReloadingLatest(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{reloadingLatest ? 'Đang tải...' : 'Tải bản mới nhất'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => executeMemberSave('close', true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-900/35 bg-white text-amber-950 text-xs font-semibold hover:bg-amber-100/70 disabled:opacity-50 cursor-pointer"
+                      >
+                        <span>Ghi đè bằng bản đang sửa</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {Object.keys(formErrors).length > 0 && (
                   <div
                     role="alert"
-                    className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 space-y-1"
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 space-y-1"
                   >
                     <p className="font-semibold">
-                      Chưa thể lưu hồ sơ — vui lòng kiểm tra lại các ràng buộc phả hệ sau:
+                      Chưa thể lưu hồ sơ — vui lòng kiểm tra lại:
                     </p>
                     <ul className="list-disc pl-4 space-y-0.5">
                       {Object.values(formErrors).map((msg, idx) => (
@@ -2025,17 +2761,17 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                 )}
 
                 {/* TIER 1A: THÔNG TIN CỐT LÕI */}
-                <section className="space-y-3.5 rounded-xl border border-[#E6E1D6] bg-[#FCFBF8] p-4">
+                <section className="space-y-3 rounded-xl border border-[#E6E1D6] bg-[#FCFBF8] p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-900">
                       1. Thông tin cốt lõi
                     </h4>
                     <span className="text-[11px] text-stone-500">
-                      Bắt buộc: Họ tên · Đời &amp; Chi nhánh tự nhận diện theo người liên kết
+                      Bắt buộc: Họ tên · Hỗ trợ nhập song song Dương lịch &amp; Âm lịch
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 sm:gap-3">
                     <div className="sm:col-span-6 space-y-1">
                       <label htmlFor="m-fullname" className="block text-xs font-medium text-stone-700">
                         Họ và tên *
@@ -2061,7 +2797,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                         id="m-gender"
                         value={gender}
                         onChange={(e) => setGender(e.target.value as Gender)}
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] text-sm bg-white text-stone-900"
+                        className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D8D1C4] text-sm bg-white text-stone-900"
                       >
                         <option value="male">Nam</option>
                         <option value="female">Nữ</option>
@@ -2077,7 +2813,11 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       >
                         <button
                           type="button"
-                          onClick={() => setIsLiving(true)}
+                          onClick={() => {
+                            setIsLiving(true);
+                            setManualLivingTouched(true);
+                            setLivingAutoHint(null);
+                          }}
                           className={`rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                             isLiving
                               ? 'bg-emerald-900 text-white'
@@ -2088,7 +2828,11 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setIsLiving(false)}
+                          onClick={() => {
+                            setIsLiving(false);
+                            setManualLivingTouched(true);
+                            setLivingAutoHint(null);
+                          }}
                           className={`rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                             !isLiving
                               ? 'bg-amber-900 text-white'
@@ -2100,8 +2844,130 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Row 2: Tên khác/Tên húy, Ngày/Năm sinh, Nghề nghiệp */}
-                    <div className="sm:col-span-4 space-y-1">
+                    {/* Smart Historical Living/Deceased Suggestion Banner */}
+                    {livingAutoHint && (
+                      <div className="sm:col-span-12 rounded-lg border border-amber-800/25 bg-amber-50/75 px-3 py-2 text-[11px] text-amber-950 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-amber-800 shrink-0" aria-hidden="true" />
+                          <span>{livingAutoHint}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setLivingAutoHint(null)}
+                          aria-label="Ẩn gợi ý tình trạng"
+                          className="text-amber-900/70 hover:text-amber-950 cursor-pointer shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Real-time Duplicate Warning */}
+                    {potentialDuplicates.length > 0 && (
+                      <div
+                        role="status"
+                        className="sm:col-span-12 rounded-lg border border-amber-700/35 bg-amber-50/85 px-3 py-2 text-xs text-amber-950 space-y-1"
+                      >
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-800 shrink-0" aria-hidden="true" />
+                          <span>
+                            Phát hiện {potentialDuplicates.length} hồ sơ có thể trùng tên trong gia phả (vẫn có thể lưu nếu là 2 người khác nhau):
+                          </span>
+                        </div>
+                        <ul className="space-y-0.5 pl-5 list-disc text-[11px]">
+                          {potentialDuplicates.map(({ member: dup, reason }) => {
+                            const dupFather = dup.fatherId ? memberByIdMap.get(dup.fatherId) : undefined;
+                            const dupMother = dup.motherId ? memberByIdMap.get(dup.motherId) : undefined;
+                            return (
+                              <li key={dup.id}>
+                                <strong>{dup.fullName}</strong> ({dup.id} · Đời {dup.generation} ·{' '}
+                                {dup.branch}
+                                {dup.birthYear ? ` · Sinh ${dup.birthYear}` : ''})
+                                {dupFather || dupMother
+                                  ? ` — Con ${[
+                                      dupFather ? `ông ${dupFather.fullName}` : null,
+                                      dupMother ? `bà ${dupMother.fullName}` : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' & ')}`
+                                  : ''}{' '}
+                                <span className="text-amber-800">[{reason}]</span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* Row 2: Bidirectional Solar + Lunar Birth Date */}
+                    <div className="sm:col-span-6 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="m-binput" className="block text-xs font-medium text-stone-700">
+                          Ngày / Năm sinh (Dương lịch)
+                        </label>
+                        {birthYear && (
+                          <span className="text-[11px] font-semibold text-emerald-900 tabular-nums">
+                            Năm: {birthYear}
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        id="m-binput"
+                        type="text"
+                        value={birthInput}
+                        onChange={(e) => handleBirthInputChange(e.target.value)}
+                        placeholder="DD/MM/YYYY hoặc năm (VD: 1982)"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                      />
+                      {(formErrors.birthInput || formErrors.birthYear) && (
+                        <p className="text-xs text-red-700">
+                          {formErrors.birthInput || formErrors.birthYear}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="sm:col-span-6 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="m-blunar" className="block text-xs font-medium text-stone-700">
+                          Ngày sinh (Âm lịch)
+                        </label>
+                        <label className="inline-flex items-center gap-1 text-[11px] text-stone-600 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={birthLunarLeap}
+                            onChange={(e) => {
+                              const nextLeap = e.target.checked;
+                              setBirthLunarLeap(nextLeap);
+                              if (birthLunarInput.trim()) {
+                                handleBirthLunarInputChange(birthLunarInput, nextLeap);
+                              }
+                            }}
+                            className="w-3.5 h-3.5 accent-emerald-900"
+                          />
+                          <span>Nhuận</span>
+                        </label>
+                      </div>
+                      <input
+                        id="m-blunar"
+                        type="text"
+                        value={birthLunarInput}
+                        onChange={(e) => handleBirthLunarInputChange(e.target.value)}
+                        placeholder="VD: 15/08/1940 ÂL hoặc 15/08 ÂL"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                      />
+                      {formErrors.birthLunarInput && (
+                        <p className="text-xs text-red-700">{formErrors.birthLunarInput}</p>
+                      )}
+                      {birthLunarHint && (
+                        <p className="text-[11px] font-medium text-emerald-900 inline-flex items-center gap-1">
+                          <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>{birthLunarHint}</span>
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Row 3: Tên khác / Tên húy & Nghề nghiệp */}
+                    <div className="sm:col-span-6 space-y-1">
                       <label htmlFor="m-othername" className="block text-xs font-medium text-stone-700">
                         Tên khác / Tên húy
                       </label>
@@ -2115,31 +2981,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       />
                     </div>
 
-                    <div className="sm:col-span-4 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <label htmlFor="m-binput" className="block text-xs font-medium text-stone-700">
-                          Ngày / Năm sinh
-                        </label>
-                        {birthYear && (
-                          <span className="text-[11px] font-semibold text-emerald-900 tabular-nums">
-                            Năm: {birthYear}
-                          </span>
-                        )}
-                      </div>
-                      <input
-                        id="m-binput"
-                        type="text"
-                        value={birthInput}
-                        onChange={(e) => handleBirthInputChange(e.target.value)}
-                        placeholder="dd/mm/yyyy hoặc năm (1982)"
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
-                      />
-                      {formErrors.birthYear && (
-                        <p className="text-xs text-red-700">{formErrors.birthYear}</p>
-                      )}
-                    </div>
-
-                    <div className="sm:col-span-4 space-y-1">
+                    <div className="sm:col-span-6 space-y-1">
                       <label htmlFor="m-occ" className="block text-xs font-medium text-stone-700">
                         Nghề nghiệp
                       </label>
@@ -2153,23 +2995,14 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       />
                     </div>
 
-                    {/* Row 3: Nơi ở hiện nay (2 cấp chuẩn 2025) & Tự nhận diện Đời / Chi nhánh */}
-                    <div className="sm:col-span-12">
-                      <LivingLocationInput
-                        id="m-prov"
-                        value={province}
-                        onChange={setProvince}
-                        onOpenMapPicker={() => setLocationPickerTarget('living')}
-                      />
-                    </div>
-
-                    <div className="sm:col-span-12 space-y-1">
+                    {/* Row 4: Thế hệ & Chi nhánh + Con thứ mấy (compact 12-col strip) */}
+                    <div className="sm:col-span-9 space-y-1">
                       <span className="block text-xs font-medium text-stone-700">
-                        Thế hệ &amp; Chi nhánh (tự nhận diện)
+                        Thế hệ &amp; Chi nhánh
                       </span>
                       <div
                         data-testid="auto-lineage-summary"
-                        className={`min-h-[40px] px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2.5 ${
+                        className={`min-h-[40px] px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 ${
                           manualGenOverride || manualBranchTouched
                             ? 'border-amber-900/30 bg-amber-50/70'
                             : 'border-emerald-900/20 bg-emerald-50/55'
@@ -2191,42 +3024,87 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                             </span>
                             <span className="text-stone-400">·</span>
                             <span className="truncate">{displayBranchLabel}</span>
-                            {birthOrder && (
-                              <>
-                                <span className="text-stone-400">·</span>
-                                <span className="text-stone-700 font-medium tabular-nums">
-                                  Con thứ {birthOrder}
-                                </span>
-                              </>
-                            )}
                           </div>
                           <p className="text-[11px] text-stone-600 truncate">
                             {manualGenOverride || manualBranchTouched
-                              ? 'Đang dùng thiết lập chỉnh tay trong Tùy chọn nâng cao'
+                              ? 'Đang dùng chỉnh tay ở mục Tùy chọn nâng cao'
                               : liveAutoInference.hasLinkedSource && liveAutoInference.sourceDescription
                                 ? `Tự nhận diện ${liveAutoInference.sourceDescription}`
-                                : 'Tự cập nhật khi gắn Cha, Mẹ, Vợ/Chồng hoặc Con bên dưới'}
+                                : 'Tự cập nhật khi gắn Cha, Mẹ, Vợ/Chồng hoặc Con'}
                           </p>
                         </div>
                         <button
                           type="button"
                           onClick={handleOpenAdvancedFromCore}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#D8D1C4] bg-white text-[11px] font-semibold text-stone-700 hover:bg-stone-50 shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#D8D1C4] bg-white text-[11px] font-semibold text-stone-700 hover:bg-stone-50 shrink-0 cursor-pointer whitespace-nowrap"
                         >
                           <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
                           <span>Chỉnh tay</span>
                         </button>
                       </div>
                     </div>
+
+                    <div className="sm:col-span-3 space-y-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <label htmlFor="m-order" className="block text-xs font-medium text-stone-700">
+                          Con thứ mấy
+                        </label>
+                        {liveAutoInference.suggestedBirthOrder !== undefined &&
+                          manualBirthOrderTouched && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setManualBirthOrderTouched(false);
+                                setBirthOrder(String(liveAutoInference.suggestedBirthOrder));
+                              }}
+                              className="text-[10px] font-semibold text-emerald-900 hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              Gợi ý ({liveAutoInference.suggestedBirthOrder})
+                            </button>
+                          )}
+                      </div>
+                      <input
+                        id="m-order"
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={birthOrder}
+                        onChange={(e) => {
+                          setBirthOrder(e.target.value);
+                          setManualBirthOrderTouched(Boolean(e.target.value.trim()));
+                        }}
+                        placeholder={
+                          liveAutoInference.suggestedBirthOrder
+                            ? `Gợi ý: ${liveAutoInference.suggestedBirthOrder}`
+                            : 'VD: 1, 2...'
+                        }
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm tabular-nums"
+                      />
+                    </div>
+
+                    {/* Row 5: Nơi ở hiện nay / lúc sinh thời */}
+                    <div className="sm:col-span-12">
+                      <LivingLocationInput
+                        id="m-prov"
+                        label={
+                          !isLiving
+                            ? 'Nơi cư trú lúc sinh thời (tùy chọn)'
+                            : 'Nơi ở hiện nay (2 cấp chuẩn 2025)'
+                        }
+                        value={province}
+                        onChange={setProvince}
+                        onOpenMapPicker={() => setLocationPickerTarget('living')}
+                      />
+                    </div>
                   </div>
 
-                  {/* Smart Deceased & Auto Lunar Memorial Conversion */}
+                  {/* Smart Deceased Block: Bidirectional Solar/Lunar Death Date + Burial Location & GPS */}
                   {!isLiving && (
-                    <div className="pt-3 mt-1 border-t border-[#EAE4D7] grid grid-cols-1 sm:grid-cols-12 gap-3">
+                    <div className="pt-3 mt-1 border-t border-[#EAE4D7] grid grid-cols-1 sm:grid-cols-12 gap-2.5 sm:gap-3">
                       <div className="sm:col-span-6 space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <label htmlFor="m-dsolar" className="block text-xs font-medium text-stone-700">
-                            Ngày / Năm mất Dương lịch
+                            Ngày / Năm mất (Dương lịch)
                           </label>
                           {deathYear && (
                             <span className="text-[11px] font-semibold text-amber-900 tabular-nums">
@@ -2239,49 +3117,87 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           type="text"
                           value={deathSolarInput}
                           onChange={(e) => handleDeathSolarInputChange(e.target.value)}
-                          placeholder="dd/mm/yyyy (tự đổi Âm lịch) hoặc năm"
+                          placeholder="DD/MM/YYYY (tự đổi ÂL) hoặc năm"
                           className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
                         />
-                        {formErrors.deathYear && (
-                          <p className="text-xs text-red-700">{formErrors.deathYear}</p>
+                        {(formErrors.deathSolarInput || formErrors.deathYear) && (
+                          <p className="text-xs text-red-700">
+                            {formErrors.deathSolarInput || formErrors.deathYear}
+                          </p>
                         )}
                       </div>
 
                       <div className="sm:col-span-6 space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <label htmlFor="m-lunar" className="block text-xs font-medium text-stone-700">
-                            Ngày giỗ Âm lịch
+                            Ngày mất / Giỗ (Âm lịch)
                           </label>
-                          {autoLunarHint && (
-                            <span className="text-[11px] font-medium text-emerald-900 inline-flex items-center gap-1">
-                              <Sparkles className="w-3 h-3" aria-hidden="true" />
-                              {autoLunarHint}
-                            </span>
-                          )}
+                          <label className="inline-flex items-center gap-1 text-[11px] text-stone-600 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={isLunarLeapDeath}
+                              onChange={(e) => {
+                                const nextLeap = e.target.checked;
+                                setIsLunarLeapDeath(nextLeap);
+                                if (lunarMemorialDate.trim()) {
+                                  handleDeathLunarInputChange(lunarMemorialDate, nextLeap);
+                                }
+                              }}
+                              className="w-3.5 h-3.5 accent-emerald-900"
+                            />
+                            <span>Nhuận</span>
+                          </label>
                         </div>
                         <input
                           id="m-lunar"
                           type="text"
                           value={lunarMemorialDate}
-                          onChange={(e) => {
-                            setLunarMemorialDate(e.target.value);
-                            setAutoLunarHint(null);
-                          }}
-                          placeholder="VD: 20/07 ÂL"
+                          onChange={(e) => handleDeathLunarInputChange(e.target.value)}
+                          placeholder="VD: 20/07 ÂL hoặc 20/07/1990 ÂL"
                           className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
                         />
+                        {formErrors.lunarMemorialDate && (
+                          <p className="text-xs text-red-700">{formErrors.lunarMemorialDate}</p>
+                        )}
+                        {autoLunarHint && (
+                          <p className="text-[11px] font-medium text-emerald-900 inline-flex items-center gap-1">
+                            <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>{autoLunarHint}</span>
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="sm:col-span-12 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label htmlFor="m-burial" className="block text-xs font-medium text-stone-700">
+                            Nơi an táng / Mộ phần (hỗ trợ link Google Maps hoặc tọa độ GPS)
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setLocationPickerTarget('burial')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-800/30 bg-amber-50 text-amber-950 text-[11px] font-medium hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                          >
+                            <MapPin className="w-3 h-3" aria-hidden="true" />
+                            <span>Ghim GPS / Vệ tinh</span>
+                          </button>
+                        </div>
+                        <input
+                          id="m-burial"
+                          type="text"
+                          list="burialLocationsList"
+                          value={burialPlace}
+                          onChange={(e) => setBurialPlace(e.target.value)}
+                          placeholder="VD: Nghĩa trang xã Xuân Hòa — https://maps.app.goo.gl/..."
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                        />
+                        <datalist id="burialLocationsList">
+                          {burialPlaceSuggestions.map((place) => (
+                            <option key={place} value={place} />
+                          ))}
+                        </datalist>
                       </div>
 
                       <div className="sm:col-span-12 flex flex-wrap items-center gap-5 pt-0.5">
-                        <label className="inline-flex items-center gap-2 text-xs font-medium text-stone-700 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={isLunarLeapDeath}
-                            onChange={(e) => setIsLunarLeapDeath(e.target.checked)}
-                            className="w-4 h-4 accent-emerald-900"
-                          />
-                          <span>Tháng nhuận âm lịch</span>
-                        </label>
                         <label className="inline-flex items-center gap-2 text-xs font-medium text-stone-700 cursor-pointer">
                           <input
                             type="checkbox"
@@ -2289,7 +3205,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                             onChange={(e) => setIsClanMemorial(e.target.checked)}
                             className="w-4 h-4 accent-emerald-900"
                           />
-                          <span>Tổ chức Giỗ chung dòng họ</span>
+                          <span>Đưa vào Lịch Giỗ chung dòng họ</span>
                         </label>
                       </div>
                     </div>
@@ -2336,12 +3252,17 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           <SearchableMemberPicker
                             id="m-father-search"
                             label="Cha"
-                            placeholder="Tìm Cha theo tên, năm sinh..."
+                            placeholder="Chọn hoặc tìm Cha theo tên, năm sinh..."
                             members={activeMembers}
+                            marriages={marriages}
                             selectedId={fatherId}
                             onSelect={handleSelectFather}
                             gender="male"
-                            excludeIds={excludeSelf}
+                            excludeIds={excludeFatherIds}
+                            relationContext={{
+                              ...baseDraftRelationContext,
+                              role: 'father',
+                            }}
                             quickCreateLabel="Tạo nhanh Cha"
                             quickCreateActive={quickFatherOpen}
                             onQuickCreateClick={() => {
@@ -2408,12 +3329,17 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           <SearchableMemberPicker
                             id="m-mother-search"
                             label="Mẹ"
-                            placeholder="Tìm Mẹ theo tên, năm sinh..."
+                            placeholder="Chọn hoặc tìm Mẹ theo tên, năm sinh..."
                             members={activeMembers}
+                            marriages={marriages}
                             selectedId={motherId}
                             onSelect={handleSelectMother}
                             gender="female"
-                            excludeIds={excludeSelf}
+                            excludeIds={excludeMotherIds}
+                            relationContext={{
+                              ...baseDraftRelationContext,
+                              role: 'mother',
+                            }}
                             quickCreateLabel="Tạo nhanh Mẹ"
                             quickCreateActive={quickMotherOpen}
                             onQuickCreateClick={() => {
@@ -2481,11 +3407,16 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       <SearchableMemberPicker
                         id="m-spouse-search"
                         label={editingMember ? 'Thêm Vợ / Chồng' : 'Vợ / Chồng'}
-                        placeholder="Tìm Vợ/Chồng trong gia phả..."
+                        placeholder="Chọn hoặc tìm Vợ/Chồng theo tên, năm sinh..."
                         members={activeMembers}
+                        marriages={marriages}
                         selectedId={spouseId}
                         onSelect={handleSelectSpouse}
-                        excludeIds={excludeSelf}
+                        excludeIds={excludeSpouseIds}
+                        relationContext={{
+                          ...baseDraftRelationContext,
+                          role: 'spouse',
+                        }}
                         quickCreateLabel="Tạo nhanh Vợ/Chồng"
                         quickCreateActive={quickSpouseOpen}
                         onQuickCreateClick={() => {
@@ -2603,6 +3534,20 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           </ul>
                         </div>
                       )}
+                      {editingMember && pendingRemovedMarriageIds.length > 0 && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-700/25 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-950">
+                          <span>
+                            Đã đánh dấu gỡ {pendingRemovedMarriageIds.length} liên kết hôn phối (chỉ áp dụng khi bấm Lưu).
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPendingRemovedMarriageIds([])}
+                            className="font-semibold text-emerald-900 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Hoàn tác
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Children (Existing + Inline Quick Add) */}
@@ -2610,11 +3555,16 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       <SearchableMemberPicker
                         id="m-child-search"
                         label={`Con cái (${currentLinkedChildren.length + queuedQuickChildren.length})`}
-                        placeholder="Gắn thêm người con đã có trong phả..."
+                        placeholder="Chọn con chưa gắn Cha/Mẹ hoặc gõ tên..."
                         members={activeMembers}
+                        marriages={marriages}
                         selectedId=""
                         onSelect={handleLinkExistingChild}
                         excludeIds={excludeChildPickerIds}
+                        relationContext={{
+                          ...baseDraftRelationContext,
+                          role: 'child',
+                        }}
                         quickCreateLabel="Tạo nhanh Con"
                         quickCreateActive={quickChildOpen}
                         onQuickCreateClick={() => setQuickChildOpen((prev) => !prev)}
@@ -2675,24 +3625,57 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
                       {(currentLinkedChildren.length > 0 || queuedQuickChildren.length > 0) && (
                         <ul className="space-y-1 max-h-36 overflow-y-auto">
-                          {currentLinkedChildren.map((child) => (
-                            <li
-                              key={child.id}
-                              className="flex items-center justify-between gap-2 text-xs bg-[#FAF8F4] border border-[#EFECE4] rounded-md px-2.5 py-1"
-                            >
-                              <span className="text-stone-800 truncate">
-                                <strong>{child.fullName}</strong> · {child.gender === 'male' ? 'Nam' : 'Nữ'}
-                                {child.birthYear ? ` (${child.birthYear})` : ''}
+                          {currentLinkedChildren.map((child) => {
+                            const slotField: 'fatherId' | 'motherId' =
+                              gender === 'female' ? 'motherId' : 'fatherId';
+                            const prevSlotId = child[slotField];
+                            const replacingOther =
+                              Boolean(prevSlotId) && prevSlotId !== editingMember?.id;
+                            const prevSlotParent = replacingOther
+                              ? activeMembers.find((m) => m.id === prevSlotId)
+                              : undefined;
+                            return (
+                              <li
+                                key={child.id}
+                                className="flex items-center justify-between gap-2 text-xs bg-[#FAF8F4] border border-[#EFECE4] rounded-md px-2.5 py-1.5"
+                              >
+                                <div className="min-w-0">
+                                  <span className="text-stone-800 block truncate">
+                                    <strong>{child.fullName}</strong> ·{' '}
+                                    {child.gender === 'male' ? 'Nam' : 'Nữ'}
+                                    {child.birthYear ? ` (${child.birthYear})` : ''}
+                                  </span>
+                                  {replacingOther && (
+                                    <span className="text-[10.5px] text-amber-800 block truncate">
+                                      Lưu ý: sẽ thay {gender === 'female' ? 'Mẹ' : 'Cha'} cũ (
+                                      {prevSlotParent?.fullName ?? prevSlotId})
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUnlinkExistingChild(child.id)}
+                                  className="text-rose-700 hover:underline text-[11px] font-medium shrink-0 cursor-pointer"
+                                >
+                                  Gỡ
+                                </button>
+                              </li>
+                            );
+                          })}
+                          {editingMember && pendingUnlinkedChildIds.length > 0 && (
+                            <li className="flex items-center justify-between gap-2 rounded-md border border-amber-700/25 bg-amber-50/70 px-2.5 py-1 text-[11px] text-amber-950">
+                              <span>
+                                Đã đánh dấu gỡ {pendingUnlinkedChildIds.length} con (áp dụng khi Lưu).
                               </span>
                               <button
                                 type="button"
-                                onClick={() => handleUnlinkExistingChild(child.id)}
-                                className="text-rose-700 hover:underline text-[11px] font-medium shrink-0 cursor-pointer"
+                                onClick={() => setPendingUnlinkedChildIds([])}
+                                className="font-semibold text-emerald-900 hover:underline cursor-pointer whitespace-nowrap shrink-0"
                               >
-                                Gỡ
+                                Hoàn tác
                               </button>
                             </li>
-                          ))}
+                          )}
                           {queuedQuickChildren.map((qc) => (
                             <li
                               key={qc.tempId}
@@ -2728,7 +3711,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                     Thông tin bổ sung (nhấn để mở rộng)
                   </p>
 
-                  {/* Accordion A: Con thứ, Tên tự / Pháp danh, Học vị & Quá trình công tác */}
+                  {/* Accordion A: Tên tự / Pháp danh, Học vị, Công tác & Tiểu sử */}
                   <div className="rounded-xl border border-[#E6E1D6] overflow-hidden bg-white">
                     <button
                       type="button"
@@ -2743,7 +3726,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           <ChevronRight className="w-4 h-4 text-stone-500 shrink-0" />
                         )}
                         <span className="text-xs font-semibold text-stone-900 truncate">
-                          Con thứ, Tên tự / Pháp danh, Học vị, Công tác &amp; Tiểu sử
+                          Tên tự / Pháp danh, Học vị, Công tác &amp; Tiểu sử
                         </span>
                       </div>
                       <span className="text-[11px] font-medium text-stone-500 shrink-0">
@@ -2751,45 +3734,8 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       </span>
                     </button>
                     {openSections.identityExtra && (
-                      <div className="p-4 pt-2 border-t border-[#EFECE4] grid grid-cols-1 sm:grid-cols-12 gap-3">
-                        <div className="sm:col-span-3 space-y-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <label htmlFor="m-order" className="block text-xs font-medium text-stone-700">
-                              Con thứ
-                            </label>
-                            {liveAutoInference.suggestedBirthOrder !== undefined &&
-                              manualBirthOrderTouched && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setManualBirthOrderTouched(false);
-                                    setBirthOrder(String(liveAutoInference.suggestedBirthOrder));
-                                  }}
-                                  className="text-[10px] font-semibold text-emerald-900 hover:underline cursor-pointer"
-                                >
-                                  Tự động ({liveAutoInference.suggestedBirthOrder})
-                                </button>
-                              )}
-                          </div>
-                          <input
-                            id="m-order"
-                            type="number"
-                            min={1}
-                            max={30}
-                            value={birthOrder}
-                            onChange={(e) => {
-                              setBirthOrder(e.target.value);
-                              setManualBirthOrderTouched(Boolean(e.target.value.trim()));
-                            }}
-                            placeholder={
-                              liveAutoInference.suggestedBirthOrder
-                                ? `Tự gợi ý: ${liveAutoInference.suggestedBirthOrder}`
-                                : 'VD: 1, 2, 3...'
-                            }
-                            className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm tabular-nums"
-                          />
-                        </div>
-                        <div className="sm:col-span-5 space-y-1">
+                      <div className="p-4 pt-2.5 border-t border-[#EFECE4] grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        <div className="sm:col-span-7 space-y-1">
                           <label htmlFor="m-courtesy" className="block text-xs font-medium text-stone-700">
                             Tên tự / Pháp danh / Thụy hiệu
                           </label>
@@ -2802,7 +3748,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                             className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                           />
                         </div>
-                        <div className="sm:col-span-4 space-y-1">
+                        <div className="sm:col-span-5 space-y-1">
                           <label htmlFor="m-academic" className="block text-xs font-medium text-stone-700">
                             Học vị / Chức danh
                           </label>
@@ -2844,7 +3790,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                     )}
                   </div>
 
-                  {/* Accordion B: Quê quán gốc, Nơi sinh & Mộ phần */}
+                  {/* Accordion B: Quê quán gốc & Nơi sinh */}
                   <div className="rounded-xl border border-[#E6E1D6] overflow-hidden bg-white">
                     <button
                       type="button"
@@ -2859,7 +3805,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           <ChevronRight className="w-4 h-4 text-stone-500 shrink-0" />
                         )}
                         <span className="text-xs font-semibold text-stone-900 truncate">
-                          Quê quán gốc, Nơi sinh {!isLiving ? '& Mộ phần' : ''}
+                          Quê quán gốc &amp; Nơi sinh
                         </span>
                       </div>
                       <span className="text-[11px] font-medium text-stone-500 shrink-0">
@@ -2867,7 +3813,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       </span>
                     </button>
                     {openSections.geoBurial && (
-                      <div className="p-4 pt-2 border-t border-[#EFECE4] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="p-4 pt-2.5 border-t border-[#EFECE4] grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <label htmlFor="m-hometown" className="block text-xs font-medium text-stone-700">
                             Quê quán gốc
@@ -2894,37 +3840,6 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                             className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                           />
                         </div>
-                        {!isLiving && (
-                          <div className="sm:col-span-2 space-y-1">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <label htmlFor="m-burial" className="block text-xs font-medium text-stone-700">
-                                Nơi an táng (hỗ trợ kèm link Google Maps hoặc tọa độ GPS)
-                              </label>
-                              <button
-                                type="button"
-                                onClick={() => setLocationPickerTarget('burial')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-800/30 bg-amber-50 text-amber-950 text-[11px] font-medium hover:bg-amber-100 cursor-pointer whitespace-nowrap"
-                              >
-                                <MapPin className="w-3 h-3" aria-hidden="true" />
-                                <span>Ghim GPS / Vệ tinh</span>
-                              </button>
-                            </div>
-                            <input
-                              id="m-burial"
-                              type="text"
-                              list="burialLocationsList"
-                              value={burialPlace}
-                              onChange={(e) => setBurialPlace(e.target.value)}
-                              placeholder="VD: Nghĩa trang xã Xuân Hòa — https://maps.app.goo.gl/..."
-                              className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
-                            />
-                            <datalist id="burialLocationsList">
-                              {burialPlaceSuggestions.map((place) => (
-                                <option key={place} value={place} />
-                              ))}
-                            </datalist>
-                          </div>
-                        )}
                       </div>
                     )}
                   </div>
@@ -3082,122 +3997,151 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                         </span>
                       </div>
                       <span className="text-[11px] font-medium text-amber-900/80 shrink-0">
-                        {privatePiiCount > 0 ? `${privatePiiCount} mục bảo mật` : 'Riêng tư'}
+                        {!canEditPii
+                          ? 'Chỉ Quản lý'
+                          : privatePiiCount > 0
+                            ? `${privatePiiCount} mục bảo mật`
+                            : 'Riêng tư'}
                       </span>
                     </button>
                     {openSections.privatePii && (
-                      <div className="p-4 pt-2 border-t border-amber-900/15 space-y-3">
-                        <p className="text-[11px] text-amber-900/80">
-                          Lưu tách riêng trong kho bảo mật (/private/pii) — không hiển thị công khai cho khách.
-                        </p>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div className="space-y-1">
-                            <label htmlFor="m-phone" className="block text-xs font-medium text-stone-700">
-                              Số điện thoại
-                            </label>
-                            <input
-                              id="m-phone"
-                              type="tel"
-                              value={phone}
-                              onChange={(e) => {
-                                setPhone(e.target.value);
-                                if (zaloSameAsPhone) setZalo(e.target.value);
-                              }}
-                              placeholder="VD: 0912345678"
-                              className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs font-mono"
-                            />
-                          </div>
-
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <label htmlFor="m-zalo" className="block text-xs font-medium text-stone-700">
-                                Số Zalo
-                              </label>
-                              <label className="inline-flex items-center gap-1 text-[11px] text-emerald-900 cursor-pointer">
+                      <div className="p-4 pt-2.5 border-t border-amber-900/15 space-y-3">
+                        {!canEditPii ? (
+                          <p className="text-xs text-amber-950 leading-relaxed">
+                            Thông tin liên hệ bảo mật (SĐT, Email, CCCD, địa chỉ chi tiết) của hồ sơ người thân khác chỉ Quản lý / Ban Liên lạc hoặc chính chủ hồ sơ mới được phép cập nhật để đảm bảo riêng tư.
+                          </p>
+                        ) : (
+                          <>
+                            <p className="text-[11px] text-amber-900/80">
+                              Lưu tách riêng trong kho bảo mật — không hiển thị công khai cho khách.
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div className="space-y-1">
+                                <label htmlFor="m-phone" className="block text-xs font-medium text-stone-700">
+                                  Số điện thoại
+                                </label>
                                 <input
-                                  type="checkbox"
-                                  checked={zaloSameAsPhone}
+                                  id="m-phone"
+                                  type="tel"
+                                  value={phone}
                                   onChange={(e) => {
-                                    setZaloSameAsPhone(e.target.checked);
-                                    if (e.target.checked) setZalo(phone);
+                                    piiDirtyRef.current = true;
+                                    setPhone(e.target.value);
+                                    if (zaloSameAsPhone) setZalo(e.target.value);
                                   }}
-                                  className="w-3.5 h-3.5 accent-emerald-900"
+                                  placeholder="VD: 0912345678"
+                                  className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs font-mono"
                                 />
-                                <span>Dùng chung SĐT</span>
-                              </label>
+                              </div>
+
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <label htmlFor="m-zalo" className="block text-xs font-medium text-stone-700">
+                                    Số Zalo
+                                  </label>
+                                  <label className="inline-flex items-center gap-1 text-[11px] text-emerald-900 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={zaloSameAsPhone}
+                                      onChange={(e) => {
+                                        piiDirtyRef.current = true;
+                                        setZaloSameAsPhone(e.target.checked);
+                                        if (e.target.checked) setZalo(phone);
+                                      }}
+                                      className="w-3.5 h-3.5 accent-emerald-900"
+                                    />
+                                    <span>Dùng chung SĐT</span>
+                                  </label>
+                                </div>
+                                <input
+                                  id="m-zalo"
+                                  type="tel"
+                                  value={zaloSameAsPhone ? phone : zalo}
+                                  disabled={zaloSameAsPhone}
+                                  onChange={(e) => {
+                                    piiDirtyRef.current = true;
+                                    setZalo(e.target.value);
+                                  }}
+                                  placeholder="Số Zalo liên lạc"
+                                  className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs font-mono disabled:bg-stone-100"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <label htmlFor="m-email" className="block text-xs font-medium text-stone-700">
+                                  Gmail / Email
+                                </label>
+                                <input
+                                  id="m-email"
+                                  type="email"
+                                  value={email}
+                                  onChange={(e) => {
+                                    piiDirtyRef.current = true;
+                                    setEmail(e.target.value);
+                                  }}
+                                  placeholder="example@gmail.com"
+                                  className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <label htmlFor="m-cccd" className="block text-xs font-medium text-stone-700">
+                                  Số CCCD / CMND
+                                </label>
+                                <input
+                                  id="m-cccd"
+                                  type="text"
+                                  value={cccd}
+                                  onChange={(e) => {
+                                    piiDirtyRef.current = true;
+                                    setCccd(e.target.value);
+                                  }}
+                                  placeholder="12 chữ số"
+                                  className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs font-mono"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-2 space-y-1">
+                                <label htmlFor="m-addr" className="block text-xs font-medium text-stone-700">
+                                  Địa chỉ cư trú cụ thể
+                                </label>
+                                <input
+                                  id="m-addr"
+                                  type="text"
+                                  value={detailedAddress}
+                                  onChange={(e) => {
+                                    piiDirtyRef.current = true;
+                                    setDetailedAddress(e.target.value);
+                                  }}
+                                  placeholder="Số nhà, đường, phường/xã..."
+                                  className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-2 space-y-1">
+                                <label htmlFor="m-inotes" className="block text-xs font-medium text-stone-700">
+                                  Ghi chú nội bộ (chỉ Ban Quản trị đọc)
+                                </label>
+                                <textarea
+                                  id="m-inotes"
+                                  rows={2}
+                                  value={internalNotes}
+                                  onChange={(e) => {
+                                    piiDirtyRef.current = true;
+                                    setInternalNotes(e.target.value);
+                                  }}
+                                  placeholder="Ghi chú nội bộ..."
+                                  className="w-full p-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs"
+                                />
+                              </div>
                             </div>
-                            <input
-                              id="m-zalo"
-                              type="tel"
-                              value={zaloSameAsPhone ? phone : zalo}
-                              disabled={zaloSameAsPhone}
-                              onChange={(e) => setZalo(e.target.value)}
-                              placeholder="Số Zalo liên lạc"
-                              className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs font-mono disabled:bg-stone-100"
-                            />
-                          </div>
-
-                          <div className="space-y-1">
-                            <label htmlFor="m-email" className="block text-xs font-medium text-stone-700">
-                              Gmail / Email
-                            </label>
-                            <input
-                              id="m-email"
-                              type="email"
-                              value={email}
-                              onChange={(e) => setEmail(e.target.value)}
-                              placeholder="example@gmail.com"
-                              className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs"
-                            />
-                          </div>
-
-                          <div className="space-y-1">
-                            <label htmlFor="m-cccd" className="block text-xs font-medium text-stone-700">
-                              Số CCCD / CMND
-                            </label>
-                            <input
-                              id="m-cccd"
-                              type="text"
-                              value={cccd}
-                              onChange={(e) => setCccd(e.target.value)}
-                              placeholder="12 chữ số"
-                              className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs font-mono"
-                            />
-                          </div>
-
-                          <div className="sm:col-span-2 space-y-1">
-                            <label htmlFor="m-addr" className="block text-xs font-medium text-stone-700">
-                              Địa chỉ cư trú cụ thể
-                            </label>
-                            <input
-                              id="m-addr"
-                              type="text"
-                              value={detailedAddress}
-                              onChange={(e) => setDetailedAddress(e.target.value)}
-                              placeholder="Số nhà, đường, phường/xã..."
-                              className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs"
-                            />
-                          </div>
-
-                          <div className="sm:col-span-2 space-y-1">
-                            <label htmlFor="m-inotes" className="block text-xs font-medium text-stone-700">
-                              Ghi chú nội bộ (chỉ Ban Quản trị đọc)
-                            </label>
-                            <textarea
-                              id="m-inotes"
-                              rows={2}
-                              value={internalNotes}
-                              onChange={(e) => setInternalNotes(e.target.value)}
-                              placeholder="Ghi chú nội bộ..."
-                              className="w-full p-2.5 rounded-lg border border-[#D8D1C4] bg-white text-xs"
-                            />
-                          </div>
-                        </div>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
 
-                  {/* Accordion E: Tùy chọn Nâng cao (Hợp nhất Đời, Chi nhánh, Ghi đè & Mã hồ sơ) */}
+                  {/* Accordion E: Tùy chọn Nâng cao (Đời, Chi nhánh, Dòng họ nhánh ngoài & Mã hồ sơ) */}
                   <div
                     id="member-advanced-section"
                     ref={advancedSectionRef}
@@ -3216,11 +4160,11 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           <ChevronRight className="w-4 h-4 text-stone-500 shrink-0" />
                         )}
                         <span className="text-xs font-semibold text-stone-700 truncate">
-                          Tùy chọn nâng cao (Chỉnh tay Đời, Chi nhánh, Dòng họ ghi đè &amp; Mã hồ sơ)
+                          Tùy chọn nâng cao (Chỉnh tay Đời, Chi nhánh, Dòng họ nhánh ngoài &amp; Mã hồ sơ)
                         </span>
                       </div>
                       <span className="text-[11px] text-stone-500 shrink-0">
-                        {advancedCount > 0 ? `${advancedCount} chỉnh tay` : 'Tự động chuẩn GAS'}
+                        {advancedCount > 0 ? `${advancedCount} chỉnh tay` : 'Tự động'}
                       </span>
                     </button>
                     {openSections.advanced && (
@@ -3260,7 +4204,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                           <div className="space-y-1">
                             <div className="flex items-center justify-between gap-2">
                               <label htmlFor="m-gen" className="block text-xs font-medium text-stone-700">
-                                Đời thứ (ghi đè DoiGhiDe khi chỉnh tay)
+                                Đời thứ (chỉnh tay khi cần)
                               </label>
                               <span
                                 className={`text-[10px] font-semibold ${
@@ -3308,7 +4252,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                                 setBranch(e.target.value);
                                 setManualBranchTouched(true);
                               }}
-                              placeholder="VD: Chi Trưởng"
+                              placeholder="VD: Đinh Xuân"
                               className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-xs"
                             />
                             <datalist id="branchSuggestionsList">
@@ -3320,21 +4264,21 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
                           <div className="space-y-1">
                             <label htmlFor="m-surname-ov" className="block text-xs font-medium text-stone-700">
-                              Dòng họ ghi đè (DongHoGhiDe)
+                              Họ / Nhánh ngoài (dâu, rể, ngoại tộc)
                             </label>
                             <input
                               id="m-surname-ov"
                               type="text"
                               value={surnameOverride}
                               onChange={(e) => setSurnameOverride(e.target.value)}
-                              placeholder="Dùng cho dâu/rể hoặc nhánh ngoại"
+                              placeholder="Để trống nếu thuộc dòng họ chính"
                               className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-xs"
                             />
                           </div>
 
                           <div className="space-y-1">
                             <label htmlFor="m-id" className="block text-xs font-medium text-stone-700">
-                              Mã hồ sơ (ID — để trống tự tạo)
+                              Mã hồ sơ (để trống tự cấp)
                             </label>
                             <input
                               id="m-id"
@@ -3352,20 +4296,35 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[#EFECE4]">
+                {/* Sticky-feel Action Footer */}
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#EFECE4]">
                   <button
                     type="button"
-                    onClick={onClose}
-                    className="px-4 py-2 rounded-lg border border-[#D8D1C4] text-sm font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
+                    onClick={requestCloseModal}
+                    className="min-h-[40px] px-4 py-2 rounded-lg border border-[#D8D1C4] text-sm font-medium text-stone-700 hover:bg-stone-50 cursor-pointer whitespace-nowrap"
                   >
                     Đóng
                   </button>
+                  {!editingMember && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => executeMemberSave('continue', false)}
+                      className="min-h-[40px] px-4 py-2 rounded-lg border border-emerald-900/35 bg-emerald-50/70 text-emerald-950 text-sm font-medium hover:bg-emerald-100/80 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >
+                      {busy ? 'Đang lưu...' : 'Lưu & Thêm tiếp'}
+                    </button>
+                  )}
                   <button
                     type="submit"
                     disabled={busy}
-                    className="px-5 py-2 rounded-lg bg-emerald-900 text-white text-sm font-medium hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                    className="min-h-[40px] px-5 py-2 rounded-lg bg-emerald-900 text-white text-sm font-medium hover:bg-emerald-800 disabled:opacity-60 cursor-pointer whitespace-nowrap"
                   >
-                    {busy ? 'Đang lưu...' : 'Lưu hồ sơ'}
+                    {busy
+                      ? 'Đang lưu...'
+                      : editingMember
+                        ? 'Lưu thay đổi'
+                        : 'Lưu & Đóng'}
                   </button>
                 </div>
               </form>

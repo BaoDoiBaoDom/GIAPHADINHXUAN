@@ -30,6 +30,7 @@ import {
   evaluateMemberSmartMatch,
   parseSmartSearchQuery,
 } from './smartSearch';
+import { buildMemberDisambiguationSummary } from './memberFormTools';
 import { computeTreeV2Layout, type TreeV2LayoutResult } from './treeV2';
 import { analyzeKinshipV6 } from './kinship';
 import { runGenealogyHealthCheck } from './phase3Tools';
@@ -366,6 +367,7 @@ export interface CommandPaletteItem {
   targetId: string;
   title: string;
   subtitle: string;
+  secondarySubtitle?: string;
   badge?: string;
   matchReason?: string;
   highlightTerms?: string[];
@@ -390,6 +392,7 @@ export function searchGlobalCommandPalette(
 
   // Empty query -> curated quick jumps (key elders + upcoming events + first chronicles)
   if (!qNorm) {
+    const memberByIdQuick = new Map(activeMembers.map((m) => [m.id, m]));
     const quickMembers = [...activeMembers]
       .sort((a, b) => {
         if (a.generation !== b.generation) return a.generation - b.generation;
@@ -402,6 +405,8 @@ export function searchGlobalCommandPalette(
           lineageMap?.[m.id],
           hasIdentifiedDinhXuanClan(lineageMap)
         );
+        const disambig = buildMemberDisambiguationSummary(m, memberByIdQuick, options?.marriages);
+        const familyLine = [disambig.familyLine, disambig.spouseLine].filter(Boolean).join(' · ');
         return {
           id: `cmd-m-${m.id}`,
           category: 'member',
@@ -409,7 +414,10 @@ export function searchGlobalCommandPalette(
           title: m.fullName,
           subtitle: `${lineageMap?.[m.id]?.doiLabel ?? `Đời ${m.generation}`}${
             displayBranch ? ` · ${displayBranch}` : ''
-          }${m.birthYear ? ` · ${m.birthYear}` : ''}`,
+          }${m.birthOrder ? ` · Con thứ ${m.birthOrder}` : ''}${
+            m.birthYear ? ` · ${m.birthYear}` : ''
+          }`,
+          secondarySubtitle: familyLine || disambig.extraLine || undefined,
           badge: m.id,
           score: 100 - i,
         };
@@ -465,14 +473,31 @@ export function searchGlobalCommandPalette(
       safeLineageMap[m.id],
       hasIdentifiedDinhXuanClan(safeLineageMap)
     );
+    const disambig = buildMemberDisambiguationSummary(m, memberById, options?.marriages);
+    const secondary = [disambig.familyLine, disambig.spouseLine, disambig.extraLine]
+      .filter(Boolean)
+      .join(' · ');
+    const lifespan = m.birthYear
+      ? m.isLiving
+        ? `Sinh ${m.birthYear}`
+        : `${m.birthYear}–${m.deathYear ?? '?'}`
+      : !m.isLiving
+        ? 'Đã khuất'
+        : '';
     results.push({
       id: `cmd-m-${m.id}`,
       category: 'member',
       targetId: m.id,
       title: m.fullName,
-      subtitle: `${doi}${displayBranch ? ` · ${displayBranch}` : ''}${
-        m.birthYear ? ` · ${m.birthYear}` : ''
-      }${m.province ? ` · ${m.province}` : ''}`,
+      subtitle: [
+        doi,
+        displayBranch,
+        m.birthOrder ? `Con thứ ${m.birthOrder}` : '',
+        lifespan,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      secondarySubtitle: secondary || undefined,
       badge: m.id,
       matchReason: res.matchReason || undefined,
       highlightTerms: res.highlightTerms,

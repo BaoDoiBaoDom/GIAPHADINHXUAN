@@ -253,7 +253,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-stone-500 truncate">{item.subtitle}</p>
+                      <p className="text-xs text-stone-600 truncate tabular-nums">{item.subtitle}</p>
+                      {item.secondarySubtitle && (
+                        <p className="text-[11px] text-stone-500 truncate mt-0.5">
+                          <HighlightedText
+                            text={item.secondarySubtitle}
+                            query={
+                              item.highlightTerms && item.highlightTerms.length > 0
+                                ? item.highlightTerms
+                                : query
+                            }
+                          />
+                        </p>
+                      )}
                     </div>
                   </button>
 

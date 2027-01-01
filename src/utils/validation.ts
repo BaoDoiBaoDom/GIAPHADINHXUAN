@@ -491,25 +491,82 @@ export function validateFlexibleDateText(
 }
 
 /**
- * Validates lunar memorial date input (e.g. "10/07 ÂL", "15/08", "20/4 ÂL (nhuận)").
+ * Validates flexible lunar date input for birth or death dates.
+ * Accepts "DD/MM", "DD/MM ÂL", "DD/MM/YYYY", "DD/MM/YYYY ÂL", "DD/MM/YYYY ÂL (nhuận)", or "YYYY ÂL".
  */
-export function validateLunarMemorialDateText(raw: string): string | null {
+export function validateLunarDateText(
+  raw: string,
+  fieldLabel = 'Ngày Âm lịch',
+  options?: { disallowFutureYear?: boolean; referenceYear?: number; allowYearOnly?: boolean }
+): string | null {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return null;
   if (trimmed.length > LIMITS.lunarDateMax) {
-    return `Ngày giỗ Âm lịch tối đa ${LIMITS.lunarDateMax} ký tự.`;
+    return `${fieldLabel} tối đa ${LIMITS.lunarDateMax} ký tự.`;
   }
-  const match = trimmed.match(
-    /^(\d{1,2})\s*[/.-]\s*(\d{1,2})(?:\s*(?:ÂL|AL|âm lịch|nhuận|\(nhuận\)))*$/i
-  );
-  if (!match) {
-    return 'Ngày giỗ Âm lịch chưa đúng định dạng (chuẩn: DD/MM ÂL, VD: 10/07 ÂL).';
+
+  const refYear = options?.referenceYear ?? new Date().getFullYear();
+  const disallowFuture = options?.disallowFutureYear ?? true;
+
+  // Strip trailing ÂL / AL / âm lịch / (nhuận) markers safely (JS \b fails on Vietnamese Unicode like Â)
+  const stripped = trimmed
+    .replace(/\((?:nhuận|nhuan|âm\s*lịch|am\s*lich|âl|al)\)/gi, ' ')
+    .replace(/(?:^|[\s,()\-–]|(?<=\d))(?:âm\s*lịch|am\s*lich|nhuận|nhuan|âl|al)(?=$|[\s,()\-–.])/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (options?.allowYearOnly) {
+    const pureYear = stripped.match(/^(\d{4})$/);
+    if (pureYear) {
+      const year = Number(pureYear[1]);
+      if (year < 1500 || year > 2100) {
+        return `${fieldLabel}: năm phải nằm trong khoảng 1500 – 2100.`;
+      }
+      if (disallowFuture && year > refYear) {
+        return `${fieldLabel} (${year}) không thể lớn hơn năm hiện tại (${refYear}).`;
+      }
+      return null;
+    }
   }
-  const day = Number(match[1]);
-  const month = Number(match[2]);
-  if (day < 1 || day > 30 || month < 1 || month > 12) {
-    return 'Ngày giỗ Âm lịch không hợp lệ (ngày 1–30, tháng 1–12).';
+
+  const fullMatch = stripped.match(/^(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})$/);
+  if (fullMatch) {
+    const day = Number(fullMatch[1]);
+    const month = Number(fullMatch[2]);
+    const year = Number(fullMatch[3]);
+    if (day < 1 || day > 30 || month < 1 || month > 12) {
+      return `${fieldLabel} không hợp lệ (ngày 1–30, tháng 1–12).`;
+    }
+    if (year < 1500 || year > 2100) {
+      return `${fieldLabel}: năm phải nằm trong khoảng 1500 – 2100.`;
+    }
+    if (disallowFuture && year > refYear) {
+      return `${fieldLabel} (${year}) không thể lớn hơn năm hiện tại (${refYear}).`;
+    }
+    return null;
   }
-  return null;
+
+  const dmMatch = stripped.match(/^(\d{1,2})\s*[/.-]\s*(\d{1,2})$/);
+  if (dmMatch) {
+    const day = Number(dmMatch[1]);
+    const month = Number(dmMatch[2]);
+    if (day < 1 || day > 30 || month < 1 || month > 12) {
+      return `${fieldLabel} không hợp lệ (ngày 1–30, tháng 1–12).`;
+    }
+    return null;
+  }
+
+  return `${fieldLabel} chưa đúng định dạng (VD: 15/08 ÂL hoặc 15/08/1940 ÂL).`;
 }
+
+/**
+ * Validates lunar memorial date input (e.g. "10/07 ÂL", "15/08", "10/07/1995 ÂL", "20/4 ÂL (nhuận)").
+ */
+export function validateLunarMemorialDateText(raw: string): string | null {
+  return validateLunarDateText(raw, 'Ngày giỗ Âm lịch', {
+    disallowFutureYear: true,
+    allowYearOnly: false,
+  });
+}
+
 

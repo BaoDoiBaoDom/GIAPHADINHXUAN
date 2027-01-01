@@ -1124,6 +1124,18 @@ export default function App() {
   const stats = useMemo(() => computeClanStats(activeMembers, currentYear), [activeMembers, currentYear]);
 
   const [cloudErrorToast, setCloudErrorToast] = useState<string | null>(null);
+  const [cloudSuccessToast, setCloudSuccessToast] = useState<string | null>(null);
+  const successToastTimerRef = useRef<number | null>(null);
+  const showSuccessToast = useCallback((msg: string) => {
+    setCloudSuccessToast(msg);
+    if (successToastTimerRef.current) {
+      window.clearTimeout(successToastTimerRef.current);
+    }
+    successToastTimerRef.current = window.setTimeout(() => {
+      setCloudSuccessToast(null);
+      successToastTimerRef.current = null;
+    }, 4500);
+  }, []);
   const reportCloudError = useCallback((context: string, err: unknown) => {
     setCloudErrorToast(formatFriendlyCloudError(err, context));
   }, []);
@@ -1911,8 +1923,43 @@ export default function App() {
     };
 
     // Quick-created relatives from the smart Member Form
-    const quickCreatedMembers: Member[] = (familyOps?.quickCreatedRelatives ?? []).map((q) => {
-      // If quick-creating both father & mother inline, link them as spouses if needed
+    const rawQuickRelatives = familyOps?.quickCreatedRelatives ?? [];
+    const quickFatherItem = rawQuickRelatives.find((q) => q.role === 'father');
+    const quickMotherItem = rawQuickRelatives.find((q) => q.role === 'mother');
+    let quickParentMarriage: Marriage | undefined = undefined;
+    if (quickFatherItem && quickMotherItem) {
+      const fId = quickFatherItem.member.id;
+      const mId = quickMotherItem.member.id;
+      const alreadyMarried = marriages.some(
+        (mr) =>
+          (mr.husbandId === fId && mr.wifeId === mId) ||
+          (mr.husbandId === mId && mr.wifeId === fId)
+      );
+      if (!alreadyMarried) {
+        quickParentMarriage = {
+          id: `HN_${fId}_${mId}`,
+          husbandId: fId,
+          wifeId: mId,
+          status: 'married',
+          order: 1,
+          visibility: 'public',
+        };
+      }
+    }
+
+    const quickCreatedMembers: Member[] = rawQuickRelatives.map((q) => {
+      if (q.role === 'father' && quickMotherItem) {
+        return {
+          ...q.member,
+          spouseIds: [...new Set([...(q.member.spouseIds ?? []), quickMotherItem.member.id])],
+        };
+      }
+      if (q.role === 'mother' && quickFatherItem) {
+        return {
+          ...q.member,
+          spouseIds: [...new Set([...(q.member.spouseIds ?? []), quickFatherItem.member.id])],
+        };
+      }
       return q.member;
     });
     const quickCreatedIds = new Set(quickCreatedMembers.map((q) => q.id));
@@ -2050,10 +2097,13 @@ export default function App() {
     if (effectivePiiToWrite) {
       setPrivatePiiMap((prev) => ({ ...prev, [normalizedMember.id]: effectivePiiToWrite }));
     }
-    if (effectiveNewMarriage || removeSet.size > 0) {
+    if (effectiveNewMarriage || quickParentMarriage || removeSet.size > 0) {
       setMarriages((prev) => {
         const filtered = removeSet.size > 0 ? prev.filter((mr) => !removeSet.has(mr.id)) : prev;
-        return effectiveNewMarriage ? [...filtered, effectiveNewMarriage] : filtered;
+        const addedList = [effectiveNewMarriage, quickParentMarriage].filter(
+          (mr): mr is Marriage => Boolean(mr)
+        );
+        return addedList.length > 0 ? [...filtered, ...addedList] : filtered;
       });
     }
     syncObservedFocus(normalizedMember.id);
@@ -2066,6 +2116,7 @@ export default function App() {
         for (const quickRel of quickCreatedMembers) {
           const qVer = await saveMemberToFirestore(quickRel, user.uid, undefined, {
             forceOverwrite: true,
+            restrictToVerifiedClanFields: !canManage,
           });
           reconciledVersions.set(quickRel.id, qVer);
         }
@@ -2103,13 +2154,27 @@ export default function App() {
         if (effectiveNewMarriage) {
           await saveMarriageToFirestore(effectiveNewMarriage, user.uid);
         }
+        if (quickParentMarriage) {
+          await saveMarriageToFirestore(quickParentMarriage, user.uid);
+        }
         for (const remId of removeSet) {
           await deleteMarriageFromFirestore(remId);
         }
         await bumpLocalAndCloudManifest(
-          effectiveNewMarriage || removeSet.size > 0 ? ['members', 'marriages'] : ['members']
+          effectiveNewMarriage || quickParentMarriage || removeSet.size > 0
+            ? ['members', 'marriages']
+            : ['members']
         );
         setCloudSynced(true);
+        const createdNote =
+          quickCreatedMembers.length > 0
+            ? ` (kèm ${quickCreatedMembers.length} người thân tạo nhanh)`
+            : '';
+        showSuccessToast(
+          previous
+            ? `Đã lưu cập nhật hồ sơ ${finalSavedMember.fullName}${createdNote}.`
+            : `Đã thêm thành viên ${finalSavedMember.fullName}${createdNote}.`
+        );
       } catch (err) {
         // Rollback optimistic state on cloud failure (including optimistic concurrency conflict)
         setMembers(prevMembers);
@@ -3250,9 +3315,18 @@ export default function App() {
     parentId: string,
     childId: string,
     parentRole: 'father' | 'mother',
-    relationType: Member['fatherRelation'] = 'ruot'
+    relationType: Member['fatherRelation'] = 'ruot',
+    options?: { allowReplaceExistingParent?: boolean }
   ) => {
-    const plan = planLinkParentChild(parentId, childId, parentRole, members, marriages, relationType);
+    const plan = planLinkParentChild(
+      parentId,
+      childId,
+      parentRole,
+      members,
+      marriages,
+      relationType,
+      options
+    );
     return applyRelationPlan(plan);
   };
 
@@ -4541,6 +4615,7 @@ export default function App() {
           onSubmitVerificationRequest={handleSubmitVerificationRequest}
           onReviewVerificationRequest={handleReviewVerificationRequest}
           onSaveMember={handleSaveMember}
+          onReloadLatestData={() => refreshCloudData(true)}
           onDeleteMember={handleDeleteMember}
           onRestoreMember={handleRestoreMember}
           onPurgeMember={handlePurgeMember}
@@ -4586,6 +4661,22 @@ export default function App() {
         onSignInGoogle={handleSignInGoogle}
       />
 
+      {cloudSuccessToast && !cloudErrorToast && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-[90] max-w-md rounded-xl border border-emerald-900/25 bg-emerald-50 px-4 py-3 text-sm text-emerald-950 shadow-lg flex items-start gap-3"
+        >
+          <span className="flex-1 leading-relaxed font-medium">{cloudSuccessToast}</span>
+          <button
+            type="button"
+            onClick={() => setCloudSuccessToast(null)}
+            className="shrink-0 rounded-lg px-2 py-0.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
+
       {cloudErrorToast && (
         <div
           role="alert"
@@ -4595,7 +4686,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setCloudErrorToast(null)}
-            className="shrink-0 rounded-lg px-2 py-0.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+            className="shrink-0 rounded-lg px-2 py-0.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
           >
             Đóng
           </button>
