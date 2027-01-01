@@ -81,7 +81,7 @@ export class VersionConflictError extends Error {
 
   constructor(memberId: string, expectedVersion: number, actualVersion: number) {
     super(
-      `Xung đột phiên bản trên hồ sơ ${memberId}: dữ liệu trên máy chủ đã ở phiên bản v${actualVersion} (bản anh đang sửa là v${expectedVersion}). Vui lòng tải lại dữ liệu mới nhất trước khi lưu.`
+      `Xung đột phiên bản trên hồ sơ ${memberId}: dữ liệu trên máy chủ đã ở phiên bản v${actualVersion} (bản bạn đang sửa là v${expectedVersion}). Vui lòng tải lại dữ liệu mới nhất hoặc xác nhận ghi đè.`
     );
     this.name = 'VersionConflictError';
     this.memberId = memberId;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -34,6 +34,8 @@ import {
   Play,
   Plus,
   Printer,
+  RefreshCw,
+  RotateCcw,
   Save,
   Search,
   ShieldCheck,
@@ -86,6 +88,7 @@ import { LivingLocationInput } from './LivingLocationInput';
 import { LocationPinPickerModal } from './LocationPinPickerModal';
 import {
   autoConvertSolarDeathToLunar,
+  computeRelativeAutoInference,
   packAcademicAndOccupation,
   packOtherNameAndCourtesy,
   packZaloAndNotes,
@@ -114,7 +117,16 @@ import {
   validateMarriageYears,
   type RelativeCreationRole,
 } from '../utils/relationshipEngine';
-import { sanitizeExternalUrl, sanitizeId, validateEditRequestNote } from '../utils/validation';
+import {
+  sanitizeExternalUrl,
+  sanitizeId,
+  validateEditRequestNote,
+  validateFlexibleDateText,
+  validateLunarMemorialDateText,
+  validateMemberGraphIntegrity,
+  validatePrivatePiiInput,
+} from '../utils/validation';
+import { VersionConflictError } from '../lib/firebase';
 import { MediaCardActionMenu } from './MediaCardActionMenu';
 import { MediaLightbox } from './MediaLightbox';
 import { MediaUploadModal } from './MediaUploadModal';
@@ -163,7 +175,12 @@ interface ProfileViewProps {
     url: string,
     alsoAddToGallery?: boolean
   ) => Promise<void>;
-  onSelfUpdateProfile?: (member: Member, pii?: MemberPrivatePii) => Promise<void>;
+  onSelfUpdateProfile?: (
+    member: Member,
+    pii?: MemberPrivatePii,
+    options?: { forceOverwrite?: boolean; suppressConflictToast?: boolean }
+  ) => Promise<void>;
+  onReloadLatestData?: () => Promise<void>;
   onDeleteMember?: (memberId: string) => Promise<void>;
   onAddNewMember?: () => void;
   onCreateRelative?: (anchor: Member, role: RelativeCreationRole) => void;
@@ -249,6 +266,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onSaveSetting,
   onQuickChangePhoto,
   onSelfUpdateProfile,
+  onReloadLatestData,
   onDeleteMember,
   onCreateRelative,
   onLinkParentChild,
@@ -332,6 +350,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [draftGender, setDraftGender] = useState<'male' | 'female'>(member.gender);
   const [draftGeneration, setDraftGeneration] = useState(String(member.generation));
   const [draftBranch, setDraftBranch] = useState(member.branch);
+  const [manualGenOverride, setManualGenOverride] = useState(false);
+  const [manualBranchTouched, setManualBranchTouched] = useState(false);
+  const [draftFatherId, setDraftFatherId] = useState(member.fatherId ?? '');
+  const [draftMotherId, setDraftMotherId] = useState(member.motherId ?? '');
+  const [draftFatherRelation, setDraftFatherRelation] = useState<ParentRelationType>(
+    member.fatherRelation ?? 'ruot'
+  );
+  const [draftMotherRelation, setDraftMotherRelation] = useState<ParentRelationType>(
+    member.motherRelation ?? 'ruot'
+  );
   const [draftBirthOrder, setDraftBirthOrder] = useState(
     member.birthOrder ? String(member.birthOrder) : ''
   );
@@ -359,23 +387,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [draftBio, setDraftBio] = useState(member.biography ?? '');
   const [draftPhotoUrl, setDraftPhotoUrl] = useState(member.photoUrl ?? '');
   const [draftCoverUrl, setDraftCoverUrl] = useState(member.familyCoverUrl ?? '');
-  const [draftGenerationOverride, setDraftGenerationOverride] = useState(
-    member.generationOverride ? String(member.generationOverride) : ''
-  );
   const [draftSurnameOverride, setDraftSurnameOverride] = useState(member.surnameOverride ?? '');
   const [draftVisibility, setDraftVisibility] = useState<'public' | 'private'>(
     member.visibility === 'private' ? 'private' : 'public'
   );
   const [draftPhone, setDraftPhone] = useState(privatePii?.phone ?? '');
   const [draftZalo, setDraftZalo] = useState('');
+  const [draftZaloSameAsPhone, setDraftZaloSameAsPhone] = useState(false);
   const [draftEmail, setDraftEmail] = useState(privatePii?.email ?? '');
   const [draftCccd, setDraftCccd] = useState(privatePii?.cccd ?? '');
   const [draftAddress, setDraftAddress] = useState(privatePii?.detailedAddress ?? '');
   const [draftInternalNotes, setDraftInternalNotes] = useState('');
   const [modalSaving, setModalSaving] = useState(false);
   const [modalNotice, setModalNotice] = useState<string | null>(null);
+  const [modalFieldErrors, setModalFieldErrors] = useState<Record<string, string>>({});
+  const [versionConflict, setVersionConflict] = useState<{
+    expectedVersion: number;
+    actualVersion: number;
+    message: string;
+  } | null>(null);
+  const [reloadingLatest, setReloadingLatest] = useState(false);
+  const [confirmDiscardModal, setConfirmDiscardModal] = useState(false);
   const [confirmSoftDelete, setConfirmSoftDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const piiDirtyRef = useRef(false);
+  const editInitialSnapshotRef = useRef('');
+  const pendingHydrateVersionRef = useRef<number | null>(null);
+  const editFormScrollRef = useRef<HTMLFormElement | null>(null);
 
   // Suggest edit state (for guests / unverified users)
   const [showSuggestBox, setShowSuggestBox] = useState(false);
@@ -477,58 +515,308 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     };
   }, [member.id, allowPiiPanel, onLoadPrivatePii]);
 
-  // Sync modal drafts when opening Edit modal or when PII arrives
-  const hydrateEditModal = () => {
-    const unpackedName = unpackOtherNameAndCourtesy(member.otherName);
-    const unpackedOcc = unpackAcademicAndOccupation(member.occupation);
-    const unpackedPiiNotes = unpackZaloAndNotes(privatePii?.internalNotes);
-    setDraftFullName(member.fullName);
+  const buildEditSnapshot = (vals: {
+    fullName: string;
+    otherName: string;
+    courtesyName: string;
+    gender: 'male' | 'female';
+    generation: string;
+    branch: string;
+    manualGenOverride: boolean;
+    fatherId: string;
+    motherId: string;
+    fatherRelation: ParentRelationType;
+    motherRelation: ParentRelationType;
+    birthOrder: string;
+    birthInput: string;
+    isLiving: boolean;
+    deathInput: string;
+    lunarMemorial: string;
+    isLunarLeapDeath: boolean;
+    isClanMemorial: boolean;
+    burialPlace: string;
+    birthPlace: string;
+    hometown: string;
+    province: string;
+    academicTitle: string;
+    occupation: string;
+    career: string;
+    bio: string;
+    photoUrl: string;
+    coverUrl: string;
+    surnameOverride: string;
+    visibility: 'public' | 'private';
+    phone: string;
+    zalo: string;
+    email: string;
+    cccd: string;
+    address: string;
+    internalNotes: string;
+  }) => JSON.stringify(vals);
+
+  // Sync modal drafts when opening Edit modal or reloading latest server version
+  const hydrateEditModal = (sourceMember: Member = member, sourcePii: MemberPrivatePii | null = privatePii) => {
+    const unpackedName = unpackOtherNameAndCourtesy(sourceMember.otherName);
+    const unpackedOcc = unpackAcademicAndOccupation(sourceMember.occupation);
+    const unpackedPiiNotes = unpackZaloAndNotes(sourcePii?.internalNotes);
+    const initialGen = String(
+      sourceMember.generationOverride && sourceMember.generationOverride > 0
+        ? sourceMember.generationOverride
+        : sourceMember.generation
+    );
+    const initialPhone = sourcePii?.phone ?? '';
+    const initialZalo = unpackedPiiNotes.zalo;
+    const initialSameZalo = Boolean(initialPhone && initialZalo && initialPhone.trim() === initialZalo.trim());
+    const initialManualGen = Boolean(
+      sourceMember.generationOverride && sourceMember.generationOverride > 0
+    );
+    const initialBirthInput =
+      sourceMember.birthDate || (sourceMember.birthYear ? String(sourceMember.birthYear) : '');
+    const initialDeathInput =
+      sourceMember.deathDateSolar || (sourceMember.deathYear ? String(sourceMember.deathYear) : '');
+    const initialVisibility: 'public' | 'private' =
+      sourceMember.visibility === 'private' ? 'private' : 'public';
+
+    setDraftFullName(sourceMember.fullName);
     setDraftOtherName(unpackedName.otherName);
     setDraftCourtesyName(unpackedName.courtesyName);
-    setDraftGender(member.gender);
-    setDraftGeneration(String(member.generation));
-    setDraftBranch(member.branch);
-    setDraftBirthOrder(member.birthOrder ? String(member.birthOrder) : '');
-    setDraftBirthInput(member.birthDate || (member.birthYear ? String(member.birthYear) : ''));
-    setDraftIsLiving(member.isLiving);
-    setDraftDeathInput(member.deathDateSolar || (member.deathYear ? String(member.deathYear) : ''));
-    setDraftLunarMemorial(member.lunarMemorialDate ?? '');
-    setDraftIsLunarLeapDeath(Boolean(member.isLunarLeapDeath));
-    setDraftIsClanMemorial(Boolean(member.isClanMemorial));
+    setDraftGender(sourceMember.gender);
+    setDraftGeneration(initialGen);
+    setDraftBranch(sourceMember.branch);
+    setManualGenOverride(initialManualGen);
+    setManualBranchTouched(false);
+    setDraftFatherId(sourceMember.fatherId ?? '');
+    setDraftMotherId(sourceMember.motherId ?? '');
+    setDraftFatherRelation(sourceMember.fatherRelation ?? 'ruot');
+    setDraftMotherRelation(sourceMember.motherRelation ?? 'ruot');
+    setDraftBirthOrder(sourceMember.birthOrder ? String(sourceMember.birthOrder) : '');
+    setDraftBirthInput(initialBirthInput);
+    setDraftIsLiving(sourceMember.isLiving);
+    setDraftDeathInput(initialDeathInput);
+    setDraftLunarMemorial(sourceMember.lunarMemorialDate ?? '');
+    setDraftIsLunarLeapDeath(Boolean(sourceMember.isLunarLeapDeath));
+    setDraftIsClanMemorial(Boolean(sourceMember.isClanMemorial));
     setDraftAutoLunarHint(null);
-    setDraftBurialPlace(member.burialPlace ?? '');
-    setDraftBirthPlace(member.birthPlace ?? '');
-    setDraftHometown(member.hometown ?? '');
-    setDraftProvince(member.province ?? '');
+    setDraftBurialPlace(sourceMember.burialPlace ?? '');
+    setDraftBirthPlace(sourceMember.birthPlace ?? '');
+    setDraftHometown(sourceMember.hometown ?? '');
+    setDraftProvince(sourceMember.province ?? '');
     setDraftAcademicTitle(unpackedOcc.academicTitle);
     setDraftOccupation(unpackedOcc.occupation);
-    setDraftCareer(member.careerHistory ?? '');
-    setDraftBio(member.biography ?? '');
-    setDraftPhotoUrl(member.photoUrl ?? '');
-    setDraftCoverUrl(member.familyCoverUrl ?? '');
-    setDraftGenerationOverride(member.generationOverride ? String(member.generationOverride) : '');
-    setDraftSurnameOverride(member.surnameOverride ?? '');
-    setDraftVisibility(member.visibility === 'private' ? 'private' : 'public');
-    setDraftPhone(privatePii?.phone ?? '');
-    setDraftZalo(unpackedPiiNotes.zalo);
+    setDraftCareer(sourceMember.careerHistory ?? '');
+    setDraftBio(sourceMember.biography ?? '');
+    setDraftPhotoUrl(sourceMember.photoUrl ?? '');
+    setDraftCoverUrl(sourceMember.familyCoverUrl ?? '');
+    setDraftSurnameOverride(sourceMember.surnameOverride ?? '');
+    setDraftVisibility(initialVisibility);
+    setDraftPhone(initialPhone);
+    setDraftZalo(initialZalo);
+    setDraftZaloSameAsPhone(initialSameZalo);
+    setDraftEmail(sourcePii?.email ?? '');
+    setDraftCccd(sourcePii?.cccd ?? '');
+    setDraftAddress(sourcePii?.detailedAddress ?? '');
+    setDraftInternalNotes(unpackedPiiNotes.notes);
+    setModalNotice(null);
+    setModalFieldErrors({});
+    setVersionConflict(null);
+    setConfirmDiscardModal(false);
+    setConfirmSoftDelete(false);
+    piiDirtyRef.current = false;
+
+    editInitialSnapshotRef.current = buildEditSnapshot({
+      fullName: sourceMember.fullName,
+      otherName: unpackedName.otherName,
+      courtesyName: unpackedName.courtesyName,
+      gender: sourceMember.gender,
+      generation: initialGen,
+      branch: sourceMember.branch,
+      manualGenOverride: initialManualGen,
+      fatherId: sourceMember.fatherId ?? '',
+      motherId: sourceMember.motherId ?? '',
+      fatherRelation: sourceMember.fatherRelation ?? 'ruot',
+      motherRelation: sourceMember.motherRelation ?? 'ruot',
+      birthOrder: sourceMember.birthOrder ? String(sourceMember.birthOrder) : '',
+      birthInput: initialBirthInput,
+      isLiving: sourceMember.isLiving,
+      deathInput: initialDeathInput,
+      lunarMemorial: sourceMember.lunarMemorialDate ?? '',
+      isLunarLeapDeath: Boolean(sourceMember.isLunarLeapDeath),
+      isClanMemorial: Boolean(sourceMember.isClanMemorial),
+      burialPlace: sourceMember.burialPlace ?? '',
+      birthPlace: sourceMember.birthPlace ?? '',
+      hometown: sourceMember.hometown ?? '',
+      province: sourceMember.province ?? '',
+      academicTitle: unpackedOcc.academicTitle,
+      occupation: unpackedOcc.occupation,
+      career: sourceMember.careerHistory ?? '',
+      bio: sourceMember.biography ?? '',
+      photoUrl: sourceMember.photoUrl ?? '',
+      coverUrl: sourceMember.familyCoverUrl ?? '',
+      surnameOverride: sourceMember.surnameOverride ?? '',
+      visibility: initialVisibility,
+      phone: initialPhone,
+      zalo: initialZalo,
+      email: sourcePii?.email ?? '',
+      cccd: sourcePii?.cccd ?? '',
+      address: sourcePii?.detailedAddress ?? '',
+      internalNotes: unpackedPiiNotes.notes,
+    });
+  };
+
+  // Safe async PII hydration: never overwrite fields if the user already started editing PII
+  useEffect(() => {
+    if (!showEditModal || piiDirtyRef.current) return;
+    const unpackedPiiNotes = unpackZaloAndNotes(privatePii?.internalNotes);
+    const nextPhone = privatePii?.phone ?? '';
+    const nextZalo = unpackedPiiNotes.zalo;
+    setDraftPhone(nextPhone);
+    setDraftZalo(nextZalo);
+    setDraftZaloSameAsPhone(Boolean(nextPhone && nextZalo && nextPhone.trim() === nextZalo.trim()));
     setDraftEmail(privatePii?.email ?? '');
     setDraftCccd(privatePii?.cccd ?? '');
     setDraftAddress(privatePii?.detailedAddress ?? '');
     setDraftInternalNotes(unpackedPiiNotes.notes);
-    setModalNotice(null);
-    setConfirmSoftDelete(false);
+    // Update baseline snapshot PII fields so async PII arrival doesn't trigger false dirty state
+    if (editInitialSnapshotRef.current) {
+      try {
+        const parsedSnap = JSON.parse(editInitialSnapshotRef.current) as Record<string, unknown>;
+        parsedSnap.phone = nextPhone;
+        parsedSnap.zalo = nextZalo;
+        parsedSnap.email = privatePii?.email ?? '';
+        parsedSnap.cccd = privatePii?.cccd ?? '';
+        parsedSnap.address = privatePii?.detailedAddress ?? '';
+        parsedSnap.internalNotes = unpackedPiiNotes.notes;
+        editInitialSnapshotRef.current = JSON.stringify(parsedSnap);
+      } catch {
+        // Ignore parse issues
+      }
+    }
+  }, [privatePii, showEditModal]);
+
+  // If user clicked "Tải lại bản mới nhất" during a version conflict, re-hydrate once the newer member prop arrives
+  useEffect(() => {
+    if (!showEditModal || pendingHydrateVersionRef.current === null) return;
+    if ((member.version ?? 1) >= pendingHydrateVersionRef.current) {
+      pendingHydrateVersionRef.current = null;
+      hydrateEditModal(member, privatePii);
+    }
+  }, [member, privatePii, showEditModal]);
+
+  const currentEditSnapshot = useMemo(
+    () =>
+      showEditModal
+        ? buildEditSnapshot({
+            fullName: draftFullName,
+            otherName: draftOtherName,
+            courtesyName: draftCourtesyName,
+            gender: draftGender,
+            generation: draftGeneration,
+            branch: draftBranch,
+            manualGenOverride,
+            fatherId: draftFatherId,
+            motherId: draftMotherId,
+            fatherRelation: draftFatherRelation,
+            motherRelation: draftMotherRelation,
+            birthOrder: draftBirthOrder,
+            birthInput: draftBirthInput,
+            isLiving: draftIsLiving,
+            deathInput: draftDeathInput,
+            lunarMemorial: draftLunarMemorial,
+            isLunarLeapDeath: draftIsLunarLeapDeath,
+            isClanMemorial: draftIsClanMemorial,
+            burialPlace: draftBurialPlace,
+            birthPlace: draftBirthPlace,
+            hometown: draftHometown,
+            province: draftProvince,
+            academicTitle: draftAcademicTitle,
+            occupation: draftOccupation,
+            career: draftCareer,
+            bio: draftBio,
+            photoUrl: draftPhotoUrl,
+            coverUrl: draftCoverUrl,
+            surnameOverride: draftSurnameOverride,
+            visibility: draftVisibility,
+            phone: draftPhone,
+            zalo: draftZalo,
+            email: draftEmail,
+            cccd: draftCccd,
+            address: draftAddress,
+            internalNotes: draftInternalNotes,
+          })
+        : '',
+    [
+      showEditModal,
+      draftFullName,
+      draftOtherName,
+      draftCourtesyName,
+      draftGender,
+      draftGeneration,
+      draftBranch,
+      manualGenOverride,
+      draftFatherId,
+      draftMotherId,
+      draftFatherRelation,
+      draftMotherRelation,
+      draftBirthOrder,
+      draftBirthInput,
+      draftIsLiving,
+      draftDeathInput,
+      draftLunarMemorial,
+      draftIsLunarLeapDeath,
+      draftIsClanMemorial,
+      draftBurialPlace,
+      draftBirthPlace,
+      draftHometown,
+      draftProvince,
+      draftAcademicTitle,
+      draftOccupation,
+      draftCareer,
+      draftBio,
+      draftPhotoUrl,
+      draftCoverUrl,
+      draftSurnameOverride,
+      draftVisibility,
+      draftPhone,
+      draftZalo,
+      draftEmail,
+      draftCccd,
+      draftAddress,
+      draftInternalNotes,
+    ]
+  );
+
+  const isEditDirty = Boolean(
+    showEditModal &&
+      editInitialSnapshotRef.current &&
+      currentEditSnapshot !== editInitialSnapshotRef.current
+  );
+
+  const requestCloseEditModal = () => {
+    if (modalSaving) return;
+    if (isEditDirty) {
+      setConfirmDiscardModal(true);
+      return;
+    }
+    setShowEditModal(false);
+    setConfirmDiscardModal(false);
   };
 
   useEffect(() => {
     if (!showEditModal) return;
-    const unpackedPiiNotes = unpackZaloAndNotes(privatePii?.internalNotes);
-    setDraftPhone(privatePii?.phone ?? '');
-    setDraftZalo(unpackedPiiNotes.zalo);
-    setDraftEmail(privatePii?.email ?? '');
-    setDraftCccd(privatePii?.cccd ?? '');
-    setDraftAddress(privatePii?.detailedAddress ?? '');
-    setDraftInternalNotes(unpackedPiiNotes.notes);
-  }, [privatePii, showEditModal]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (photoPickerState.open || locationPickerTarget) return;
+      e.preventDefault();
+      if (modalSaving) return;
+      if (isEditDirty) {
+        setConfirmDiscardModal(true);
+      } else {
+        setShowEditModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showEditModal, isEditDirty, modalSaving, photoPickerState.open, locationPickerTarget]);
 
   const openEditProfileModal = (focus: EditFocusSection = 'core') => {
     hydrateEditModal();
@@ -948,6 +1236,103 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     else setDraftCoverUrl(url);
   };
 
+  const branchSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of members) {
+      const b = (m.branch ?? '').trim();
+      if (b) set.add(b);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [members]);
+
+  const burialPlaceSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of members) {
+      const bp = (m.burialPlace ?? '').trim();
+      if (bp) set.add(bp);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [members]);
+
+  const editLiveInference = useMemo(
+    () =>
+      computeRelativeAutoInference({
+        fatherId: draftFatherId || undefined,
+        motherId: draftMotherId || undefined,
+        existingSpouseIds: member.spouseIds,
+        linkedChildIds: children.map((c) => c.id),
+        birthYear: parseFlexibleDateInput(draftBirthInput).year,
+        editingMemberId: member.id,
+        members,
+        marriages,
+        lineageMap,
+      }),
+    [
+      draftFatherId,
+      draftMotherId,
+      member.spouseIds,
+      member.id,
+      children,
+      draftBirthInput,
+      members,
+      marriages,
+      lineageMap,
+    ]
+  );
+
+  const applyInferenceForParents = (nextFatherId: string, nextMotherId: string) => {
+    const nextInf = computeRelativeAutoInference({
+      fatherId: nextFatherId || undefined,
+      motherId: nextMotherId || undefined,
+      existingSpouseIds: member.spouseIds,
+      linkedChildIds: children.map((c) => c.id),
+      birthYear: parseFlexibleDateInput(draftBirthInput).year,
+      editingMemberId: member.id,
+      members,
+      marriages,
+      lineageMap,
+    });
+    if (!manualGenOverride && nextInf.suggestedGeneration) {
+      setDraftGeneration(String(nextInf.suggestedGeneration));
+    }
+    if (!manualBranchTouched && nextInf.suggestedBranch) {
+      setDraftBranch(nextInf.suggestedBranch);
+    }
+  };
+
+  const handleDraftFatherChange = (nextFatherId: string) => {
+    setDraftFatherId(nextFatherId);
+    setModalFieldErrors((prev) => {
+      if (!prev.fatherId) return prev;
+      const copy = { ...prev };
+      delete copy.fatherId;
+      return copy;
+    });
+    applyInferenceForParents(nextFatherId, draftMotherId);
+  };
+
+  const handleDraftMotherChange = (nextMotherId: string) => {
+    setDraftMotherId(nextMotherId);
+    setModalFieldErrors((prev) => {
+      if (!prev.motherId) return prev;
+      const copy = { ...prev };
+      delete copy.motherId;
+      return copy;
+    });
+    applyInferenceForParents(draftFatherId, nextMotherId);
+  };
+
+  const handleRestoreAutoLineage = () => {
+    setManualGenOverride(false);
+    setManualBranchTouched(false);
+    if (editLiveInference.suggestedGeneration) {
+      setDraftGeneration(String(editLiveInference.suggestedGeneration));
+    }
+    if (editLiveInference.suggestedBranch) {
+      setDraftBranch(editLiveInference.suggestedBranch);
+    }
+  };
+
   const handleDraftDeathInputChange = (val: string) => {
     setDraftDeathInput(val);
     const conv = autoConvertSolarDeathToLunar(val);
@@ -964,90 +1349,237 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
-  const handleSaveProfileModal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onSelfUpdateProfile) return;
-    if (!draftFullName.trim()) {
-      setModalNotice('Họ và tên không được để trống.');
+  const handleReloadLatestForConflict = async () => {
+    if (!onReloadLatestData) {
+      hydrateEditModal(member, privatePii);
       return;
     }
+    setReloadingLatest(true);
+    setModalNotice(null);
+    pendingHydrateVersionRef.current = versionConflict?.actualVersion ?? (member.version ?? 1) + 1;
+    try {
+      await onReloadLatestData();
+      if (allowPiiPanel && onLoadPrivatePii) {
+        await onLoadPrivatePii(member.id);
+      }
+      // If member prop is already updated or didn't bump further, clear conflict and re-hydrate
+      window.setTimeout(() => {
+        if (pendingHydrateVersionRef.current !== null) {
+          pendingHydrateVersionRef.current = null;
+          hydrateEditModal(member, privatePii);
+        }
+      }, 250);
+    } catch (err) {
+      pendingHydrateVersionRef.current = null;
+      setModalNotice(
+        err instanceof Error
+          ? err.message
+          : 'Không thể tải dữ liệu mới nhất từ máy chủ. Vui lòng thử lại.'
+      );
+    } finally {
+      setReloadingLatest(false);
+    }
+  };
+
+  const submitProfileModal = async (options?: { forceOverwrite?: boolean }) => {
+    if (!onSelfUpdateProfile) return;
+
+    const fieldErrors: Record<string, string> = {};
+    const cleanFullName = draftFullName.trim();
+    if (cleanFullName.length < 2) {
+      fieldErrors.fullName = 'Họ và tên phải có ít nhất 2 ký tự.';
+    }
+
+    const parsedGen = Number(draftGeneration);
+    if (!Number.isInteger(parsedGen) || parsedGen < 1 || parsedGen > 30) {
+      fieldErrors.generation = 'Đời thứ phải là số nguyên từ 1 đến 30.';
+    }
+
+    const cleanBranch = draftBranch.trim();
+    if (!cleanBranch) {
+      fieldErrors.branch = 'Vui lòng nhập Chi nhánh (VD: Đinh Xuân, Chi 2, hoặc Hệ bên ngoại).';
+    }
+
+    let parsedBirthOrder: number | undefined;
+    if (draftBirthOrder.trim()) {
+      const bo = Number(draftBirthOrder);
+      if (!Number.isInteger(bo) || bo < 1 || bo > 50) {
+        fieldErrors.birthOrder = 'Con thứ mấy phải là số nguyên từ 1 đến 50.';
+      } else {
+        parsedBirthOrder = bo;
+      }
+    }
+
+    const birthErr = validateFlexibleDateText(draftBirthInput, 'Ngày / Năm sinh', {
+      disallowFutureYear: true,
+      referenceYear: currentYear,
+    });
+    if (birthErr) fieldErrors.birthDate = birthErr;
+
     const parsedBirth = parseFlexibleDateInput(draftBirthInput);
     const parsedDeath = !draftIsLiving ? parseFlexibleDateInput(draftDeathInput) : null;
-    if (
-      parsedBirth.year !== undefined &&
-      parsedDeath?.year !== undefined &&
-      parsedDeath.year < parsedBirth.year
-    ) {
-      setModalNotice('Năm mất không thể nhỏ hơn năm sinh.');
+
+    if (!draftIsLiving) {
+      const deathErr = validateFlexibleDateText(draftDeathInput, 'Ngày / Năm mất', {
+        disallowFutureYear: true,
+        referenceYear: currentYear,
+      });
+      if (deathErr) fieldErrors.deathDate = deathErr;
+
+      const lunarErr = validateLunarMemorialDateText(draftLunarMemorial);
+      if (lunarErr) fieldErrors.lunarMemorialDate = lunarErr;
+
+      if (
+        parsedBirth.year !== undefined &&
+        parsedDeath?.year !== undefined &&
+        parsedDeath.year < parsedBirth.year
+      ) {
+        fieldErrors.deathDate = 'Năm mất không thể nhỏ hơn năm sinh.';
+      }
+    }
+
+    const packedOtherName = packOtherNameAndCourtesy(draftOtherName, draftCourtesyName);
+    const packedOccupation = packAcademicAndOccupation(draftAcademicTitle, draftOccupation);
+    const effectiveZalo = draftZaloSameAsPhone ? draftPhone : draftZalo;
+    const effectiveNotesForPack = isManagerOrAdmin
+      ? draftInternalNotes
+      : unpackZaloAndNotes(privatePii?.internalNotes).notes;
+    const packedInternalNotes = packZaloAndNotes(effectiveZalo, effectiveNotesForPack);
+
+    const nextGenerationOverride = isManagerOrAdmin
+      ? manualGenOverride
+        ? parsedGen
+        : undefined
+      : member.generationOverride;
+
+    const updatedMember: Member = {
+      ...member,
+      fullName: cleanFullName,
+      otherName: packedOtherName || undefined,
+      gender: draftGender,
+      generation: Number.isInteger(parsedGen) ? Math.min(30, Math.max(1, parsedGen)) : member.generation,
+      generationOverride: nextGenerationOverride,
+      surnameOverride: isManagerOrAdmin
+        ? draftSurnameOverride.trim() || undefined
+        : member.surnameOverride,
+      branch: cleanBranch,
+      fatherId: canEditDirectly ? draftFatherId || undefined : member.fatherId,
+      motherId: canEditDirectly ? draftMotherId || undefined : member.motherId,
+      fatherRelation:
+        canEditDirectly && draftFatherId
+          ? draftFatherRelation
+          : canEditDirectly
+            ? undefined
+            : member.fatherRelation,
+      motherRelation:
+        canEditDirectly && draftMotherId
+          ? draftMotherRelation
+          : canEditDirectly
+            ? undefined
+            : member.motherRelation,
+      birthOrder: parsedBirthOrder,
+      birthDate: parsedBirth.normalizedDate || undefined,
+      birthYear: parsedBirth.year,
+      isLiving: draftIsLiving,
+      deathDateSolar: !draftIsLiving ? parsedDeath?.normalizedDate || undefined : undefined,
+      deathYear: !draftIsLiving ? parsedDeath?.year : undefined,
+      lunarMemorialDate: !draftIsLiving ? draftLunarMemorial.trim() || undefined : undefined,
+      isLunarLeapDeath: !draftIsLiving ? draftIsLunarLeapDeath : false,
+      isClanMemorial: !draftIsLiving ? draftIsClanMemorial : false,
+      burialPlace: !draftIsLiving ? draftBurialPlace.trim() || undefined : undefined,
+      birthPlace: draftBirthPlace.trim() || undefined,
+      hometown: draftHometown.trim() || undefined,
+      province: draftProvince.trim() || undefined,
+      occupation: packedOccupation || undefined,
+      careerHistory: draftCareer.trim() || undefined,
+      biography: draftBio.trim() || undefined,
+      photoUrl: draftPhotoUrl.trim() || undefined,
+      familyCoverUrl: draftCoverUrl.trim() || undefined,
+      visibility: isManagerOrAdmin ? draftVisibility : member.visibility,
+    };
+
+    const graphCheck = validateMemberGraphIntegrity(updatedMember, members, {
+      isEdit: true,
+      spouseIds: updatedMember.spouseIds,
+    });
+    for (const [k, v] of Object.entries(graphCheck.errors)) {
+      if (!fieldErrors[k]) fieldErrors[k] = v;
+    }
+
+    const updatedPii: MemberPrivatePii = {
+      memberId: member.id,
+      phone: draftPhone.trim() || undefined,
+      email: draftEmail.trim() || undefined,
+      cccd: draftCccd.trim() || undefined,
+      detailedAddress: draftAddress.trim() || undefined,
+      internalNotes: packedInternalNotes || undefined,
+    };
+
+    if (allowPiiPanel) {
+      const piiCheck = validatePrivatePiiInput(updatedPii);
+      for (const [k, v] of Object.entries(piiCheck.errors)) {
+        if (!fieldErrors[k]) fieldErrors[k] = v;
+      }
+    }
+
+    if (Object.keys(fieldErrors).length > 0) {
+      setModalFieldErrors(fieldErrors);
+      const firstErr = Object.values(fieldErrors)[0];
+      setModalNotice(firstErr);
+      if (fieldErrors.careerHistory || fieldErrors.biography) {
+        setEditOpenExtended(true);
+      }
+      if (
+        fieldErrors.phone ||
+        fieldErrors.email ||
+        fieldErrors.cccd ||
+        fieldErrors.detailedAddress ||
+        fieldErrors.internalNotes
+      ) {
+        setEditOpenPii(true);
+      }
+      if (fieldErrors.generation || fieldErrors.branch) {
+        setManualGenOverride(true);
+      }
+      editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
     setModalSaving(true);
     setModalNotice(null);
+    setModalFieldErrors({});
+    setVersionConflict(null);
     try {
-      const packedOtherName = packOtherNameAndCourtesy(draftOtherName, draftCourtesyName);
-      const packedOccupation = packAcademicAndOccupation(draftAcademicTitle, draftOccupation);
-      const packedInternalNotes = packZaloAndNotes(draftZalo, draftInternalNotes);
-      const parsedGenOverride =
-        isManagerOrAdmin && draftGenerationOverride.trim()
-          ? Math.max(1, Math.min(40, Number(draftGenerationOverride)))
-          : isManagerOrAdmin
-            ? undefined
-            : member.generationOverride;
-
-      const updatedMember: Member = {
-        ...member,
-        fullName: draftFullName.trim(),
-        otherName: packedOtherName || undefined,
-        gender: draftGender,
-        generation: Math.max(1, Number(draftGeneration) || member.generation),
-        generationOverride:
-          typeof parsedGenOverride === 'number' && !Number.isNaN(parsedGenOverride)
-            ? parsedGenOverride
-            : undefined,
-        surnameOverride: isManagerOrAdmin
-          ? draftSurnameOverride.trim() || undefined
-          : member.surnameOverride,
-        branch: draftBranch.trim() || member.branch,
-        birthOrder: draftBirthOrder ? Number(draftBirthOrder) : undefined,
-        birthDate: parsedBirth.normalizedDate || undefined,
-        birthYear: parsedBirth.year,
-        isLiving: draftIsLiving,
-        deathDateSolar: !draftIsLiving ? parsedDeath?.normalizedDate || undefined : undefined,
-        deathYear: !draftIsLiving ? parsedDeath?.year : undefined,
-        lunarMemorialDate: !draftIsLiving ? draftLunarMemorial.trim() || undefined : undefined,
-        isLunarLeapDeath: !draftIsLiving ? draftIsLunarLeapDeath : false,
-        isClanMemorial: !draftIsLiving ? draftIsClanMemorial : false,
-        burialPlace: !draftIsLiving ? draftBurialPlace.trim() || undefined : undefined,
-        birthPlace: draftBirthPlace.trim() || undefined,
-        hometown: draftHometown.trim() || undefined,
-        province: draftProvince.trim() || undefined,
-        occupation: packedOccupation || undefined,
-        careerHistory: draftCareer.trim() || undefined,
-        biography: draftBio.trim() || undefined,
-        photoUrl: draftPhotoUrl.trim() || undefined,
-        familyCoverUrl: draftCoverUrl.trim() || undefined,
-        visibility: isManagerOrAdmin ? draftVisibility : member.visibility,
-      };
-      const updatedPii: MemberPrivatePii = {
-        memberId: member.id,
-        phone: draftPhone.trim() || undefined,
-        email: draftEmail.trim() || undefined,
-        cccd: draftCccd.trim() || undefined,
-        detailedAddress: draftAddress.trim() || undefined,
-        internalNotes: packedInternalNotes || undefined,
-      };
-      await onSelfUpdateProfile(updatedMember, allowPiiPanel ? updatedPii : undefined);
+      await onSelfUpdateProfile(updatedMember, allowPiiPanel ? updatedPii : undefined, {
+        forceOverwrite: options?.forceOverwrite,
+        suppressConflictToast: true,
+      });
       setShowEditModal(false);
+      setConfirmDiscardModal(false);
     } catch (err) {
-      setModalNotice(
-        err instanceof Error
-          ? err.message
-          : 'Không thể lưu hồ sơ lúc này. Kiểm tra kết nối và quyền tài khoản.'
-      );
+      if (err instanceof VersionConflictError) {
+        setVersionConflict({
+          expectedVersion: err.expectedVersion,
+          actualVersion: err.actualVersion,
+          message: err.message,
+        });
+        editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        setModalNotice(
+          err instanceof Error
+            ? err.message
+            : 'Không thể lưu hồ sơ lúc này. Kiểm tra kết nối và quyền tài khoản.'
+        );
+        editFormScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     } finally {
       setModalSaving(false);
     }
+  };
+
+  const handleSaveProfileModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitProfileModal({ forceOverwrite: false });
   };
 
   const handleConfirmSoftDelete = async () => {
@@ -4369,25 +4901,31 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={`Chỉnh sửa hồ sơ ${member.fullName}`}
-          className="fixed inset-0 z-70 bg-stone-950/65 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5 no-print"
+          className="fixed inset-0 mt-0! z-70 bg-stone-950/65 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5 no-print"
         >
           <div className="bg-white border border-[#DFD8CA] rounded-2xl w-full max-w-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-[#EFECE4] bg-[#FAF8F4] flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <h3 className="font-serif text-lg sm:text-xl font-semibold text-stone-900 truncate">
-                  Chỉnh sửa hồ sơ · {member.fullName}
-                </h3>
-                <p className="text-xs text-stone-500 truncate">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h3 className="font-serif text-lg sm:text-xl font-semibold text-stone-900 truncate">
+                    Chỉnh sửa hồ sơ · {member.fullName}
+                  </h3>
+                  <span className="text-[11px] font-mono text-stone-500 shrink-0 hidden sm:inline">
+                    {member.id} · v{member.version ?? 1}
+                  </span>
+                </div>
+                <p className="text-xs text-stone-500 truncate mt-0.5">
                   {editFocusSection === 'pii'
                     ? 'Đang mở phân khu Liên hệ riêng tư (SĐT, Zalo, Email, CCCD)'
                     : editFocusSection === 'extended'
                       ? 'Đang mở Thông tin lý lịch & mở rộng'
                       : 'Biểu mẫu thống nhất · Đồng bộ với cấu trúc Thêm thành viên mới'}
+                  {isEditDirty ? ' · Có thay đổi chưa lưu' : ''}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowEditModal(false)}
+                onClick={requestCloseEditModal}
                 aria-label="Đóng cửa sổ sửa hồ sơ"
                 className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-stone-600 hover:bg-stone-200/70 cursor-pointer shrink-0"
               >
@@ -4396,17 +4934,66 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
 
             <form
+              ref={editFormScrollRef}
               id="profile-comprehensive-edit-form"
               onSubmit={handleSaveProfileModal}
+              noValidate
               className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4"
             >
-              {modalNotice && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-900">
-                  {modalNotice}
+              {/* Smart Version Conflict Resolution Banner */}
+              {versionConflict && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 space-y-2.5 text-xs text-amber-950"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="space-y-1 min-w-0">
+                      <p className="font-semibold text-amber-950">
+                        Hồ sơ vừa được cập nhật trên máy chủ (v{versionConflict.actualVersion} so với bản bạn mở v{versionConflict.expectedVersion})
+                      </p>
+                      <p className="text-amber-900/90 leading-relaxed">
+                        Bạn có thể tải lại phiên bản mới nhất để tránh mất chỉnh sửa từ người khác, hoặc chọn ghi đè bằng nội dung bạn đang nhập.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pl-6">
+                    <button
+                      type="button"
+                      disabled={reloadingLatest || modalSaving}
+                      onClick={() => void handleReloadLatestForConflict()}
+                      className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-lg bg-amber-900 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${reloadingLatest ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>{reloadingLatest ? 'Đang tải bản mới nhất...' : 'Tải lại bản mới nhất'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={reloadingLatest || modalSaving}
+                      onClick={() => void submitProfileModal({ forceOverwrite: true })}
+                      className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-lg border border-amber-900/35 bg-white text-amber-950 text-xs font-semibold hover:bg-amber-100/60 disabled:opacity-60 cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Vẫn lưu bản của tôi (Ghi đè)</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
-              {/* Avatar & Cover Picker */}
+              {modalNotice && !versionConflict && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-900 flex items-start gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{modalNotice}</span>
+                </div>
+              )}
+
+              {/* Avatar & Cover Picker (with Clear buttons) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-[#EFECE4] bg-[#FAF8F4] p-3">
                 <div className="flex items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -4416,18 +5003,32 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     />
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-stone-900">Ảnh đại diện</p>
-                      <p className="text-[11px] text-stone-500 truncate">Tải từ máy hoặc Kho ảnh</p>
+                      <p className="text-[11px] text-stone-500 truncate">
+                        {draftPhotoUrl ? 'Đã gắn ảnh đại diện' : 'Chưa có ảnh đại diện'}
+                      </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPhotoPickerState({ open: true, target: 'avatar', mode: 'modalDraft' })
-                    }
-                    className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer shrink-0"
-                  >
-                    Đổi ảnh
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPhotoPickerState({ open: true, target: 'avatar', mode: 'modalDraft' })
+                      }
+                      className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                    >
+                      Đổi ảnh
+                    </button>
+                    {draftPhotoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setDraftPhotoUrl('')}
+                        title="Gỡ ảnh đại diện"
+                        className="min-h-[34px] px-2 py-1.5 rounded-lg border border-rose-200 bg-white text-xs font-medium text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      >
+                        Gỡ
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-2.5">
@@ -4439,29 +5040,44 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     />
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-stone-900">Ảnh bìa</p>
-                      <p className="text-[11px] text-stone-500 truncate">Tải từ máy hoặc Kho ảnh</p>
+                      <p className="text-[11px] text-stone-500 truncate">
+                        {draftCoverUrl ? 'Ảnh bìa tùy chỉnh' : 'Đang dùng ảnh bìa mặc định'}
+                      </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPhotoPickerState({ open: true, target: 'cover', mode: 'modalDraft' })
-                    }
-                    className="px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer shrink-0"
-                  >
-                    Đổi bìa
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPhotoPickerState({ open: true, target: 'cover', mode: 'modalDraft' })
+                      }
+                      className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 cursor-pointer"
+                    >
+                      Đổi bìa
+                    </button>
+                    {draftCoverUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setDraftCoverUrl('')}
+                        title="Gỡ ảnh bìa tùy chỉnh"
+                        className="min-h-[34px] px-2 py-1.5 rounded-lg border border-rose-200 bg-white text-xs font-medium text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      >
+                        Gỡ
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
               {/* TIER 1: THÔNG TIN CHÍNH */}
               <div
                 id="profile-edit-sec-core"
-                className="rounded-xl border border-[#E6E1D6] bg-white p-4 space-y-3 text-xs"
+                className="rounded-xl border border-[#E6E1D6] bg-white p-4 space-y-3.5 text-xs"
               >
                 <p className="text-xs font-semibold uppercase tracking-wider text-emerald-950">
                   1. Thông tin chính
                 </p>
+
                 <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
                   <label className="sm:col-span-4 space-y-1">
                     <span className="font-medium text-stone-700">Họ và tên *</span>
@@ -4469,10 +5085,25 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       type="text"
                       required
                       value={draftFullName}
-                      onChange={(e) => setDraftFullName(e.target.value)}
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                      onChange={(e) => {
+                        setDraftFullName(e.target.value);
+                        if (modalFieldErrors.fullName) {
+                          setModalFieldErrors((prev) => {
+                            const next = { ...prev };
+                            delete next.fullName;
+                            return next;
+                          });
+                        }
+                      }}
+                      className={`w-full min-h-[38px] px-3 rounded-lg border text-sm ${
+                        modalFieldErrors.fullName ? 'border-rose-400 bg-rose-50/40' : 'border-[#D8D1C4]'
+                      }`}
                     />
+                    {modalFieldErrors.fullName && (
+                      <p className="text-[11px] text-rose-700">{modalFieldErrors.fullName}</p>
+                    )}
                   </label>
+
                   <label className="sm:col-span-2 space-y-1">
                     <span className="font-medium text-stone-700">Giới tính</span>
                     <select
@@ -4484,40 +5115,285 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       <option value="female">Nữ</option>
                     </select>
                   </label>
+                </div>
 
-                  <label className="sm:col-span-2 space-y-1">
-                    <span className="font-medium text-stone-700">Đời thứ</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={40}
-                      value={draftGeneration}
-                      onChange={(e) => setDraftGeneration(e.target.value)}
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm tabular-nums"
-                    />
-                  </label>
-                  <label className="sm:col-span-2 space-y-1">
-                    <span className="font-medium text-stone-700">Chi nhánh</span>
-                    <input
-                      type="text"
-                      value={draftBranch}
-                      onChange={(e) => setDraftBranch(e.target.value)}
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
-                    />
-                  </label>
-                  <label className="sm:col-span-2 space-y-1">
-                    <span className="font-medium text-stone-700">Con thứ mấy</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={30}
-                      value={draftBirthOrder}
-                      onChange={(e) => setDraftBirthOrder(e.target.value)}
-                      placeholder="VD: 1, 2..."
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm tabular-nums"
-                    />
-                  </label>
+                {/* Unified Smart Thế hệ & Chi nhánh (synchronized with AdminPortalModal, no conflicting Đời ghi đè) */}
+                <div className="rounded-xl border border-emerald-900/15 bg-[#FAF8F4] p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                      <span className="font-semibold text-emerald-950">Thế hệ &amp; Chi nhánh</span>
+                      {editLiveInference.hasLinkedSource && !manualGenOverride ? (
+                        <span className="text-[11px] text-emerald-800">
+                          · Tự nhận diện {editLiveInference.sourceDescription}
+                        </span>
+                      ) : manualGenOverride ? (
+                        <span className="text-[11px] text-amber-800 font-medium">
+                          · Đang chỉnh tay{isManagerOrAdmin ? ' (ghi đè Đời)' : ''}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-stone-500">· Chưa có liên kết Cha/Mẹ/Con</span>
+                      )}
+                    </div>
 
+                    <div className="flex items-center gap-1.5">
+                      {editLiveInference.hasLinkedSource &&
+                        !manualGenOverride &&
+                        ((editLiveInference.suggestedGeneration &&
+                          Number(draftGeneration) !== editLiveInference.suggestedGeneration) ||
+                          (editLiveInference.suggestedBranch &&
+                            draftBranch.trim() !== editLiveInference.suggestedBranch)) && (
+                          <button
+                            type="button"
+                            onClick={handleRestoreAutoLineage}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-emerald-900/25 bg-emerald-50 text-emerald-900 text-[11px] font-medium hover:bg-emerald-100 cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3" aria-hidden="true" />
+                            <span>
+                              Đồng bộ gợi ý (Đời {editLiveInference.suggestedGeneration}
+                              {editLiveInference.suggestedBranch
+                                ? ` · ${editLiveInference.suggestedBranch}`
+                                : ''}
+                              )
+                            </span>
+                          </button>
+                        )}
+                      {editLiveInference.hasLinkedSource && !manualGenOverride ? (
+                        <button
+                          type="button"
+                          onClick={() => setManualGenOverride(true)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D8D1C4] bg-white text-stone-700 text-[11px] font-medium hover:bg-stone-50 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" aria-hidden="true" />
+                          <span>Chỉnh tay</span>
+                        </button>
+                      ) : editLiveInference.hasLinkedSource && manualGenOverride ? (
+                        <button
+                          type="button"
+                          onClick={handleRestoreAutoLineage}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-900/25 bg-white text-emerald-900 text-[11px] font-medium hover:bg-emerald-50 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                          <span>Khôi phục tự động</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {!manualGenOverride && editLiveInference.hasLinkedSource ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+                      <div className="sm:col-span-4 rounded-lg border border-[#E6E1D6] bg-white px-3 py-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                        <div>
+                          <span className="text-stone-500">Đời thứ: </span>
+                          <span className="font-semibold text-stone-900 tabular-nums">
+                            Đời {draftGeneration || editLiveInference.suggestedGeneration || member.generation}
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-stone-500">Chi nhánh: </span>
+                          <span className="font-semibold text-stone-900">
+                            {draftBranch.trim() || editLiveInference.suggestedBranch || 'Đinh Xuân'}
+                          </span>
+                        </div>
+                      </div>
+                      <label className="sm:col-span-2 space-y-1">
+                        <span className="font-medium text-stone-700">Con thứ mấy</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={50}
+                          value={draftBirthOrder}
+                          onChange={(e) => setDraftBirthOrder(e.target.value)}
+                          placeholder="VD: 1, 2..."
+                          className={`w-full min-h-[38px] px-3 rounded-lg border bg-white text-sm tabular-nums ${
+                            modalFieldErrors.birthOrder ? 'border-rose-400 bg-rose-50/40' : 'border-[#D8D1C4]'
+                          }`}
+                        />
+                        {modalFieldErrors.birthOrder && (
+                          <p className="text-[11px] text-rose-700">{modalFieldErrors.birthOrder}</p>
+                        )}
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
+                      <label className="sm:col-span-2 space-y-1">
+                        <span className="font-medium text-stone-700">Đời thứ (1–30) *</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={draftGeneration}
+                          onChange={(e) => {
+                            setDraftGeneration(e.target.value);
+                            if (modalFieldErrors.generation) {
+                              setModalFieldErrors((prev) => {
+                                const next = { ...prev };
+                                delete next.generation;
+                                return next;
+                              });
+                            }
+                          }}
+                          className={`w-full min-h-[38px] px-3 rounded-lg border bg-white text-sm tabular-nums ${
+                            modalFieldErrors.generation ? 'border-rose-400 bg-rose-50/40' : 'border-[#D8D1C4]'
+                          }`}
+                        />
+                        {modalFieldErrors.generation && (
+                          <p className="text-[11px] text-rose-700">{modalFieldErrors.generation}</p>
+                        )}
+                      </label>
+                      <label className="sm:col-span-2 space-y-1">
+                        <span className="font-medium text-stone-700">Chi nhánh *</span>
+                        <input
+                          type="text"
+                          list="profile-branch-suggestions"
+                          value={draftBranch}
+                          onChange={(e) => {
+                            setDraftBranch(e.target.value);
+                            setManualBranchTouched(true);
+                            if (modalFieldErrors.branch) {
+                              setModalFieldErrors((prev) => {
+                                const next = { ...prev };
+                                delete next.branch;
+                                return next;
+                              });
+                            }
+                          }}
+                          placeholder="VD: Đinh Xuân, Chi 2..."
+                          className={`w-full min-h-[38px] px-3 rounded-lg border bg-white text-sm ${
+                            modalFieldErrors.branch ? 'border-rose-400 bg-rose-50/40' : 'border-[#D8D1C4]'
+                          }`}
+                        />
+                        <datalist id="profile-branch-suggestions">
+                          {branchSuggestions.map((b) => (
+                            <option key={b} value={b} />
+                          ))}
+                        </datalist>
+                        {modalFieldErrors.branch && (
+                          <p className="text-[11px] text-rose-700">{modalFieldErrors.branch}</p>
+                        )}
+                      </label>
+                      <label className="sm:col-span-2 space-y-1">
+                        <span className="font-medium text-stone-700">Con thứ mấy</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={50}
+                          value={draftBirthOrder}
+                          onChange={(e) => setDraftBirthOrder(e.target.value)}
+                          placeholder="VD: 1, 2..."
+                          className={`w-full min-h-[38px] px-3 rounded-lg border bg-white text-sm tabular-nums ${
+                            modalFieldErrors.birthOrder ? 'border-rose-400 bg-rose-50/40' : 'border-[#D8D1C4]'
+                          }`}
+                        />
+                        {modalFieldErrors.birthOrder && (
+                          <p className="text-[11px] text-rose-700">{modalFieldErrors.birthOrder}</p>
+                        )}
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* Quick Parent Links (Cha / Mẹ) directly in Edit Modal for authorized editors */}
+                {canEditDirectly && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div className="space-y-1.5">
+                      <SearchableMemberPicker
+                        id="profile-edit-father"
+                        label="Cha (Liên kết nhanh)"
+                        placeholder="Tìm hồ sơ Cha..."
+                        members={members}
+                        selectedId={draftFatherId}
+                        onSelect={handleDraftFatherChange}
+                        gender="male"
+                        excludeIds={[member.id, ...(draftMotherId ? [draftMotherId] : [])]}
+                      />
+                      {draftFatherId && (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-stone-500">Quan hệ:</span>
+                          <select
+                            aria-label="Loại quan hệ với Cha"
+                            value={draftFatherRelation}
+                            onChange={(e) =>
+                              setDraftFatherRelation(e.target.value as ParentRelationType)
+                            }
+                            className="min-h-[30px] px-2 rounded-md border border-[#D8D1C4] bg-white text-[11.5px] text-stone-800"
+                          >
+                            <option value="ruot">Cha ruột</option>
+                            <option value="nuoi">Cha nuôi</option>
+                            <option value="ke">Cha dượng / kế</option>
+                            <option value="rieng">Con riêng</option>
+                          </select>
+                        </div>
+                      )}
+                      {!draftFatherId &&
+                        editLiveInference.suggestedFatherId &&
+                        editLiveInference.suggestedFatherName && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDraftFatherChange(editLiveInference.suggestedFatherId!)
+                            }
+                            className="inline-flex items-center gap-1 text-[11px] text-emerald-900 font-medium hover:underline cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3" aria-hidden="true" />
+                            <span>Gợi ý Cha (chồng của Mẹ): {editLiveInference.suggestedFatherName}</span>
+                          </button>
+                        )}
+                      {modalFieldErrors.fatherId && (
+                        <p className="text-[11px] text-rose-700">{modalFieldErrors.fatherId}</p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <SearchableMemberPicker
+                        id="profile-edit-mother"
+                        label="Mẹ (Liên kết nhanh)"
+                        placeholder="Tìm hồ sơ Mẹ..."
+                        members={members}
+                        selectedId={draftMotherId}
+                        onSelect={handleDraftMotherChange}
+                        gender="female"
+                        excludeIds={[member.id, ...(draftFatherId ? [draftFatherId] : [])]}
+                      />
+                      {draftMotherId && (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-stone-500">Quan hệ:</span>
+                          <select
+                            aria-label="Loại quan hệ với Mẹ"
+                            value={draftMotherRelation}
+                            onChange={(e) =>
+                              setDraftMotherRelation(e.target.value as ParentRelationType)
+                            }
+                            className="min-h-[30px] px-2 rounded-md border border-[#D8D1C4] bg-white text-[11.5px] text-stone-800"
+                          >
+                            <option value="ruot">Mẹ ruột</option>
+                            <option value="nuoi">Mẹ nuôi</option>
+                            <option value="ke">Mẹ kế</option>
+                            <option value="rieng">Con riêng</option>
+                          </select>
+                        </div>
+                      )}
+                      {!draftMotherId &&
+                        editLiveInference.suggestedMotherId &&
+                        editLiveInference.suggestedMotherName && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDraftMotherChange(editLiveInference.suggestedMotherId!)
+                            }
+                            className="inline-flex items-center gap-1 text-[11px] text-emerald-900 font-medium hover:underline cursor-pointer"
+                          >
+                            <Sparkles className="w-3 h-3" aria-hidden="true" />
+                            <span>Gợi ý Mẹ (vợ của Cha): {editLiveInference.suggestedMotherName}</span>
+                          </button>
+                        )}
+                      {modalFieldErrors.motherId && (
+                        <p className="text-[11px] text-rose-700">{modalFieldErrors.motherId}</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
                   <label className="sm:col-span-3 space-y-1">
                     <span className="font-medium text-stone-700">
                       Ngày hoặc Năm sinh (Dương lịch)
@@ -4525,13 +5401,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <input
                       type="text"
                       value={draftBirthInput}
-                      onChange={(e) => setDraftBirthInput(e.target.value)}
+                      onChange={(e) => {
+                        setDraftBirthInput(e.target.value);
+                        if (modalFieldErrors.birthDate || modalFieldErrors.birthYear) {
+                          setModalFieldErrors((prev) => {
+                            const next = { ...prev };
+                            delete next.birthDate;
+                            delete next.birthYear;
+                            return next;
+                          });
+                        }
+                      }}
                       placeholder="VD: 15/08/1986 hoặc 1986"
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                      className={`w-full min-h-[38px] px-3 rounded-lg border text-sm ${
+                        modalFieldErrors.birthDate || modalFieldErrors.birthYear
+                          ? 'border-rose-400 bg-rose-50/40'
+                          : 'border-[#D8D1C4]'
+                      }`}
                     />
+                    {(modalFieldErrors.birthDate || modalFieldErrors.birthYear) && (
+                      <p className="text-[11px] text-rose-700">
+                        {modalFieldErrors.birthDate || modalFieldErrors.birthYear}
+                      </p>
+                    )}
                   </label>
 
-                  <div className="sm:col-span-3 flex items-end pb-1">
+                  <div className="sm:col-span-3 flex flex-col justify-end">
+                    <span className="font-medium text-stone-700 mb-1">Tình trạng hiện tại</span>
                     <div className="w-full grid grid-cols-2 rounded-lg border border-[#D8D1C4] bg-[#FAF8F4] p-0.5 text-xs font-medium">
                       <button
                         type="button"
@@ -4553,15 +5449,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             : 'text-stone-600 hover:text-stone-900'
                         }`}
                       >
-                        Đã mất
+                        Đã khuất
                       </button>
                     </div>
                   </div>
                 </div>
 
                 {!draftIsLiving && (
-                  <div className="pt-3 border-t border-[#F0ECE4] space-y-2.5">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="pt-3 border-t border-[#F0ECE4] space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <label className="space-y-1">
                         <span className="font-medium text-stone-700">
                           Ngày / Năm mất (Dương lịch)
@@ -4569,47 +5465,97 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         <input
                           type="text"
                           value={draftDeathInput}
-                          onChange={(e) => handleDraftDeathInputChange(e.target.value)}
+                          onChange={(e) => {
+                            handleDraftDeathInputChange(e.target.value);
+                            if (modalFieldErrors.deathDate || modalFieldErrors.deathYear) {
+                              setModalFieldErrors((prev) => {
+                                const next = { ...prev };
+                                delete next.deathDate;
+                                delete next.deathYear;
+                                return next;
+                              });
+                            }
+                          }}
                           placeholder="VD: 20/08/2018 hoặc 2018"
-                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                          className={`w-full min-h-[38px] px-3 rounded-lg border text-sm ${
+                            modalFieldErrors.deathDate || modalFieldErrors.deathYear
+                              ? 'border-rose-400 bg-rose-50/40'
+                              : 'border-[#D8D1C4]'
+                          }`}
                         />
+                        {(modalFieldErrors.deathDate || modalFieldErrors.deathYear) && (
+                          <p className="text-[11px] text-rose-700">
+                            {modalFieldErrors.deathDate || modalFieldErrors.deathYear}
+                          </p>
+                        )}
                       </label>
                       <label className="space-y-1">
                         <span className="font-medium text-stone-700">Ngày giỗ Âm lịch</span>
                         <input
                           type="text"
                           value={draftLunarMemorial}
-                          onChange={(e) => setDraftLunarMemorial(e.target.value)}
+                          onChange={(e) => {
+                            setDraftLunarMemorial(e.target.value);
+                            if (modalFieldErrors.lunarMemorialDate) {
+                              setModalFieldErrors((prev) => {
+                                const next = { ...prev };
+                                delete next.lunarMemorialDate;
+                                return next;
+                              });
+                            }
+                          }}
                           placeholder="VD: 10/07 ÂL"
-                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                          className={`w-full min-h-[38px] px-3 rounded-lg border text-sm ${
+                            modalFieldErrors.lunarMemorialDate
+                              ? 'border-rose-400 bg-rose-50/40'
+                              : 'border-[#D8D1C4]'
+                          }`}
                         />
+                        {modalFieldErrors.lunarMemorialDate && (
+                          <p className="text-[11px] text-rose-700">
+                            {modalFieldErrors.lunarMemorialDate}
+                          </p>
+                        )}
                       </label>
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-stone-700">Nơi an táng / Mộ phần</span>
-                          <button
-                            type="button"
-                            onClick={() => setLocationPickerTarget('burial')}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-amber-800/30 bg-amber-50 text-amber-950 text-[11px] font-medium hover:bg-amber-100 cursor-pointer whitespace-nowrap"
-                          >
-                            <MapPin className="w-3 h-3" aria-hidden="true" />
-                            <span>Ghim GPS / Vệ tinh</span>
-                          </button>
-                        </div>
-                        <input
-                          type="text"
-                          value={draftBurialPlace}
-                          onChange={(e) => setDraftBurialPlace(e.target.value)}
-                          placeholder="Nghĩa trang hoặc dán link Maps"
-                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
-                        />
-                      </div>
                     </div>
+
+                    {/* Full-width row for Burial Place + GPS Satellite Pin button */}
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label htmlFor="profile-edit-burial" className="font-medium text-stone-700">
+                          Nơi an táng / Mộ phần
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setLocationPickerTarget('burial')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-800/30 bg-amber-50 text-amber-950 text-[11px] font-medium hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                        >
+                          <MapPin className="w-3 h-3" aria-hidden="true" />
+                          <span>Ghim GPS / Vệ tinh</span>
+                        </button>
+                      </div>
+                      <input
+                        id="profile-edit-burial"
+                        type="text"
+                        list="profile-burial-suggestions"
+                        value={draftBurialPlace}
+                        onChange={(e) => setDraftBurialPlace(e.target.value)}
+                        placeholder="Tên nghĩa trang, khu mộ hoặc dán liên kết Google Maps..."
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                      />
+                      <datalist id="profile-burial-suggestions">
+                        {burialPlaceSuggestions.map((bp) => (
+                          <option key={bp} value={bp} />
+                        ))}
+                      </datalist>
+                    </div>
+
                     {draftAutoLunarHint && (
                       <p className="text-[11.5px] font-medium text-emerald-900 bg-emerald-50 border border-emerald-900/20 rounded-lg px-3 py-1.5">
                         {draftAutoLunarHint}
                       </p>
                     )}
+
                     <div className="flex flex-wrap items-center gap-4">
                       <label className="inline-flex items-center gap-1.5 cursor-pointer text-stone-700">
                         <input
@@ -4650,7 +5596,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       2. Thông tin lý lịch mở rộng
                     </p>
                     <p className="text-[11px] text-stone-500 mt-0.5">
-                      Tên húy, Tên tự/Pháp danh, Học vị, Nghề nghiệp, Nơi ở hiện nay &amp; Tiểu sử
+                      Tên húy, Tên tự/Pháp danh, Học vị, Nghề nghiệp,{' '}
+                      {draftIsLiving ? 'Nơi ở hiện nay' : 'Nơi cư trú lúc sinh thời'} &amp; Tiểu sử
                     </p>
                   </div>
                   {editOpenExtended ? (
@@ -4704,6 +5651,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <div className="sm:col-span-2">
                       <LivingLocationInput
                         id="profile-draft-province"
+                        label={
+                          draftIsLiving
+                            ? 'Nơi ở hiện nay (2 cấp chuẩn 2025)'
+                            : 'Nơi cư trú lúc sinh thời (tùy chọn)'
+                        }
                         value={draftProvince}
                         onChange={setDraftProvince}
                         onOpenMapPicker={() => setLocationPickerTarget('living')}
@@ -4715,15 +5667,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         type="text"
                         value={draftHometown}
                         onChange={(e) => setDraftHometown(e.target.value)}
+                        placeholder="VD: Đông Kết, Khoái Châu, Hưng Yên"
                         className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                       />
                     </label>
-                    <label className="sm:col-span-2 space-y-1">
+                    <label className="space-y-1">
                       <span className="font-medium text-stone-700">Nơi sinh</span>
                       <input
                         type="text"
                         value={draftBirthPlace}
                         onChange={(e) => setDraftBirthPlace(e.target.value)}
+                        placeholder="VD: Hưng Yên, Hà Nội..."
                         className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
                       />
                     </label>
@@ -4733,8 +5687,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         rows={3}
                         value={draftBio}
                         onChange={(e) => setDraftBio(e.target.value)}
-                        className="w-full p-2.5 rounded-lg border border-[#D8D1C4] text-sm"
+                        className={`w-full p-2.5 rounded-lg border text-sm ${
+                          modalFieldErrors.biography ? 'border-rose-400 bg-rose-50/40' : 'border-[#D8D1C4]'
+                        }`}
                       />
+                      {modalFieldErrors.biography && (
+                        <p className="text-[11px] text-rose-700">{modalFieldErrors.biography}</p>
+                      )}
                     </label>
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-medium text-stone-700">
@@ -4744,8 +5703,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         rows={2}
                         value={draftCareer}
                         onChange={(e) => setDraftCareer(e.target.value)}
-                        className="w-full p-2.5 rounded-lg border border-[#D8D1C4] text-sm"
+                        className={`w-full p-2.5 rounded-lg border text-sm ${
+                          modalFieldErrors.careerHistory
+                            ? 'border-rose-400 bg-rose-50/40'
+                            : 'border-[#D8D1C4]'
+                        }`}
                       />
+                      {modalFieldErrors.careerHistory && (
+                        <p className="text-[11px] text-rose-700">{modalFieldErrors.careerHistory}</p>
+                      )}
                     </label>
                   </div>
                 )}
@@ -4791,55 +5757,133 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         <input
                           type="tel"
                           value={draftPhone}
-                          onChange={(e) => setDraftPhone(e.target.value)}
+                          onChange={(e) => {
+                            piiDirtyRef.current = true;
+                            const val = e.target.value;
+                            setDraftPhone(val);
+                            if (draftZaloSameAsPhone) setDraftZalo(val);
+                          }}
                           placeholder="VD: 0912345678"
-                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                          className={`w-full min-h-[38px] px-3 rounded-lg border bg-white text-sm ${
+                            modalFieldErrors.phone ? 'border-rose-400' : 'border-[#D8D1C4]'
+                          }`}
                         />
+                        {modalFieldErrors.phone && (
+                          <p className="text-[11px] text-rose-700">{modalFieldErrors.phone}</p>
+                        )}
                       </label>
-                      <label className="space-y-1">
-                        <span className="font-medium text-stone-700">Số Zalo (nếu khác SĐT)</span>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label htmlFor="profile-edit-zalo" className="font-medium text-stone-700">
+                            Số Zalo
+                          </label>
+                          <label className="inline-flex items-center gap-1 text-[11px] text-emerald-900 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={draftZaloSameAsPhone}
+                              onChange={(e) => {
+                                piiDirtyRef.current = true;
+                                const checked = e.target.checked;
+                                setDraftZaloSameAsPhone(checked);
+                                if (checked) setDraftZalo(draftPhone);
+                              }}
+                              className="rounded border-[#D8D1C4]"
+                            />
+                            <span>Dùng chung SĐT</span>
+                          </label>
+                        </div>
                         <input
+                          id="profile-edit-zalo"
                           type="tel"
-                          value={draftZalo}
-                          onChange={(e) => setDraftZalo(e.target.value)}
+                          value={draftZaloSameAsPhone ? draftPhone : draftZalo}
+                          disabled={draftZaloSameAsPhone}
+                          onChange={(e) => {
+                            piiDirtyRef.current = true;
+                            setDraftZalo(e.target.value);
+                          }}
                           placeholder="Để trống nếu dùng chung SĐT"
-                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white disabled:bg-stone-100 disabled:text-stone-500 text-sm"
                         />
-                      </label>
+                      </div>
                       <label className="space-y-1">
                         <span className="font-medium text-stone-700">Email</span>
                         <input
                           type="email"
                           value={draftEmail}
-                          onChange={(e) => setDraftEmail(e.target.value)}
-                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                          onChange={(e) => {
+                            piiDirtyRef.current = true;
+                            setDraftEmail(e.target.value);
+                            if (modalFieldErrors.email) {
+                              setModalFieldErrors((prev) => {
+                                const next = { ...prev };
+                                delete next.email;
+                                return next;
+                              });
+                            }
+                          }}
+                          placeholder="VD: ten@gmail.com"
+                          className={`w-full min-h-[38px] px-3 rounded-lg border bg-white text-sm ${
+                            modalFieldErrors.email ? 'border-rose-400' : 'border-[#D8D1C4]'
+                          }`}
                         />
+                        {modalFieldErrors.email && (
+                          <p className="text-[11px] text-rose-700">{modalFieldErrors.email}</p>
+                        )}
                       </label>
                       <label className="space-y-1">
                         <span className="font-medium text-stone-700">Số CCCD / CMND</span>
                         <input
                           type="text"
                           value={draftCccd}
-                          onChange={(e) => setDraftCccd(e.target.value)}
-                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                          onChange={(e) => {
+                            piiDirtyRef.current = true;
+                            setDraftCccd(e.target.value);
+                          }}
+                          className={`w-full min-h-[38px] px-3 rounded-lg border bg-white text-sm ${
+                            modalFieldErrors.cccd ? 'border-rose-400' : 'border-[#D8D1C4]'
+                          }`}
                         />
+                        {modalFieldErrors.cccd && (
+                          <p className="text-[11px] text-rose-700">{modalFieldErrors.cccd}</p>
+                        )}
                       </label>
                       <label className="sm:col-span-2 space-y-1">
                         <span className="font-medium text-stone-700">Địa chỉ nhà chi tiết</span>
                         <input
                           type="text"
                           value={draftAddress}
-                          onChange={(e) => setDraftAddress(e.target.value)}
-                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                          onChange={(e) => {
+                            piiDirtyRef.current = true;
+                            setDraftAddress(e.target.value);
+                          }}
+                          className={`w-full min-h-[38px] px-3 rounded-lg border bg-white text-sm ${
+                            modalFieldErrors.detailedAddress ? 'border-rose-400' : 'border-[#D8D1C4]'
+                          }`}
                         />
+                        {modalFieldErrors.detailedAddress && (
+                          <p className="text-[11px] text-rose-700">
+                            {modalFieldErrors.detailedAddress}
+                          </p>
+                        )}
                       </label>
                       <label className="sm:col-span-2 space-y-1">
-                        <span className="font-medium text-stone-700">Ghi chú nội bộ</span>
+                        <span className="font-medium text-stone-700">
+                          Ghi chú nội bộ {!isManagerOrAdmin && '(Chỉ BQT chỉnh sửa)'}
+                        </span>
                         <input
                           type="text"
+                          disabled={!isManagerOrAdmin}
                           value={draftInternalNotes}
-                          onChange={(e) => setDraftInternalNotes(e.target.value)}
-                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                          onChange={(e) => {
+                            piiDirtyRef.current = true;
+                            setDraftInternalNotes(e.target.value);
+                          }}
+                          placeholder={
+                            isManagerOrAdmin
+                              ? 'Ghi chú riêng dành cho Ban Quản Trị...'
+                              : 'Chỉ Ban Quản Trị có quyền cập nhật ghi chú nội bộ'
+                          }
+                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white disabled:bg-stone-100 disabled:text-stone-500 text-sm"
                         />
                       </label>
                     </div>
@@ -4847,8 +5891,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
               )}
 
-              {/* TIER 4: TÙY CHỌN NÂNG CAO (CHỈ QUẢN TRỊ / BQT — GỘP TỪ SỬA NÂNG CAO) */}
-              {(isManagerOrAdmin || (canEditDirectly && onDeleteMember)) && (
+              {/* TIER 4: TÙY CHỌN NÂNG CAO (CHỈ QUẢN TRỊ / BQT) */}
+              {isManagerOrAdmin && (
                 <div
                   id="profile-edit-sec-advanced"
                   className="rounded-xl border border-[#E6E1D6] bg-white overflow-hidden text-xs"
@@ -4866,7 +5910,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           4. Tùy chọn nâng cao &amp; Quản trị
                         </p>
                         <p className="text-[11px] text-stone-500 mt-0.5">
-                          Mã hồ sơ ({member.id}), Đời ghi đè, Họ ghi đè, Quyền hiển thị &amp; Xóa mềm
+                          Mã hồ sơ ({member.id}), Họ ghi đè, Quyền hiển thị &amp; Xóa mềm
                         </p>
                       </div>
                     </div>
@@ -4878,47 +5922,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </button>
                   {editOpenAdvanced && (
                     <div className="p-4 border-t border-[#EFECE4] space-y-3.5">
-                      {isManagerOrAdmin && (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <label className="space-y-1">
-                            <span className="font-medium text-stone-700">Đời ghi đè (tùy chọn)</span>
-                            <input
-                              type="number"
-                              min={1}
-                              max={40}
-                              value={draftGenerationOverride}
-                              onChange={(e) => setDraftGenerationOverride(e.target.value)}
-                              placeholder="Tự tính theo Cha"
-                              className="w-full min-h-[36px] px-3 rounded-lg border border-[#D8D1C4] text-sm tabular-nums"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="font-medium text-stone-700">Dòng họ ghi đè</span>
-                            <input
-                              type="text"
-                              value={draftSurnameOverride}
-                              onChange={(e) => setDraftSurnameOverride(e.target.value)}
-                              placeholder="Để trống = tự nhận diện"
-                              className="w-full min-h-[36px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="font-medium text-stone-700">Chế độ hiển thị</span>
-                            <select
-                              value={draftVisibility}
-                              onChange={(e) =>
-                                setDraftVisibility(e.target.value as 'public' | 'private')
-                              }
-                              className="w-full min-h-[36px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
-                            >
-                              <option value="public">Công khai trong Gia phả</option>
-                              <option value="private">Ẩn riêng tư (chỉ BQT)</option>
-                            </select>
-                          </label>
-                        </div>
-                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <label className="space-y-1">
+                          <span className="font-medium text-stone-700">Dòng họ ghi đè</span>
+                          <input
+                            type="text"
+                            value={draftSurnameOverride}
+                            onChange={(e) => setDraftSurnameOverride(e.target.value)}
+                            placeholder="Để trống = tự nhận diện"
+                            className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] text-sm"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-medium text-stone-700">Chế độ hiển thị</span>
+                          <select
+                            value={draftVisibility}
+                            onChange={(e) =>
+                              setDraftVisibility(e.target.value as 'public' | 'private')
+                            }
+                            className="w-full min-h-[38px] px-3 rounded-lg border border-[#D8D1C4] bg-white text-sm"
+                          >
+                            <option value="public">Công khai trong Gia phả</option>
+                            <option value="private">Ẩn riêng tư (chỉ BQT)</option>
+                          </select>
+                        </label>
+                      </div>
 
-                      {canEditDirectly && onDeleteMember && (
+                      {onDeleteMember && (
                         <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
                           <span className="text-rose-900">
                             Xóa mềm hồ sơ khỏi danh sách hiển thị (vẫn khôi phục được trong Thùng rác Admin).
@@ -4959,23 +5989,53 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               )}
             </form>
 
-            <div className="px-4 sm:px-5 py-3 border-t border-[#EFECE4] bg-[#FAF8F4] flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setShowEditModal(false)}
-                className="px-4 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 cursor-pointer"
-              >
-                Hủy
-              </button>
-              <button
-                type="submit"
-                form="profile-comprehensive-edit-form"
-                disabled={modalSaving}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{modalSaving ? 'Đang lưu...' : 'Lưu thay đổi hồ sơ'}</span>
-              </button>
+            {/* Footer with inline Unsaved-Changes Guard */}
+            <div className="px-4 sm:px-5 py-3 border-t border-[#EFECE4] bg-[#FAF8F4] flex flex-wrap items-center justify-between gap-2">
+              {confirmDiscardModal ? (
+                <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-amber-950">
+                    Bạn có thay đổi chưa lưu. Đóng mà không lưu?
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDiscardModal(false)}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg border border-[#D8D1C4] bg-white font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
+                    >
+                      Tiếp tục sửa
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDiscardModal(false);
+                        setShowEditModal(false);
+                      }}
+                      className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-rose-700 text-white font-semibold hover:bg-rose-800 cursor-pointer"
+                    >
+                      Bỏ thay đổi
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={requestCloseEditModal}
+                    className="min-h-[38px] px-4 py-2 rounded-lg border border-[#D8D1C4] bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    form="profile-comprehensive-edit-form"
+                    disabled={modalSaving}
+                    className="inline-flex items-center gap-1.5 min-h-[38px] px-5 py-2 rounded-lg bg-emerald-900 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{modalSaving ? 'Đang lưu...' : 'Lưu thay đổi hồ sơ'}</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

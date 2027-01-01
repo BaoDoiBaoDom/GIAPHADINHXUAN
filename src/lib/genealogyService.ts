@@ -837,13 +837,18 @@ export async function saveMemberToFirestore(
   member: Member,
   uid: string,
   pii?: MemberPrivatePii,
-  options?: { expectedVersion?: number; forceOverwrite?: boolean }
-): Promise<void> {
+  options?: {
+    expectedVersion?: number;
+    forceOverwrite?: boolean;
+    restrictToVerifiedClanFields?: boolean;
+    isOwnerSelfEdit?: boolean;
+  }
+): Promise<number> {
   const id = sanitizeId(member.id);
   const path = `members/${id}`;
   try {
     const ref = doc(db, 'members', id);
-    await runTransaction(db, async (tx) => {
+    const writtenVersion = await runTransaction(db, async (tx) => {
       const existing = await tx.get(ref);
       if (existing.exists()) {
         const remoteVersion = Number(existing.data()?.version ?? 1);
@@ -853,17 +858,36 @@ export async function saveMemberToFirestore(
             throw new VersionConflictError(id, conflict.expected, conflict.actual);
           }
         }
-        const nextVersion = Math.max(remoteVersion + 1, Math.round(member.version ?? remoteVersion + 1));
+        const nextVersion = Math.min(
+          10000,
+          Math.max(remoteVersion + 1, Math.round(member.version ?? remoteVersion + 1))
+        );
         const { payload } = buildMemberPayload({ ...member, version: nextVersion }, uid, false);
+        if (options?.restrictToVerifiedClanFields) {
+          delete payload.generationOverride;
+          delete payload.surnameOverride;
+          delete payload.isDeleted;
+          delete payload.deletedAt;
+          delete payload.deletedBy;
+          delete payload.visibility;
+        }
         tx.update(ref, payload);
+        return nextVersion;
       } else {
-        const { payload } = buildMemberPayload({ ...member, version: Math.max(1, member.version ?? 1) }, uid, true);
+        const initialVersion = Math.min(10000, Math.max(1, Math.round(member.version ?? 1)));
+        const { payload } = buildMemberPayload({ ...member, version: initialVersion }, uid, true);
         tx.set(ref, payload);
+        return initialVersion;
       }
     });
     if (pii) {
-      await saveMemberPrivatePii({ ...pii, memberId: id }, uid);
+      await saveMemberPrivatePii(
+        { ...pii, memberId: id },
+        uid,
+        options?.isOwnerSelfEdit ? { isOwnerSelfEdit: true } : undefined
+      );
     }
+    return writtenVersion;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -876,33 +900,47 @@ export async function saveMemberToFirestore(
 export async function saveOwnProfileToFirestore(
   member: Member,
   uid: string,
-  pii?: MemberPrivatePii
-): Promise<void> {
+  pii?: MemberPrivatePii,
+  options?: { expectedVersion?: number; forceOverwrite?: boolean }
+): Promise<number> {
   const id = sanitizeId(member.id);
   const path = `members/${id}`;
   try {
     const ref = doc(db, 'members', id);
-    const existing = await getDoc(ref);
-    const remoteVersion = existing.exists() ? Number(existing.data()?.version ?? 1) : 1;
-    const nextVersion = Math.max(remoteVersion + 1, Math.round(member.version ?? remoteVersion + 1));
-    await updateDoc(ref, {
-      otherName: clampString(member.otherName, LIMITS.otherNameMax),
-      birthDate: clampString(member.birthDate, LIMITS.dateStrMax),
-      birthPlace: clampString(member.birthPlace, LIMITS.placeMax),
-      hometown: clampString(member.hometown, LIMITS.placeMax),
-      province: clampString(member.province, LIMITS.provinceMax),
-      occupation: clampString(member.occupation, LIMITS.occupationMax),
-      careerHistory: clampString(member.careerHistory, LIMITS.careerHistoryMax),
-      biography: clampString(member.biography, LIMITS.biographyMax),
-      photoUrl: sanitizeFirestoreMediaUrl(member.photoUrl, 'image'),
-      familyCoverUrl: sanitizeFirestoreMediaUrl(member.familyCoverUrl, 'image'),
-      version: nextVersion,
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
+    const writtenVersion = await runTransaction(db, async (tx) => {
+      const existing = await tx.get(ref);
+      const remoteVersion = existing.exists() ? Number(existing.data()?.version ?? 1) : 1;
+      if (!options?.forceOverwrite && typeof options?.expectedVersion === 'number') {
+        const conflict = detectVersionConflict(options.expectedVersion, remoteVersion);
+        if (conflict.conflict) {
+          throw new VersionConflictError(id, conflict.expected, conflict.actual);
+        }
+      }
+      const nextVersion = Math.min(
+        10000,
+        Math.max(remoteVersion + 1, Math.round(member.version ?? remoteVersion + 1))
+      );
+      tx.update(ref, {
+        otherName: clampString(member.otherName, LIMITS.otherNameMax),
+        birthDate: clampString(member.birthDate, LIMITS.dateStrMax),
+        birthPlace: clampString(member.birthPlace, LIMITS.placeMax),
+        hometown: clampString(member.hometown, LIMITS.placeMax),
+        province: clampString(member.province, LIMITS.provinceMax),
+        occupation: clampString(member.occupation, LIMITS.occupationMax),
+        careerHistory: clampString(member.careerHistory, LIMITS.careerHistoryMax),
+        biography: clampString(member.biography, LIMITS.biographyMax),
+        photoUrl: sanitizeFirestoreMediaUrl(member.photoUrl, 'image'),
+        familyCoverUrl: sanitizeFirestoreMediaUrl(member.familyCoverUrl, 'image'),
+        version: nextVersion,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      });
+      return nextVersion;
     });
     if (pii) {
       await saveMemberPrivatePii({ ...pii, memberId: id }, uid, { isOwnerSelfEdit: true });
     }
+    return writtenVersion;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

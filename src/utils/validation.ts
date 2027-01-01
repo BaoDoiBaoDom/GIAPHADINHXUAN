@@ -401,3 +401,115 @@ export function validateEditRequestNote(note: string): ValidationResult {
   }
   return { valid: Object.keys(errors).length === 0, errors };
 }
+
+/**
+ * Validates flexible solar date input ("YYYY", "DD/MM/YYYY", "YYYY-MM-DD", "MM/YYYY").
+ * Catches nonexistent calendar dates (e.g. 31/02/1990) and future years.
+ */
+export function validateFlexibleDateText(
+  raw: string,
+  fieldLabel: string,
+  options?: { disallowFutureYear?: boolean; referenceYear?: number }
+): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  if (trimmed.length > LIMITS.dateStrMax) {
+    return `${fieldLabel} tối đa ${LIMITS.dateStrMax} ký tự.`;
+  }
+
+  const refYear = options?.referenceYear ?? new Date().getFullYear();
+  const disallowFuture = options?.disallowFutureYear ?? true;
+
+  const checkCalendar = (day: number, month: number, year: number): string | null => {
+    if (year < 1500 || year > 2100) {
+      return `${fieldLabel}: năm phải nằm trong khoảng 1500 – 2100.`;
+    }
+    if (month < 1 || month > 12 || day < 1 || day > 31) {
+      return `${fieldLabel} không hợp lệ (ngày 1–31, tháng 1–12).`;
+    }
+    const d = new Date(year, month - 1, day);
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+      return `${fieldLabel} (${trimmed}) không tồn tại trên lịch Dương.`;
+    }
+    if (disallowFuture && year > refYear) {
+      return `${fieldLabel} (${year}) không thể lớn hơn năm hiện tại (${refYear}).`;
+    }
+    return null;
+  };
+
+  const pureYear = trimmed.match(/^(\d{4})$/);
+  if (pureYear) {
+    const year = Number(pureYear[1]);
+    if (year < 1500 || year > 2100) {
+      return `${fieldLabel}: năm phải nằm trong khoảng 1500 – 2100.`;
+    }
+    if (disallowFuture && year > refYear) {
+      return `${fieldLabel} (${year}) không thể lớn hơn năm hiện tại (${refYear}).`;
+    }
+    return null;
+  }
+
+  const isoMatch = trimmed.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (isoMatch) {
+    return checkCalendar(Number(isoMatch[3]), Number(isoMatch[2]), Number(isoMatch[1]));
+  }
+
+  const vnMatch = trimmed.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  if (vnMatch) {
+    return checkCalendar(Number(vnMatch[1]), Number(vnMatch[2]), Number(vnMatch[3]));
+  }
+
+  const monthYearMatch = trimmed.match(/^(\d{1,2})[/.-](\d{4})$/);
+  if (monthYearMatch) {
+    const month = Number(monthYearMatch[1]);
+    const year = Number(monthYearMatch[2]);
+    if (month < 1 || month > 12) {
+      return `${fieldLabel}: tháng phải từ 1 đến 12.`;
+    }
+    if (year < 1500 || year > 2100) {
+      return `${fieldLabel}: năm phải nằm trong khoảng 1500 – 2100.`;
+    }
+    if (disallowFuture && year > refYear) {
+      return `${fieldLabel} (${year}) không thể lớn hơn năm hiện tại (${refYear}).`;
+    }
+    return null;
+  }
+
+  // Reject malformed purely numeric/slash date strings that failed above
+  if (/^[\d/.\-\s]+$/.test(trimmed)) {
+    return `${fieldLabel} chưa đúng định dạng (nhập YYYY hoặc DD/MM/YYYY, VD: 15/08/1986).`;
+  }
+
+  const embeddedYear = trimmed.match(/\b(1[5-9]\d{2}|20\d{2}|2100)\b/);
+  if (embeddedYear) {
+    const year = Number(embeddedYear[1]);
+    if (disallowFuture && year > refYear) {
+      return `${fieldLabel} (${year}) không thể lớn hơn năm hiện tại (${refYear}).`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Validates lunar memorial date input (e.g. "10/07 ÂL", "15/08", "20/4 ÂL (nhuận)").
+ */
+export function validateLunarMemorialDateText(raw: string): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  if (trimmed.length > LIMITS.lunarDateMax) {
+    return `Ngày giỗ Âm lịch tối đa ${LIMITS.lunarDateMax} ký tự.`;
+  }
+  const match = trimmed.match(
+    /^(\d{1,2})\s*[/.-]\s*(\d{1,2})(?:\s*(?:ÂL|AL|âm lịch|nhuận|\(nhuận\)))*$/i
+  );
+  if (!match) {
+    return 'Ngày giỗ Âm lịch chưa đúng định dạng (chuẩn: DD/MM ÂL, VD: 10/07 ÂL).';
+  }
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  if (day < 1 || day > 30 || month < 1 || month > 12) {
+    return 'Ngày giỗ Âm lịch không hợp lệ (ngày 1–30, tháng 1–12).';
+  }
+  return null;
+}
+

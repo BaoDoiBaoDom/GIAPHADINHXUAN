@@ -1859,7 +1859,8 @@ export default function App() {
     pii?: MemberPrivatePii,
     newMarriage?: Marriage,
     removedMarriageIds?: string[],
-    familyOps?: MemberFormFamilyOps
+    familyOps?: MemberFormFamilyOps,
+    options?: { forceOverwrite?: boolean; suppressConflictToast?: boolean }
   ) => {
     const prevMembers = members;
     const prevMarriages = marriages;
@@ -1899,9 +1900,14 @@ export default function App() {
       ]),
     ].filter((sid) => sid !== member.id && !removedSpouseIds.has(sid));
 
+    const optimisticNextVersion = previous
+      ? Math.min(10000, Math.max((previous.version ?? 1) + 1, Math.round(member.version ?? 1)))
+      : Math.min(10000, Math.max(1, Math.round(member.version ?? 1)));
+
     const normalizedMember: Member = {
       ...member,
       spouseIds: mergedSpouseIds,
+      version: optimisticNextVersion,
     };
 
     // Quick-created relatives from the smart Member Form
@@ -2052,17 +2058,48 @@ export default function App() {
     }
     syncObservedFocus(normalizedMember.id);
 
+    let finalSavedMember = normalizedMember;
+
     if (user && canCloudWriteMember) {
       try {
+        const reconciledVersions = new Map<string, number>();
         for (const quickRel of quickCreatedMembers) {
-          await saveMemberToFirestore(quickRel, user.uid, undefined, { forceOverwrite: true });
+          const qVer = await saveMemberToFirestore(quickRel, user.uid, undefined, {
+            forceOverwrite: true,
+          });
+          reconciledVersions.set(quickRel.id, qVer);
         }
-        await saveMemberToFirestore(normalizedMember, user.uid, effectivePiiToWrite, {
-          expectedVersion: previous?.version,
-        });
+        const savedMainVersion = await saveMemberToFirestore(
+          normalizedMember,
+          user.uid,
+          effectivePiiToWrite,
+          {
+            expectedVersion: previous?.version,
+            forceOverwrite: options?.forceOverwrite,
+            restrictToVerifiedClanFields: !canManage,
+            isOwnerSelfEdit: !canManage && effectiveVerifiedMemberId === normalizedMember.id,
+          }
+        );
+        reconciledVersions.set(normalizedMember.id, savedMainVersion);
+        finalSavedMember = { ...normalizedMember, version: savedMainVersion };
+
         for (const partner of changedPartners) {
-          await saveMemberToFirestore(partner, user.uid, undefined, { forceOverwrite: true });
+          const pVer = await saveMemberToFirestore(partner, user.uid, undefined, {
+            forceOverwrite: true,
+            restrictToVerifiedClanFields: !canManage,
+          });
+          reconciledVersions.set(partner.id, pVer);
         }
+
+        if (reconciledVersions.size > 0) {
+          setMembers((prev) =>
+            prev.map((m) => {
+              const v = reconciledVersions.get(m.id);
+              return v !== undefined && m.version !== v ? { ...m, version: v } : m;
+            })
+          );
+        }
+
         if (effectiveNewMarriage) {
           await saveMarriageToFirestore(effectiveNewMarriage, user.uid);
         }
@@ -2078,9 +2115,12 @@ export default function App() {
         setMembers(prevMembers);
         setMarriages(prevMarriages);
         setPrivatePiiMap(prevPiiMap);
-        reportCloudError('Lưu hồ sơ thất bại', err);
-        if (err instanceof VersionConflictError) {
-          refreshCloudData(true);
+        const isConflict = err instanceof VersionConflictError;
+        if (!(isConflict && options?.suppressConflictToast)) {
+          reportCloudError('Lưu hồ sơ thất bại', err);
+        }
+        if (isConflict) {
+          void refreshCloudData(true);
         }
         throw err;
       }
@@ -2089,10 +2129,10 @@ export default function App() {
     await recordAudit({
       action: previous ? 'CHINH_SUA' : 'THEM_MOI',
       table: 'ThanhVien',
-      targetId: normalizedMember.id,
-      targetLabel: normalizedMember.fullName,
+      targetId: finalSavedMember.id,
+      targetLabel: finalSavedMember.fullName,
       oldValue: previous,
-      newValue: normalizedMember,
+      newValue: finalSavedMember,
     });
   };
 
@@ -2119,22 +2159,31 @@ export default function App() {
         syncObservedFocus(remaining.id);
       }
     }
-    await saveMemberToFirestore(trashed, user.uid, undefined, { forceOverwrite: true });
+    const savedTrashVersion = await saveMemberToFirestore(trashed, user.uid, undefined, {
+      forceOverwrite: true,
+    });
+    setMembers((prev) =>
+      prev.map((m) => (m.id === memberId ? { ...m, version: savedTrashVersion } : m))
+    );
     await recordAudit({
       action: 'XOA_MEM',
       table: 'ThanhVien',
       targetId: existing.id,
       targetLabel: existing.fullName,
       oldValue: existing,
-      newValue: trashed,
+      newValue: { ...trashed, version: savedTrashVersion },
       note: 'Chuyển hồ sơ vào Thùng rác 30 ngày',
     });
   };
 
   // Self-service profile update for verified members (own profile + 5-generation family scope) & Managers/Admins
-  const handleSelfUpdateProfile = async (updated: Member, pii?: MemberPrivatePii) => {
+  const handleSelfUpdateProfile = async (
+    updated: Member,
+    pii?: MemberPrivatePii,
+    options?: { forceOverwrite?: boolean; suppressConflictToast?: boolean }
+  ) => {
     if (canManage) {
-      await handleSaveMember(updated, pii);
+      await handleSaveMember(updated, pii, undefined, undefined, undefined, options);
       return;
     }
     const canEditFiveGen = canEditMemberRecord({
@@ -2147,6 +2196,7 @@ export default function App() {
 
     const prevMembers = members;
     const prevPiiMap = privatePiiMap;
+    const previous = members.find((m) => m.id === updated.id);
     const isSelf = effectiveVerifiedMemberId === updated.id;
     const hasPiiValues = Boolean(
       pii &&
@@ -2159,22 +2209,68 @@ export default function App() {
     const effectiveOwnPii =
       isSelf && pii && (hasPiiValues || updated.id in prevPiiMap) ? pii : undefined;
 
-    setMembers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    const optimisticUpdated: Member = {
+      ...updated,
+      version: Math.min(
+        10000,
+        Math.max((previous?.version ?? 1) + 1, Math.round(updated.version ?? 1))
+      ),
+    };
+
+    setMembers((prev) => prev.map((m) => (m.id === updated.id ? optimisticUpdated : m)));
     if (effectiveOwnPii) {
       setPrivatePiiMap((prev) => ({ ...prev, [updated.id]: effectiveOwnPii }));
     }
     if (user) {
       try {
-        if (isSelf) {
-          await saveOwnProfileToFirestore(updated, user.uid, effectiveOwnPii);
-        } else {
-          await saveMemberToFirestore(updated, user.uid, undefined, { forceOverwrite: true });
+        let savedVersion: number;
+        try {
+          savedVersion = await saveMemberToFirestore(
+            optimisticUpdated,
+            user.uid,
+            effectiveOwnPii,
+            {
+              expectedVersion: previous?.version,
+              forceOverwrite: options?.forceOverwrite,
+              restrictToVerifiedClanFields: true,
+              isOwnerSelfEdit: isSelf,
+            }
+          );
+        } catch (primaryErr) {
+          if (primaryErr instanceof VersionConflictError || !isSelf) {
+            throw primaryErr;
+          }
+          // Fallback to minimal self-owner rule only if verified-clan update was denied by older account claims
+          const msg = primaryErr instanceof Error ? primaryErr.message.toLowerCase() : '';
+          if (msg.includes('permission') || msg.includes('quyền')) {
+            savedVersion = await saveOwnProfileToFirestore(
+              optimisticUpdated,
+              user.uid,
+              effectiveOwnPii,
+              {
+                expectedVersion: previous?.version,
+                forceOverwrite: options?.forceOverwrite,
+              }
+            );
+          } else {
+            throw primaryErr;
+          }
         }
+        setMembers((prev) =>
+          prev.map((m) => (m.id === updated.id ? { ...m, version: savedVersion } : m))
+        );
+        await bumpLocalAndCloudManifest(['members']);
         setCloudSynced(true);
       } catch (err) {
         setMembers(prevMembers);
         setPrivatePiiMap(prevPiiMap);
-        reportCloudError('Lưu hồ sơ thất bại', err);
+        const isConflict = err instanceof VersionConflictError;
+        if (!(isConflict && options?.suppressConflictToast)) {
+          reportCloudError('Lưu hồ sơ thất bại', err);
+        }
+        if (isConflict) {
+          void refreshCloudData(true);
+        }
         throw err;
       }
     }
@@ -2192,14 +2288,19 @@ export default function App() {
       version: (existing.version ?? 1) + 1,
     };
     setMembers((prev) => prev.map((m) => (m.id === memberId ? restored : m)));
-    await saveMemberToFirestore(restored, user.uid);
+    const savedRestoreVersion = await saveMemberToFirestore(restored, user.uid, undefined, {
+      forceOverwrite: true,
+    });
+    setMembers((prev) =>
+      prev.map((m) => (m.id === memberId ? { ...m, version: savedRestoreVersion } : m))
+    );
     await recordAudit({
       action: 'KHOI_PHUC',
       table: 'ThanhVien',
       targetId: restored.id,
       targetLabel: restored.fullName,
       oldValue: existing,
-      newValue: restored,
+      newValue: { ...restored, version: savedRestoreVersion },
       note: 'Khôi phục hồ sơ từ Thùng rác',
     });
   };
@@ -2323,16 +2424,23 @@ export default function App() {
       }
       return [...prev, restored];
     });
+    let finalRestored = restored;
     if (user && canManage) {
-      await saveMemberToFirestore(restored, user.uid);
+      const savedRollbackVer = await saveMemberToFirestore(restored, user.uid, undefined, {
+        forceOverwrite: true,
+      });
+      finalRestored = { ...restored, version: savedRollbackVer };
+      setMembers((prev) =>
+        prev.map((m) => (m.id === restored.id ? { ...m, version: savedRollbackVer } : m))
+      );
     }
     await recordAudit({
       action: 'ROLLBACK',
       table: 'ThanhVien',
-      targetId: restored.id,
-      targetLabel: restored.fullName,
+      targetId: finalRestored.id,
+      targetLabel: finalRestored.fullName,
       oldValue: previous,
-      newValue: restored,
+      newValue: finalRestored,
       note: `Hoàn tác từ nhật ký ${entry.id}`,
     });
     return {
@@ -3081,8 +3189,21 @@ export default function App() {
 
     if (user && canCloudWriteRelation) {
       try {
+        const syncedVersions = new Map<string, number>();
         for (const m of plan.updatedMembers) {
-          await saveMemberToFirestore(m, user.uid, undefined, { forceOverwrite: true });
+          const savedVer = await saveMemberToFirestore(m, user.uid, undefined, {
+            forceOverwrite: true,
+            restrictToVerifiedClanFields: !canManage,
+          });
+          syncedVersions.set(m.id, savedVer);
+        }
+        if (syncedVersions.size > 0) {
+          setMembers((prev) =>
+            prev.map((m) => {
+              const v = syncedVersions.get(m.id);
+              return v !== undefined && m.version !== v ? { ...m, version: v } : m;
+            })
+          );
         }
         for (const mr of plan.upsertedMarriages) {
           await saveMarriageToFirestore(mr, user.uid);
@@ -3972,6 +4093,7 @@ export default function App() {
           }
           onQuickChangePhoto={handleQuickChangePhoto}
           onSelfUpdateProfile={handleSelfUpdateProfile}
+          onReloadLatestData={() => refreshCloudData(true)}
           onDeleteMember={handleDeleteMember}
           onAddNewMember={() => {
             setPendingRelativeDraft(null);
